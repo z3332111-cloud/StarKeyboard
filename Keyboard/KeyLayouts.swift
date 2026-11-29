@@ -154,7 +154,7 @@ enum KeyLayouts {
         if c.layer == .letters && c.mode == .pinyin {
             layerKey = KeySpec(face: .text("!#1"), action: .layer(.numbers), width: 1.3 * k, kind: .special, fontSize: 16)
         } else if c.layer == .letters {
-            layerKey = KeySpec(face: .text("123"), action: .layer(.numbers), width: 1.3 * k, kind: .special, fontSize: 16)
+            layerKey = KeySpec(face: .text("123"), action: .layer(.numbers), width: 1.2 * k, kind: .special, fontSize: 16)
         } else {
             let title: String
             switch c.mode {
@@ -172,7 +172,7 @@ enum KeyLayouts {
             row.append(KeySpec(face: .symbol("globe"), action: .globe, width: 1.1 * k, kind: .special))
         }
         if c.layer == .letters {
-            row.append(KeySpec(face: .text(c.nextModeTitle), action: .nextMode, width: 1.1 * k, kind: .special, fontSize: 17))
+            row.append(KeySpec(face: .text(c.nextModeTitle), action: .nextMode, width: 1.0 * k, kind: .special, fontSize: 17))
         } else {
             // 123 和符號頁：這格換成大顆的數字鍵盤
             row.append(KeySpec(face: .text("數字"), action: .layer(.numpad), width: 1.1 * k, kind: .special, fontSize: 15))
@@ -186,24 +186,25 @@ enum KeyLayouts {
             row.append(KeySpec(face: .symbol("return"), action: .returnKey, width: 1.6 * k, kind: .accent, fontSize: 16))
             return row
         }
+        // 下面這排的小鍵縮窄一點，空白鍵才不會太擠
         if !c.needsGlobe {
-            row.append(KeySpec(face: .symbol("face.smiling"), action: .panel(.emoji), width: 1.1 * k, kind: .special))
+            row.append(KeySpec(face: .symbol("face.smiling"), action: .panel(.emoji), width: 0.85 * k, kind: .special))
         }
         if c.layer == .letters && c.mode == .english {
             // 英文：表情旁邊放「.」，按住可以選其他標點和成對符號
-            row.append(KeySpec(face: .text("."), action: .text("."), width: 1.0 * k, fontSize: 22, popup: KeySpec.englishDotPopup))
+            row.append(KeySpec(face: .text("."), action: .text("."), width: 0.85 * k, fontSize: 22, popup: KeySpec.englishDotPopup))
         }
         if c.layer == .letters && c.mode == .zhuyin {
             // 注音：空白鍵旁邊放逗號鍵，點一下「，」，按住滑過去選「。？！、…」（和十欄排法一樣）
-            row.append(KeySpec(face: .text("，"), action: .text("，"), width: 1.0 * k, fontSize: 20, hint: "。", popup: KeySpec.punctuationPopup))
+            row.append(KeySpec(face: .text("，"), action: .text("，"), width: 0.9 * k, fontSize: 20, hint: "。", popup: KeySpec.punctuationPopup))
         }
         row.append(KeySpec(face: .text(c.spaceTitle), action: .space, width: 0, fontSize: 15))
         if c.layer == .letters && c.mode == .zhuyin {
             // 成對符號放在空白鍵右邊（和逗號分開，比較不會按錯）：點一下打出「」游標在中間，
             // 按住選『』“”（）、Discord 的 ``` || 和 -# # ## ***（這四個後面有空格，游標在最後）
-            row.append(KeySpec(face: .text("「」"), action: .text("「」"), width: 1.0 * k, fontSize: 17, popup: KeySpec.pairPopup))
+            row.append(KeySpec(face: .text("「」"), action: .text("「」"), width: 0.9 * k, fontSize: 16, popup: KeySpec.pairPopup))
         }
-        row.append(KeySpec(face: .symbol("return"), action: .returnKey, width: 2.0 * k, kind: .accent, fontSize: 16))
+        row.append(KeySpec(face: .symbol("return"), action: .returnKey, width: 1.7 * k, kind: .accent, fontSize: 16))
         return row
     }
 

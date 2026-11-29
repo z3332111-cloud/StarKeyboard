@@ -121,7 +121,7 @@ object KeyLayouts {
             )
         }
         val layerKey = if (letters) {
-            KeySpec("123", KeyAction.Layer(KeyboardLayer.NUMBERS), 1.3f * k, KeyKind.SPECIAL, 16f)
+            KeySpec("123", KeyAction.Layer(KeyboardLayer.NUMBERS), 1.2f * k, KeyKind.SPECIAL, 16f)
         } else {
             val title = when (c.mode) {
                 InputMode.ZHUYIN -> "ㄅㄆㄇ"
@@ -136,17 +136,17 @@ object KeyLayouts {
         return listOfNotNull(
             layerKey,
             // 123 和符號頁：這格換成大顆的數字鍵盤
-            if (letters) KeySpec(c.nextModeTitle, KeyAction.NextMode, 1.1f * k, KeyKind.SPECIAL, 17f)
+            if (letters) KeySpec(c.nextModeTitle, KeyAction.NextMode, 1.0f * k, KeyKind.SPECIAL, 17f)
             else KeySpec("數字", KeyAction.Layer(KeyboardLayer.NUMPAD), 1.1f * k, KeyKind.SPECIAL, 15f),
-            KeySpec("☺︎", KeyAction.Panel(PanelKind.EMOJI), 1.1f * k, KeyKind.SPECIAL, 21f),
+            KeySpec("☺︎", KeyAction.Panel(PanelKind.EMOJI), 0.85f * k, KeyKind.SPECIAL, 21f),
             // 注音：空白鍵旁邊放逗號鍵，點一下「，」，按住滑過去選「。？！、…」（和十欄排法一樣）
             // 英文：表情旁邊放「.」，按住可以選其他標點和成對符號
-            if (letters && c.mode == InputMode.ENGLISH) KeySpec(".", KeyAction.Text("."), 1f * k, KeyKind.NORMAL, 22f, popup = KeySpec.ENGLISH_DOT_POPUP) else null,
-            if (letters && c.mode == InputMode.ZHUYIN) KeySpec("，", KeyAction.Text("，"), 1f * k, KeyKind.NORMAL, 20f, hint = "。", popup = KeySpec.PUNCTUATION_POPUP) else null,
+            if (letters && c.mode == InputMode.ENGLISH) KeySpec(".", KeyAction.Text("."), 0.85f * k, KeyKind.NORMAL, 22f, popup = KeySpec.ENGLISH_DOT_POPUP) else null,
+            if (letters && c.mode == InputMode.ZHUYIN) KeySpec("，", KeyAction.Text("，"), 0.9f * k, KeyKind.NORMAL, 20f, hint = "。", popup = KeySpec.PUNCTUATION_POPUP) else null,
             KeySpec(c.spaceTitle, KeyAction.Space, 0f, KeyKind.NORMAL, 15f),
             // 成對符號放在空白鍵右邊（和逗號分開，比較不會按錯）：點一下打出「」游標在中間，按住選更多
-            if (letters && c.mode == InputMode.ZHUYIN) KeySpec("「」", KeyAction.Text("「」"), 1f * k, KeyKind.NORMAL, 17f, popup = KeySpec.PAIR_POPUP) else null,
-            KeySpec("↵", KeyAction.Return, 2f * k, KeyKind.ACCENT, 22f),
+            if (letters && c.mode == InputMode.ZHUYIN) KeySpec("「」", KeyAction.Text("「」"), 0.9f * k, KeyKind.NORMAL, 16f, popup = KeySpec.PAIR_POPUP) else null,
+            KeySpec("↵", KeyAction.Return, 1.7f * k, KeyKind.ACCENT, 22f),
         )
     }
 
