@@ -483,10 +483,9 @@ enum class KeyEffect(val id: String, val title: String, val glyphs: List<String>
     NOTES("notes", "音符", listOf("♪", "♫", "♬", "♩")),
     BALLOONS("balloons", "氣球", listOf("🎈")),
     SNOW("snow", "雪花", listOf("❄\uFE0E", "❅", "❆")),
-    SAKURA("sakura", "櫻花", listOf("🌸")),
-    BUTTERFLIES("butterflies", "蝴蝶", listOf("🦋")),
+    BUTTERFLIES("butterflies", "蝴蝶", listOf("Ƹ̵̡Ӝ̵̨̄Ʒ", "ʚїɞ", "𓆩♡𓆪")),
     PAWS("paws", "貓掌", listOf("🐾")),
-    CONFETTI("confetti", "彩帶", listOf("🎉", "🎊", "✨"));
+    CONFETTI("confetti", "彩帶", listOf("୨୧", "*ੈ✩‧₊˚", "⋆˚✿˖°"));
 
     companion object {
         fun from(id: String) = values().firstOrNull { it.id == id } ?: NONE

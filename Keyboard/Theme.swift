@@ -685,7 +685,7 @@ enum KeyMotion: String, CaseIterable {
 /// 按下按鍵時冒出來的小圖案
 enum KeyEffect: String, CaseIterable {
     case none, stars, hearts, sparkles, flowers, bubbles
-    case notes, balloons, snow, sakura, butterflies, paws, confetti
+    case notes, balloons, snow, butterflies, paws, confetti
 
     var title: String {
         switch self {
@@ -698,7 +698,6 @@ enum KeyEffect: String, CaseIterable {
         case .notes: return "音符"
         case .balloons: return "氣球"
         case .snow: return "雪花"
-        case .sakura: return "櫻花"
         case .butterflies: return "蝴蝶"
         case .paws: return "貓掌"
         case .confetti: return "彩帶"
@@ -716,10 +715,9 @@ enum KeyEffect: String, CaseIterable {
         case .notes: return ["♪", "♫", "♬", "♩"]
         case .balloons: return ["🎈"]
         case .snow: return ["❄\u{FE0E}", "❅", "❆"]
-        case .sakura: return ["🌸"]
-        case .butterflies: return ["🦋"]
+        case .butterflies: return ["Ƹ̵̡Ӝ̵̨̄Ʒ", "ʚїɞ", "𓆩♡𓆪"]
         case .paws: return ["🐾"]
-        case .confetti: return ["🎉", "🎊", "✨"]
+        case .confetti: return ["୨୧", "*ੈ✩‧₊˚", "⋆˚✿˖°"]
         }
     }
 }
