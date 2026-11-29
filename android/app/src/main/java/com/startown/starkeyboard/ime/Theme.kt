@@ -473,6 +473,31 @@ enum class KeyFinish(val title: String) {
 }
 
 /** 按下按鍵時冒出來的小圖案 */
+/** 按鍵特效用的表情符號剪影（「mono:」開頭）：把彩色表情畫成單色的形狀，跟其他特效一樣跟著主題顏色 */
+object EffectMono {
+    private val cache = HashMap<String, android.graphics.Bitmap?>()
+    private val tint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+
+    private fun bitmap(emoji: String): android.graphics.Bitmap? = cache.getOrPut(emoji) {
+        runCatching {
+            val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 64f; textAlign = android.graphics.Paint.Align.CENTER }
+            val bmp = android.graphics.Bitmap.createBitmap(84, 84, android.graphics.Bitmap.Config.ARGB_8888)
+            val fm = p.fontMetrics
+            android.graphics.Canvas(bmp).drawText(emoji, 42f, 42f - (fm.ascent + fm.descent) / 2, p)
+            bmp
+        }.getOrNull()
+    }
+
+    /** 以 (x, y) 為中心畫成 size 大小的剪影 */
+    fun draw(canvas: android.graphics.Canvas, emoji: String, x: Float, y: Float, size: Float, color: Int) {
+        val bmp = bitmap(emoji) ?: return
+        tint.colorFilter = android.graphics.PorterDuffColorFilter(color, android.graphics.PorterDuff.Mode.SRC_IN)
+        tint.alpha = android.graphics.Color.alpha(color)
+        val half = size / 2
+        canvas.drawBitmap(bmp, null, android.graphics.RectF(x - half, y - half, x + half, y + half), tint)
+    }
+}
+
 enum class KeyEffect(val id: String, val title: String, val glyphs: List<String>) {
     NONE("none", "無", emptyList()),
     STARS("stars", "星星", listOf("★", "☆", "✦")),
@@ -481,11 +506,11 @@ enum class KeyEffect(val id: String, val title: String, val glyphs: List<String>
     FLOWERS("flowers", "花花", listOf("✿", "❀", "❁")),
     BUBBLES("bubbles", "泡泡", listOf("○", "◦", "°")),
     NOTES("notes", "音符", listOf("♪", "♫", "♬", "♩")),
-    BALLOONS("balloons", "氣球", listOf("🎈")),
+    BALLOONS("balloons", "氣球", listOf("mono:🎈")),
     SNOW("snow", "雪花", listOf("❄\uFE0E", "❅", "❆")),
-    BUTTERFLIES("butterflies", "蝴蝶", listOf("Ƹ̵̡Ӝ̵̨̄Ʒ", "ʚїɞ", "𓆩♡𓆪")),
+    BUTTERFLIES("butterflies", "蝴蝶", listOf("mono:🦋")),
     PAWS("paws", "貓掌", listOf("🐾")),
-    CONFETTI("confetti", "彩帶", listOf("୨୧", "*ੈ✩‧₊˚", "⋆˚✿˖°"));
+    CONFETTI("confetti", "彩帶", listOf("mono:🎉"));
 
     companion object {
         fun from(id: String) = values().firstOrNull { it.id == id } ?: NONE

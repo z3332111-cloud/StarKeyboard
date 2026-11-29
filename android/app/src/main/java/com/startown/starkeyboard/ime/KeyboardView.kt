@@ -875,7 +875,12 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
             particlePaint.textSize = p.size * (1 + 0.3f * ease)
             canvas.save()
             canvas.rotate(p.rotation * ease, x, y)
-            canvas.drawText(p.glyph, x, y, particlePaint)
+            if (p.glyph.startsWith("mono:")) {
+                // 表情符號剪影：單色、跟著主題顏色（文字的基線在下面，剪影往上挪一點對齊）
+                EffectMono.draw(canvas, p.glyph.removePrefix("mono:"), x, y - particlePaint.textSize * 0.35f, particlePaint.textSize * 1.25f, particlePaint.color)
+            } else {
+                canvas.drawText(p.glyph, x, y, particlePaint)
+            }
             canvas.restore()
         }
         if (particles.isNotEmpty()) postInvalidateOnAnimation()

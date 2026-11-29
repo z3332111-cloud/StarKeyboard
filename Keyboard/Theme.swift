@@ -683,6 +683,29 @@ enum KeyMotion: String, CaseIterable {
 }
 
 /// 按下按鍵時冒出來的小圖案
+/// 按鍵特效用的表情符號剪影（「mono:」開頭）：把彩色表情畫成單色的形狀，跟其他特效一樣跟著主題顏色
+enum EffectMono {
+    private static var cache: [String: UIImage] = [:]
+
+    /// 表情符號畫成剪影（template 圖，顯示時用 tintColor 上色）
+    static func image(_ emoji: String, side: CGFloat) -> UIImage? {
+        let key = "\(emoji)|\(Int(side))"
+        if let img = cache[key] { return img }
+        let font = UIFont.systemFont(ofSize: side * 0.82)
+        let text = NSAttributedString(string: emoji, attributes: [.font: font])
+        let size = text.size()
+        guard size.width > 0, size.height > 0 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        let img = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            text.draw(at: .zero)
+        }.withRenderingMode(.alwaysTemplate)
+        if cache.count > 30 { cache.removeAll() }
+        cache[key] = img
+        return img
+    }
+}
+
 enum KeyEffect: String, CaseIterable {
     case none, stars, hearts, sparkles, flowers, bubbles
     case notes, balloons, snow, butterflies, paws, confetti
@@ -713,11 +736,11 @@ enum KeyEffect: String, CaseIterable {
         case .flowers: return ["✿", "❀", "❁"]
         case .bubbles: return ["○", "◦", "°"]
         case .notes: return ["♪", "♫", "♬", "♩"]
-        case .balloons: return ["🎈"]
+        case .balloons: return ["mono:🎈"]
         case .snow: return ["❄\u{FE0E}", "❅", "❆"]
-        case .butterflies: return ["Ƹ̵̡Ӝ̵̨̄Ʒ", "ʚїɞ", "𓆩♡𓆪"]
+        case .butterflies: return ["mono:🦋"]
         case .paws: return ["🐾"]
-        case .confetti: return ["୨୧", "*ੈ✩‧₊˚", "⋆˚✿˖°"]
+        case .confetti: return ["mono:🎉"]
         }
     }
 }
