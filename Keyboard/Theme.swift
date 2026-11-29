@@ -714,12 +714,12 @@ enum KeyEffect: String, CaseIterable {
         case .flowers: return ["✿", "❀", "❁"]
         case .bubbles: return ["○", "◦", "°"]
         case .notes: return ["♪", "♫", "♬", "♩"]
-        case .balloons: return ["🎈"]
+        case .balloons: return ["⬮", "⬯", "⬮"]
         case .snow: return ["❄\u{FE0E}", "❅", "❆"]
-        case .sakura: return ["🌸"]
-        case .butterflies: return ["🦋"]
-        case .paws: return ["🐾"]
-        case .confetti: return ["🎉", "🎊", "✨"]
+        case .sakura: return ["❃", "✾", "❋"]
+        case .butterflies: return ["ʚїɞ", "ʚɞ"]
+        case .paws: return ["ฅ", "ฅ ฅ"]
+        case .confetti: return ["〰", "∿", "⋆", "✦"]
         }
     }
 }
