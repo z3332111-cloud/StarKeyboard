@@ -473,67 +473,6 @@ enum class KeyFinish(val title: String) {
 }
 
 /** 按下按鍵時冒出來的小圖案 */
-/** 按鍵特效裡自己畫的小圖案（氣球、櫻花、蝴蝶、彩帶）：單色、跟著主題顏色。和 iPhone 的 EffectShapes 同一份資料。
- *  座標在 -1～1（y 往下）：M L C Z、E 橢圓（中心、半徑）、S 之後改成畫線（線寬）。填色用奇偶規則（重疊的圓會挖洞） */
-object EffectShapes {
-    private val specs = mapOf(
-        "balloon" to "E 0 -0.22 0.6 0.72 E -0.25 -0.5 0.12 0.2 M -0.1 0.6 L 0.1 0.6 L 0 0.48 Z S 0.06 M 0 0.6 C -0.15 0.72 0.15 0.82 0 0.98",
-        "sakura" to "M 0 0 C -0.45 -0.3 -0.42 -0.85 -0.1 -0.98 L 0 -0.84 L 0.1 -0.98 C 0.42 -0.85 0.45 -0.3 0 0 Z M 0 0 C 0.146 -0.521 0.679 -0.662 0.901 -0.398 L 0.799 -0.26 L 0.963 -0.208 C 0.938 0.137 0.424 0.335 0 0 Z M 0 0 C 0.54 -0.022 0.839 0.441 0.657 0.734 L 0.494 0.68 L 0.495 0.852 C 0.16 0.935 -0.188 0.507 0 0 Z M 0 0 C 0.188 0.507 -0.16 0.935 -0.495 0.852 L -0.494 0.68 L -0.657 0.734 C -0.839 0.441 -0.54 -0.022 0 0 Z M 0 0 C -0.424 0.335 -0.938 0.137 -0.963 -0.208 L -0.799 -0.26 L -0.901 -0.398 C -0.679 -0.662 -0.146 -0.521 0 0 Z E 0 0 0.13 0.13",
-        "butterfly" to "M -0.05 -0.1 C -0.35 -0.75 -0.95 -0.95 -0.95 -0.5 C -0.95 -0.15 -0.55 0 -0.05 0 Z M -0.05 0.02 C -0.5 0.05 -0.8 0.35 -0.6 0.65 C -0.4 0.9 -0.12 0.55 -0.05 0.15 Z E -0.55 -0.5 0.12 0.12 M 0.05 -0.1 C 0.35 -0.75 0.95 -0.95 0.95 -0.5 C 0.95 -0.15 0.55 0 0.05 0 Z M 0.05 0.02 C 0.5 0.05 0.8 0.35 0.6 0.65 C 0.4 0.9 0.12 0.55 0.05 0.15 Z E 0.55 -0.5 0.12 0.12 E 0 0.05 0.07 0.45 S 0.05 M -0.03 -0.38 C -0.1 -0.6 -0.2 -0.75 -0.32 -0.82 M 0.03 -0.38 C 0.1 -0.6 0.2 -0.75 0.32 -0.82",
-        "ribbon" to "S 0.14 M -0.7 0.2 C -0.4 -0.5 -0.1 0.6 0.2 -0.1 C 0.4 -0.6 0.6 0.1 0.75 -0.3",
-        "strip" to "M -0.22 -0.6 L 0.22 -0.6 L 0.22 0.6 L -0.22 0.6 Z",
-        "triangle" to "M 0 -0.6 L 0.55 0.45 L -0.55 0.45 Z",
-        "dot" to "E 0 0 0.32 0.32"
-    )
-    private class Shape(val fill: android.graphics.Path, val stroke: android.graphics.Path, val lineWidth: Float)
-    private val cache = HashMap<String, Shape?>()
-
-    private fun shape(name: String): Shape? = cache.getOrPut(name) {
-        val spec = specs[name] ?: return@getOrPut null
-        val t = spec.split(" ")
-        val fill = android.graphics.Path().apply { fillType = android.graphics.Path.FillType.EVEN_ODD }
-        val stroke = android.graphics.Path()
-        var lw = 0f
-        var i = 0
-        fun f(k: Int) = t[k].toFloat()
-        while (i < t.size) {
-            val target = if (lw > 0f) stroke else fill
-            when (t[i]) {
-                "M" -> { target.moveTo(f(i + 1), f(i + 2)); i += 3 }
-                "L" -> { target.lineTo(f(i + 1), f(i + 2)); i += 3 }
-                "C" -> { target.cubicTo(f(i + 1), f(i + 2), f(i + 3), f(i + 4), f(i + 5), f(i + 6)); i += 7 }
-                "Z" -> { target.close(); i += 1 }
-                "E" -> { target.addOval(f(i + 1) - f(i + 3), f(i + 2) - f(i + 4), f(i + 1) + f(i + 3), f(i + 2) + f(i + 4), android.graphics.Path.Direction.CW); i += 5 }
-                "S" -> { lw = f(i + 1); i += 2 }
-                else -> i += 1
-            }
-        }
-        Shape(fill, stroke, lw)
-    }
-
-    /** 以 (x, y) 為中心畫成 size 大小；回傳 false＝不是自己畫的圖案 */
-    fun draw(canvas: android.graphics.Canvas, name: String, x: Float, y: Float, size: Float, paint: android.graphics.Paint): Boolean {
-        val s = shape(name) ?: return false
-        val r = size / 2 * 0.92f
-        canvas.save()
-        canvas.translate(x, y)
-        canvas.scale(r, r)
-        val style = paint.style
-        paint.style = android.graphics.Paint.Style.FILL
-        canvas.drawPath(s.fill, paint)
-        if (s.lineWidth > 0f) {
-            paint.style = android.graphics.Paint.Style.STROKE
-            paint.strokeWidth = s.lineWidth
-            paint.strokeCap = android.graphics.Paint.Cap.ROUND
-            paint.strokeJoin = android.graphics.Paint.Join.ROUND
-            canvas.drawPath(s.stroke, paint)
-        }
-        paint.style = style
-        canvas.restore()
-        return true
-    }
-}
-
 enum class KeyEffect(val id: String, val title: String, val glyphs: List<String>) {
     NONE("none", "無", emptyList()),
     STARS("stars", "星星", listOf("★", "☆", "✦")),
@@ -542,12 +481,12 @@ enum class KeyEffect(val id: String, val title: String, val glyphs: List<String>
     FLOWERS("flowers", "花花", listOf("✿", "❀", "❁")),
     BUBBLES("bubbles", "泡泡", listOf("○", "◦", "°")),
     NOTES("notes", "音符", listOf("♪", "♫", "♬", "♩")),
-    BALLOONS("balloons", "氣球", listOf("shape:balloon")),
+    BALLOONS("balloons", "氣球", listOf("⬮", "⬯", "⬮")),
     SNOW("snow", "雪花", listOf("❄\uFE0E", "❅", "❆")),
-    SAKURA("sakura", "櫻花", listOf("shape:sakura")),
-    BUTTERFLIES("butterflies", "蝴蝶", listOf("shape:butterfly")),
-    PAWS("paws", "貓掌", listOf("🐾")),
-    CONFETTI("confetti", "彩帶", listOf("shape:ribbon", "shape:strip", "shape:triangle", "shape:dot"));
+    SAKURA("sakura", "櫻花", listOf("❃", "✾", "❋")),
+    BUTTERFLIES("butterflies", "蝴蝶", listOf("ʚїɞ", "ʚɞ")),
+    PAWS("paws", "貓掌", listOf("ฅ", "ฅ ฅ")),
+    CONFETTI("confetti", "彩帶", listOf("〰", "∿", "⋆", "✦"));
 
     companion object {
         fun from(id: String) = values().firstOrNull { it.id == id } ?: NONE

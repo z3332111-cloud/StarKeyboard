@@ -875,11 +875,7 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
             particlePaint.textSize = p.size * (1 + 0.3f * ease)
             canvas.save()
             canvas.rotate(p.rotation * ease, x, y)
-            // 自己畫的小圖案（氣球、櫻花、蝴蝶、彩帶）；文字的基線在下面，圖案往上挪一點對齊
-            if (!p.glyph.startsWith("shape:") ||
-                !EffectShapes.draw(canvas, p.glyph.removePrefix("shape:"), x, y - particlePaint.textSize * 0.35f, particlePaint.textSize * 1.2f, particlePaint)) {
-                canvas.drawText(p.glyph, x, y, particlePaint)
-            }
+            canvas.drawText(p.glyph, x, y, particlePaint)
             canvas.restore()
         }
         if (particles.isNotEmpty()) postInvalidateOnAnimation()
