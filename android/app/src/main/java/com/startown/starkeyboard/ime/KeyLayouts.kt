@@ -45,13 +45,13 @@ data class KeySpec(
         val PUNCTUATION_POPUP = listOf("，", "。", "？", "！", "、", "：", "；", "…", "「", "」", "～", "@", "#", "%")
 
         /** 成對的符號：按一下打出一組，游標停在中間。最後三個是 Discord 的程式碼框、防雷、防雷程式碼框 */
-        val PAIR_POPUP = listOf("「」", "『』", "“”", "〝〞", "（）", "()", "```", "||", "||```||")
+        val PAIR_POPUP = listOf("「」", "『』", "“”", "〝〞", "（）", "()", "```", "||", "||```||", "-# ", "# ", "## ", "*** ")
         val PAIRS = mapOf(
             "「」" to ("「" to "」"), "『』" to ("『" to "』"), "“”" to ("“" to "”"), "〝〞" to ("〝" to "〞"),
             "（）" to ("（" to "）"), "()" to ("(" to ")"), "```" to ("```" to "```"), "||" to ("||" to "||"), "||```||" to ("||```" to "```||"),
         )
         /** 英文的「.」鍵：按住可以選其他標點和成對符號 */
-        val ENGLISH_DOT_POPUP = listOf(".", ",", "?", "!", "'", "\"", "-", "@", "()", "```", "||", "||```||")
+        val ENGLISH_DOT_POPUP = listOf(".", ",", "?", "!", "'", "\"", "-", "@", "()", "```", "||", "||```||", "-# ", "# ", "## ", "*** ")
     }
 }
 
@@ -143,9 +143,9 @@ object KeyLayouts {
             // 英文：表情旁邊放「.」，按住可以選其他標點和成對符號
             if (letters && c.mode == InputMode.ENGLISH) KeySpec(".", KeyAction.Text("."), 1f * k, KeyKind.NORMAL, 22f, popup = KeySpec.ENGLISH_DOT_POPUP) else null,
             if (letters && c.mode == InputMode.ZHUYIN) KeySpec("，", KeyAction.Text("，"), 1f * k, KeyKind.NORMAL, 20f, hint = "。", popup = KeySpec.PUNCTUATION_POPUP) else null,
-            // 成對符號：點一下打出「」游標在中間，按住選『』“”（）和 Discord 的 ``` ||
-            if (letters && c.mode == InputMode.ZHUYIN) KeySpec("「」", KeyAction.Text("「」"), 1f * k, KeyKind.NORMAL, 17f, popup = KeySpec.PAIR_POPUP) else null,
             KeySpec(c.spaceTitle, KeyAction.Space, 0f, KeyKind.NORMAL, 15f),
+            // 成對符號放在空白鍵右邊（和逗號分開，比較不會按錯）：點一下打出「」游標在中間，按住選更多
+            if (letters && c.mode == InputMode.ZHUYIN) KeySpec("「」", KeyAction.Text("「」"), 1f * k, KeyKind.NORMAL, 17f, popup = KeySpec.PAIR_POPUP) else null,
             KeySpec("↵", KeyAction.Return, 2f * k, KeyKind.ACCENT, 22f),
         )
     }

@@ -82,13 +82,13 @@ struct KeySpec {
     static let punctuationPopup = ["，", "。", "？", "！", "、", "：", "；", "…", "「", "」", "～", "@", "#", "%"]
 
     /// 成對的符號：按一下打出一組，游標停在中間（例如「|」）。最後三個是 Discord 的程式碼框、防雷、防雷程式碼框
-    static let pairPopup = ["「」", "『』", "“”", "〝〞", "（）", "()", "```", "||", "||```||"]
+    static let pairPopup = ["「」", "『』", "“”", "〝〞", "（）", "()", "```", "||", "||```||", "-# ", "# ", "## ", "*** "]
     static let pairs: [String: (open: String, close: String)] = [
         "「」": ("「", "」"), "『』": ("『", "』"), "“”": ("“", "”"), "〝〞": ("〝", "〞"),
         "（）": ("（", "）"), "()": ("(", ")"), "```": ("```", "```"), "||": ("||", "||"), "||```||": ("||```", "```||"),
     ]
     /// 英文的「.」鍵：按住可以選其他標點和成對符號
-    static let englishDotPopup = [".", ",", "?", "!", "'", "\"", "-", "@", "()", "```", "||", "||```||"]
+    static let englishDotPopup = [".", ",", "?", "!", "'", "\"", "-", "@", "()", "```", "||", "||```||", "-# ", "# ", "## ", "*** "]
 }
 
 struct KeyboardLayout {
@@ -196,10 +196,13 @@ enum KeyLayouts {
         if c.layer == .letters && c.mode == .zhuyin {
             // 注音：空白鍵旁邊放逗號鍵，點一下「，」，按住滑過去選「。？！、…」（和十欄排法一樣）
             row.append(KeySpec(face: .text("，"), action: .text("，"), width: 1.0 * k, fontSize: 20, hint: "。", popup: KeySpec.punctuationPopup))
-            // 成對符號：點一下打出「」游標在中間，按住選『』“”（）和 Discord 的 ``` ||
-            row.append(KeySpec(face: .text("「」"), action: .text("「」"), width: 1.0 * k, fontSize: 17, popup: KeySpec.pairPopup))
         }
         row.append(KeySpec(face: .text(c.spaceTitle), action: .space, width: 0, fontSize: 15))
+        if c.layer == .letters && c.mode == .zhuyin {
+            // 成對符號放在空白鍵右邊（和逗號分開，比較不會按錯）：點一下打出「」游標在中間，
+            // 按住選『』“”（）、Discord 的 ``` || 和 -# # ## ***（這四個後面有空格，游標在最後）
+            row.append(KeySpec(face: .text("「」"), action: .text("「」"), width: 1.0 * k, fontSize: 17, popup: KeySpec.pairPopup))
+        }
         row.append(KeySpec(face: .symbol("return"), action: .returnKey, width: 2.0 * k, kind: .accent, fontSize: 16))
         return row
     }
