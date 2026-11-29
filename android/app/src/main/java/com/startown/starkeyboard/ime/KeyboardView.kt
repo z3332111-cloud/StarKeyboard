@@ -77,6 +77,7 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
         var rim: LinearGradient? = null   // 液態玻璃、金屬：亮亮的邊
         var sheen: LinearGradient? = null // 上半部一大片由亮到透明的反光（看起來鼓鼓的）
         var sheenRect = RectF()
+        val faceBounds = RectF()
         var outer = RectF()
         var metal: LinearGradient? = null // 液態金屬：一條一條明暗的金屬反光（跟著按鍵顏色）
         var metalFor = 0
@@ -160,6 +161,7 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
         strokeJoin = Paint.Join.ROUND
     }
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).also { it.style = Paint.Style.STROKE }
+    private val glyphBounds = Rect()
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.RIGHT }
 
@@ -224,7 +226,23 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
             k.depth = if (style.finish == KeyFinish.RAISED) minOf(4.5f * dp, outer.height() * 0.12f) else 0f
             outer.bottom -= k.depth
             outer.set(style.shape.naturalRect(outer, style.shapeScale))
-            k.path = style.shape.path(outer, dp)
+            if (style.finish == KeyFinish.THICK) {
+                val available = RectF(outer)
+                available.intersect(k.frame)
+                available.inset(2.75f * dp, 2.75f * dp)
+                if (available.isEmpty) continue
+                if (style.shape == KeyShape.ROUNDED || outer.width() > outer.height() * 1.65f) {
+                    outer.set(available)
+                } else {
+                    val scale = minOf(available.width() / outer.width(), available.height() / outer.height())
+                    outer.inset(outer.width() * (1 - scale) / 2, outer.height() * (1 - scale) / 2)
+                }
+            }
+            val face = if (style.finish == KeyFinish.THICK && style.shape == KeyShape.ROUNDED) {
+                RectF(outer).apply { inset(-2f * dp * style.gapScale, 0f) }
+            } else outer
+            k.path = style.shape.path(face, dp)
+            if (style.finish == KeyFinish.THICK) k.path.computeBounds(k.faceBounds, true)
             k.detail = style.shape.detailPath(outer, dp)
             if (style.isFoxLetter) {
                 k.foxInk = FoxLetter.ink(k.index, k.spec.action, style.keyAlpha, style.theme)
@@ -248,7 +266,7 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
                 KeyFinish.PUFFY -> intArrayOf(Color.WHITE.withAlpha(a * 0.5f), Color.TRANSPARENT, Color.BLACK.withAlpha(a * (if (dark) 0.22f else 0.10f)))
                 // 立體：按鍵調得很透明也看得到上亮下暗
                 KeyFinish.RAISED -> maxOf(a, 0.6f).let { v -> intArrayOf(Color.WHITE.withAlpha(v * (if (dark) 0.3f else 0.55f)), Color.TRANSPARENT, Color.BLACK.withAlpha(v * (if (dark) 0.25f else 0.12f))) }
-                KeyFinish.OUTLINE -> intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.TRANSPARENT)
+                KeyFinish.OUTLINE, KeyFinish.THICK -> intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.TRANSPARENT)
                 // 液態玻璃：上面亮、中間透、底部再亮一點（光在玻璃裡反射）
                 KeyFinish.LIQUID -> intArrayOf(Color.WHITE.withAlpha(if (dark) 0.3f else 0.45f), Color.TRANSPARENT, Color.WHITE.withAlpha(if (dark) 0.3f else 0.5f))
                 KeyFinish.METAL -> intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.TRANSPARENT)
@@ -267,7 +285,7 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
                 intArrayOf(Color.WHITE.withAlpha(if (style.finish == KeyFinish.METAL) 0.75f else 0.7f), Color.WHITE.withAlpha(0f)),
                 null, Shader.TileMode.CLAMP) else null
             k.metal = null
-            k.shading = if (style.finish != KeyFinish.OUTLINE && (style.shape.isSoftShape || style.finish != KeyFinish.FLAT)) LinearGradient(0f, outer.top, 0f, outer.bottom,
+            k.shading = if (style.finish != KeyFinish.OUTLINE && style.finish != KeyFinish.THICK && (style.shape.isSoftShape || style.finish != KeyFinish.FLAT)) LinearGradient(0f, outer.top, 0f, outer.bottom,
                 shadeColors, floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP) else null
             k.shadow = Path(k.path).apply { offset(0f, if (k.depth > 0) k.depth else (if (style.finish == KeyFinish.PUFFY) 3f else 1.5f) * dp) }
             k.body = style.shape.bodyRect(outer, dp)
@@ -282,12 +300,13 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
         var moving = false
         // 正在動的鍵最後畫，才不會被旁邊的鍵蓋住
         for (k in if (motion != KeyMotion.NONE) keys.sortedBy { if (it.scale != 1f || now - it.releaseAt < 600) 1 else 0 } else keys) {
+            val swapColors = k.pressed && style.finish != KeyFinish.THICK
             val fill: Int
             val text: Int
             when (k.spec.kind) {
-                KeyKind.NORMAL -> { fill = if (k.pressed) t.special else t.key; text = t.keyText }
-                KeyKind.SPECIAL -> { fill = if (k.pressed) t.key else t.special; text = t.specialText }
-                KeyKind.ACCENT -> { fill = if (k.pressed) t.key else t.accent; text = if (k.pressed) t.keyText else t.accentText }
+                KeyKind.NORMAL -> { fill = if (swapColors) t.special else t.key; text = t.keyText }
+                KeyKind.SPECIAL -> { fill = if (swapColors) t.key else t.special; text = t.specialText }
+                KeyKind.ACCENT -> { fill = if (swapColors) t.key else t.accent; text = if (swapColors) t.keyText else t.accentText }
             }
             canvas.save()
             val finish = style.finish
@@ -324,7 +343,7 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
                 KeyFinish.PUFFY -> t.shadow.withAlpha(minOf(1f, a * 0.75f))
                 // 側面用按鍵本身的顏色調暗，透明的鍵也一定看得到
                 KeyFinish.RAISED -> darker(fill, if (t.dark) 0.55f else 0.78f).withAlpha(maxOf(a, 0.85f) * (1f - press))
-                KeyFinish.OUTLINE -> Color.TRANSPARENT
+                KeyFinish.OUTLINE, KeyFinish.THICK -> Color.TRANSPARENT
                 KeyFinish.LIQUID -> t.shadow.withAlpha(0.32f)
                 KeyFinish.METAL -> darker(fill, 0.35f).withAlpha(0.55f)
             }
@@ -340,7 +359,13 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
             }
             canvas.restore()
             val lineColor = style.lineColor
-            if (finish == KeyFinish.OUTLINE) {
+            if (finish == KeyFinish.THICK) {
+                linePaint.color = lineColor
+                linePaint.strokeWidth = 5.5f * dp
+                canvas.drawPath(k.path, linePaint)
+                fillPaint.color = if (k.pressed) darker(fill, 0.90f) else fill
+                canvas.drawPath(k.path, fillPaint)
+            } else if (finish == KeyFinish.OUTLINE) {
                 // 線稿：只畫一條細線，裡面透明（背景照片完全露出來）；按下去時淡淡填一層
                 if (k.pressed) {
                     fillPaint.color = lineColor.withAlpha(0.14f)
@@ -408,7 +433,7 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
                 canvas.drawOval(RectF(o.left + o.width() * 0.12f, o.top + o.height() * 0.12f,
                     o.left + o.width() * 0.12f + dot * 1.8f, o.top + o.height() * 0.12f + dot), fillPaint)
                 canvas.restore()
-            } else if (style.shape == KeyShape.JELLY && finish != KeyFinish.OUTLINE) {
+            } else if (style.shape == KeyShape.JELLY && finish != KeyFinish.OUTLINE && finish != KeyFinish.THICK) {
                 val b = k.body
                 val gh = maxOf(2.5f * dp, b.height() * 0.16f)
                 fillPaint.color = android.graphics.Color.WHITE.withAlpha(if (t.dark) 0.18f else 0.55f)
@@ -750,13 +775,23 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
         textPaint.color = color
         textPaint.typeface = KeyFonts.get(context, style.fontId)
             ?: if (k.spec.kind == KeyKind.NORMAL) Typeface.DEFAULT else Typeface.DEFAULT_BOLD
+        val centerInk = style.finish == KeyFinish.THICK && k.spec.action is KeyAction.Zhuyin
+        if (centerInk) {
+            textPaint.typeface = Typeface.create(textPaint.typeface, Typeface.BOLD)
+        }
         var size = k.spec.fontSize * dp * style.fontScale
         if (style.shape.isSoftShape) {
             // 上限跟著整顆按鍵，不跟著造型裡放字的框：造型不拉長之後框變小，字會被卡住，「字的大小」就調不動
             size = minOf(size, k.frame.height() * 0.75f)
         }
         textPaint.textSize = size
-        val maxW = if (style.shape != KeyShape.ROUNDED && k.frame.width() <= k.frame.height() * 1.35f) maxOf(k.body.width() - 4 * dp, k.frame.width() - 2 * dp)
+        val maxW = if (style.finish == KeyFinish.THICK) {
+            val height = k.body.height() - 2 * minOf(3 * dp, k.body.height() * 0.12f)
+            val fm = textPaint.fontMetrics
+            size *= minOf(1f, height / (fm.descent - fm.ascent))
+            textPaint.textSize = size
+            k.body.width() - 2 * minOf(4 * dp, k.body.width() * 0.16f)
+        } else if (style.shape != KeyShape.ROUNDED && k.frame.width() <= k.frame.height() * 1.35f) maxOf(k.body.width() - 4 * dp, k.frame.width() - 2 * dp)
             else k.body.width() - 4 * dp
         val w = textPaint.measureText(k.spec.label)
         if (w > maxW && w > 0) {
@@ -764,8 +799,16 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
             textPaint.textSize = size
         }
         val fm = textPaint.fontMetrics
-        val baseline = k.body.centerY() - (fm.ascent + fm.descent) / 2
-        canvas.drawText(k.spec.label, k.body.centerX(), baseline, textPaint)
+        if (centerInk) {
+            textPaint.textAlign = Paint.Align.LEFT
+            textPaint.getTextBounds(k.spec.label, 0, k.spec.label.length, glyphBounds)
+            canvas.drawText(k.spec.label, k.faceBounds.centerX() - glyphBounds.exactCenterX(),
+                k.faceBounds.centerY() - glyphBounds.exactCenterY(), textPaint)
+            textPaint.textAlign = Paint.Align.CENTER
+        } else {
+            val baseline = k.body.centerY() - (fm.ascent + fm.descent) / 2
+            canvas.drawText(k.spec.label, k.body.centerX(), baseline, textPaint)
+        }
         if (k.spec.hint.isNotEmpty()) {
             hintPaint.color = color
             hintPaint.alpha = 150

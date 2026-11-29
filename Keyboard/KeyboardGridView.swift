@@ -1,4 +1,31 @@
 import UIKit
+import CoreText
+
+private final class KeyFaceLabel: UILabel {
+    var centersInk = false
+
+    override func drawText(in rect: CGRect) {
+        guard centersInk, let text = text, let font = font, let color = textColor,
+              let context = UIGraphicsGetCurrentContext() else {
+            super.drawText(in: rect)
+            return
+        }
+        let title = NSAttributedString(string: text, attributes: [
+            .font: font, .foregroundColor: color, .strokeWidth: -3.5
+        ])
+        let line = CTLineCreateWithAttributedString(title)
+        let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        guard ink.width > 0, ink.height > 0 else { return }
+        let scale = min(1, bounds.width / ink.width, bounds.height / ink.height)
+        context.saveGState()
+        context.translateBy(x: bounds.midX, y: bounds.midY)
+        context.scaleBy(x: scale, y: -scale)
+        context.textMatrix = .identity
+        context.textPosition = CGPoint(x: -ink.midX, y: -ink.midY)
+        CTLineDraw(line, context)
+        context.restoreGState()
+    }
+}
 
 /// 一顆按鍵（只負責畫，觸控由 KeyboardGridView 統一處理）
 final class KeyButton: UIView {
@@ -6,7 +33,7 @@ final class KeyButton: UIView {
         didSet {
             updateFace()
             applyColors()
-            if style.isIllustrated { setNeedsLayout() }
+            if style.isIllustrated || style.finish == .thick { setNeedsLayout() }
         }
     }
     var style: KeyboardStyle {
@@ -77,7 +104,7 @@ final class KeyButton: UIView {
     private let shadowMask = CAShapeLayer()
     // 立體：側面的厚度
     private var depth: CGFloat = 0
-    private let label = UILabel()
+    private let label = KeyFaceLabel()
     private let hintLabel = UILabel()
     private let icon = UIImageView()
 
@@ -169,7 +196,20 @@ final class KeyButton: UIView {
         depth = finish == .raised ? min(4.5, outer.height * 0.12) : 0
         outer.size.height -= depth
         outer = style.shape.naturalRect(in: outer, scale: style.shapeScale)
-        let path = style.shape.path(in: outer)
+        let frameWidth: CGFloat = 2.75
+        if finish == .thick {
+            let available = outer.intersection(bounds).insetBy(dx: frameWidth, dy: frameWidth)
+            guard available.width > 0, available.height > 0 else { return }
+            if style.shape == .rounded || outer.width > outer.height * 1.65 {
+                outer = available
+            } else {
+                let scale = min(available.width / outer.width, available.height / outer.height)
+                outer = outer.insetBy(dx: outer.width * (1 - scale) / 2, dy: outer.height * (1 - scale) / 2)
+            }
+        }
+        // 圓角粗框向兩側借用鍵距，文字仍依原本的鍵面排版。
+        let extraWidth: CGFloat = finish == .thick && style.shape == .rounded ? 2 * style.gapScale : 0
+        let path = style.shape.path(in: outer.insetBy(dx: -extraWidth, dy: 0))
         var shift = CGAffineTransform(translationX: 0, y: depth > 0 ? depth : (finish == .puffy ? 3 : 1.5))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -180,7 +220,7 @@ final class KeyButton: UIView {
         cushionLayer.frame = big
         var toBig = CGAffineTransform(translationX: -big.minX, y: -big.minY)
         cushionMask.path = path.copy(using: &toBig)
-        cushionLayer.isHidden = finish == .outline || (!style.shape.isSoftShape && finish == .flat)
+        cushionLayer.isHidden = finish == .outline || finish == .thick || (!style.shape.isSoftShape && finish == .flat)
         // 線稿：線的粗細跟著按鍵大小，細細的
         let lineWidth = min(1.6, max(0.9, outer.height * 0.028))
         bodyLayer.lineWidth = lineWidth
@@ -209,7 +249,11 @@ final class KeyButton: UIView {
             padLoMask.path = detail
         }
         detailLayer.opacity = Float(style.shape.detailOpacity(in: outer))
-        shadowLayer.path = path.copy(using: &shift)
+        // 粗框先畫在實心鍵面下方，重疊的子路徑只留下外輪廓。
+        shadowLayer.mask = finish == .thick ? nil : shadowMask
+        shadowLayer.path = finish == .thick
+            ? path.copy(strokingWithWidth: frameWidth * 2, lineCap: .round, lineJoin: .round, miterLimit: 1)
+            : path.copy(using: &shift)
         shadowLayer.frame = bounds
         shadowMask.frame = bounds
         let hole = CGMutablePath()
@@ -226,7 +270,7 @@ final class KeyButton: UIView {
         } else if finish == .liquid || finish == .metal {
             // 光點畫在 dotLayer（會照按鍵形狀剪裁）
             glossLayer.path = nil
-        } else if style.shape == .jelly && finish != .outline {
+        } else if style.shape == .jelly && finish != .outline && finish != .thick {
             let gloss = CGRect(x: body.minX + body.width * 0.2, y: body.minY + 2.5,
                                width: body.width * 0.6, height: max(2.5, body.height * 0.16))
             glossLayer.path = UIBezierPath(roundedRect: gloss, cornerRadius: gloss.height / 2).cgPath
@@ -246,7 +290,18 @@ final class KeyButton: UIView {
             }
         }
         // 字的框以造型的字區為中心放寬到整顆按鍵，字放大時才不會被縮回去（寬鍵和長方形的圓角照舊）
-        if style.shape != .rounded && bounds.width <= bounds.height * 1.35 {
+        if finish == .thick {
+            let dx = min(4, textRect.width * 0.16)
+            let dy = min(3, textRect.height * 0.12)
+            label.frame = textRect.insetBy(dx: dx, dy: dy)
+            if label.centersInk {
+                let face = path.boundingBoxOfPath
+                label.center = CGPoint(x: face.midX, y: face.midY)
+            }
+            let font = KeyFonts.font(style.fontID, size: spec.fontSize * style.fontScale,
+                                     weight: spec.kind == .normal ? .regular : .semibold)
+            label.font = font.withSize(font.pointSize * min(1, label.frame.height / font.lineHeight))
+        } else if style.shape != .rounded && bounds.width <= bounds.height * 1.35 {
             let w = max(textRect.width, bounds.width - 2), h = max(textRect.height, label.font.lineHeight)
             label.frame = CGRect(x: textRect.midX - w / 2, y: textRect.midY - h / 2, width: w, height: h)
         } else {
@@ -293,7 +348,7 @@ final class KeyButton: UIView {
         edgeLayer.isHidden = !paintedShine
         shineClip.isHidden = !paintedShine
         shadowLayer.isHidden = native
-        cushionLayer.isHidden = native || style.finish == .outline || (!style.shape.isSoftShape && style.finish == .flat)
+        cushionLayer.isHidden = native || style.finish == .outline || style.finish == .thick || (!style.shape.isSoftShape && style.finish == .flat)
         // 再往下一點一層淡淡的影子：浮起來的感覺（給形狀，系統才不用每次自己算）
         shadowLayer.shadowOpacity = paintedShine ? 0.16 : 0
         shadowLayer.shadowColor = UIColor.black.cgColor
@@ -387,6 +442,11 @@ final class KeyButton: UIView {
             icon.isHidden = true
             label.attributedText = nil
             label.text = s
+            if case .zhuyin = spec.action {
+                label.centersInk = style.finish == .thick && !style.isIllustrated
+            } else {
+                label.centersInk = false
+            }
             label.font = KeyFonts.font(style.fontID, size: spec.fontSize * style.fontScale, weight: spec.kind == .normal ? .regular : .semibold)
         case .symbol(let name):
             label.isHidden = true
@@ -498,7 +558,7 @@ final class KeyButton: UIView {
             nativeGlass = nil
         }
         updateVisualOpacity()
-        if isPressed {
+        if isPressed && style.finish != .thick {
             fill = spec.kind == .normal ? t.specialKey : t.key
         }
         CATransaction.begin()
@@ -517,6 +577,10 @@ final class KeyButton: UIView {
             shadowLayer.fillColor = t.shadow.withAlphaComponent(min(1, a * 0.75)).cgColor
             cushionLayer.colors = [UIColor.white.withAlphaComponent(a * 0.5).cgColor,
                                    UIColor.clear.cgColor, UIColor.black.withAlphaComponent(a * (t.isDark ? 0.22 : 0.10)).cgColor]
+        case .thick:
+            bodyLayer.fillColor = (isPressed ? fill.darker(0.90) : fill).withAlphaComponent(1).cgColor
+            bodyLayer.strokeColor = nil
+            shadowLayer.fillColor = style.lineColor.cgColor
         case .outline:
             // 線稿：只畫一條細線，裡面透明（背景照片完全露出來）；按下去時淡淡填一層
             bodyLayer.fillColor = isPressed ? style.lineColor.withAlphaComponent(0.14).cgColor : UIColor.clear.cgColor
@@ -550,7 +614,7 @@ final class KeyButton: UIView {
         }
         // 金屬是六段明暗，其他是三段
         cushionLayer.locations = style.finish == .metal ? [0, 0.3, 0.5, 0.62, 0.82, 1] : [0, 0.55, 1]
-        cushionLayer.isHidden = native || style.finish == .outline || (!style.shape.isSoftShape && style.finish == .flat)
+        cushionLayer.isHidden = native || style.finish == .outline || style.finish == .thick || (!style.shape.isSoftShape && style.finish == .flat)
         shadowLayer.isHidden = native
         rimLayer.isHidden = !shiny || native
         edgeLayer.isHidden = !shiny || native
@@ -637,7 +701,7 @@ final class KeyButton: UIView {
                 case .liquid:
                     let scale: CGFloat = self.style.usesNativeGlassKeys ? 0.97 : 0.9
                     self.content.transform = CGAffineTransform(scaleX: scale, y: scale)
-                case .flat, .outline, .metal: self.content.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+                case .flat, .outline, .metal, .thick: self.content.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
                 }
             }
         } else {

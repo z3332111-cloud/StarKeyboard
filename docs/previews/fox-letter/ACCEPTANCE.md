@@ -46,15 +46,6 @@
 
 以上只確認程式路徑；切回主題、關閉 extension、重新開啟後的保存結果尚未實機驗證。
 
-## 截圖
-
-- [水彩修正版：注音鍵盤](theme-keyboard-zhuyin-v2.png)、[英文鍵盤](theme-keyboard-english-v2.png)
-
-- [單顆版型](preview.png)
-- [注音](theme-zhuyin.png)、[英文](theme-english.png)、[手寫](theme-handwriting.png)
-- [320 px、80% 高度、最大字體與間距、縮小造型](theme-compact.png)
-- [40% 透明度與細字邊](theme-contrast.png)
-
 ## 重跑方式
 
 ```sh
@@ -63,7 +54,7 @@ node tools/tests/fox_letter_theme.test.js
 node tools/tests/fox_letter_watercolor.test.js
 node tools/build_fox_letter_prototype.js --check
 node tools/build_fox_letter_theme.js --check
-node tools/check_fox_letter_browser.js --output docs/previews/fox-letter
+node tools/check_fox_letter_browser.js
 git diff --check
 ```
 

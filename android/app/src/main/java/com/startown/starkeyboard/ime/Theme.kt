@@ -469,7 +469,7 @@ enum class KeyMotion(val id: String, val title: String) {
 
 /** 按鍵質感：平面、胖胖（圓滾滾、按下去會壓扁）、立體（有厚度、按下去往下沉） */
 enum class KeyFinish(val title: String) {
-    FLAT("平面"), PUFFY("胖胖"), RAISED("立體"), OUTLINE("線稿"), LIQUID("液態玻璃"), METAL("液態金屬");
+    FLAT("平面"), PUFFY("胖胖"), RAISED("立體"), OUTLINE("線稿"), LIQUID("液態玻璃"), METAL("液態金屬"), THICK("粗框");
 }
 
 /** 按下按鍵時冒出來的小圖案 */
@@ -957,8 +957,8 @@ class KeyboardSettings(context: Context) {
         get() = runCatching { KeyFinish.valueOf(p.getString("artFinish", "FLAT")!!) }.getOrDefault(KeyFinish.FLAT).takeIf { it in ArtFinish.choices } ?: KeyFinish.FLAT
         set(v) = p.edit().putString("artFinish", v.name).apply()
     var keyFinish: KeyFinish
-        get() = runCatching { KeyFinish.valueOf(p.getString("keyFinish", "FLAT")!!.replace("GLASS", "RAISED")) }.getOrDefault(KeyFinish.FLAT)
-        set(v) = p.edit().putString("keyFinish", v.name).apply()
+        get() = runCatching { KeyFinish.valueOf(p.getString("keyFinish", "FLAT")!!.uppercase().replace("GLASS", "RAISED")) }.getOrDefault(KeyFinish.FLAT)
+        set(v) = p.edit().putString("keyFinish", if (v == KeyFinish.THICK) "thick" else v.name).apply()
     var keySoundStyle: String
         get() = p.getString("keySoundStyle", KeySound.SYSTEM.id) ?: KeySound.SYSTEM.id
         set(v) = p.edit().putString("keySoundStyle", v).apply()
@@ -1089,6 +1089,8 @@ class KeyboardSettings(context: Context) {
 
 /** 線條的顏色：線稿質感的外框、貓咪的尾巴鬍鬚眼睛肉球 */
 val KeyboardStyle.lineColor: Int
-    get() = if (finish == KeyFinish.OUTLINE) {
+    get() = if (finish == KeyFinish.THICK) {
+        if (theme.dark) Color.rgb(250, 251, 255) else Color.rgb(17, 17, 17)
+    } else if (finish == KeyFinish.OUTLINE) {
         if (theme.dark) Color.argb(240, 0xFA, 0xFB, 0xFF) else Color.argb(214, 0x29, 0x2B, 0x2C)
     } else theme.keyText.withAlpha(0.8f)

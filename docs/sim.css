@@ -235,3 +235,41 @@
 .sim-phone[data-finish="raised"] .sim-key .shade { display: block; }
 .sim-phone[data-finish="raised"] .sim-key.down > .face { transform: translateY(3px); }
 .sim-phone[data-finish="raised"] .sim-key.down svg.shape { filter: none; }
+
+/* 留出外框寬度，以螢幕像素描邊，空白鍵和聲調鍵都一樣粗。 */
+.sim-phone[data-finish="thick"] .sim-key svg.shape {
+  inset: 2.75px; width: calc(100% - 5.5px); height: calc(100% - 5.5px); filter: none;
+}
+.sim-phone[data-finish="thick"] .sim-key.wide svg.shape {
+  top: calc(8% + 2.75px); height: calc(84% - 5.5px);
+}
+.sim-phone[data-finish="thick"] .thick-frame { --body-stroke: var(--frame-ink); --body-sw: 5.5px; }
+.sim-phone[data-finish="thick"] .sim-key .artbox {
+  width: min(100cqw, calc(100cqh / var(--a)), calc(100cqw * var(--ss, 1.15)), calc(100cqh / var(--a) * var(--ss, 1.15)));
+  height: auto; aspect-ratio: 1 / var(--a); transform: translate(-50%, -50%);
+}
+.sim-phone[data-finish="thick"] .sim-key.down { --key: color-mix(in srgb, var(--key-face) 90%, black); }
+.sim-phone[data-finish="thick"] .sim-key.special.down { --key: color-mix(in srgb, var(--special) 90%, black); }
+.sim-phone[data-finish="thick"] .sim-key.accent.down { --key: color-mix(in srgb, var(--key-accent) 90%, black); }
+
+.sim-phone[data-finish="thick"] .sim-key .face,
+.sim-phone[data-finish="thick"] .sim-key .artbox { container-type: size; }
+.sim-phone[data-finish="thick"] .sim-key .lbl {
+  left: 50%; right: auto; transform: translate(-50%, -50%);
+  font-size: min(calc(var(--kfs, 20px) * var(--fs)),
+    calc((100cqw - 5.5px) * var(--text-w, 1) * .72 / var(--label-units)),
+    calc((100cqh - 5.5px) * var(--text-h, .82) * .85));
+}
+.sim-phone[data-finish="thick"] .artface .lbl { --text-w: .76; --text-h: .55; }
+.sim-phone[data-finish="thick"] .sim-key .lbl.zhuyin {
+  inset: 0; transform: none; display: grid; place-items: center;
+}
+.sim-key .zhuyin canvas { display: block; width: 1em; height: 1em; }
+/* 圓角鍵的 SVG 描邊與文字分層取整，校正實際繪出的垂直中心。 */
+.sim-phone[data-finish="thick"][data-shape="rounded"] .zhuyin canvas { transform: translateY(1px); }
+
+/* 只向鍵距延伸圓角鍵面，文字和圖示沿用原本的可用寬度。 */
+.sim-phone[data-finish="thick"][data-shape="rounded"] .sim-key svg.shape {
+  left: calc(2.75px - 2px * var(--gap));
+  width: calc(100% - 5.5px + 4px * var(--gap));
+}

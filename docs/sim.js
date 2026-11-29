@@ -106,7 +106,7 @@
   THEMES.fern = { name: '蕨影暗房', top: '#0c3553', bottom: '#0c3553', key: '#0c3352', text: '#e6f2fa', special: '#0c3352', specialText: '#e6f2fa', accent: '#8fc1e3', accentText: '#0c3352', shadow: '#061f33', dark: true, look: ['#ffffff', '#ffffff'] };
   THEMES['cat-outline'] = { name: '貓咪描邊', top: '#2a2622', bottom: '#1d1a17', key: '#2a2622', text: '#ffffff', special: '#2a2622', specialText: '#ffffff', accent: '#ffd48a', accentText: '#2a2622', shadow: '#000000', dark: true, preset: ['catLine', 'outline'] };
   THEMES.fox = { name: '小狐狸的楓葉信', top: '#51424d', bottom: '#392f3d', key: '#6c5050', text: '#fff5e4', special: '#59434a', specialText: '#fff5e4', accent: '#e9ae78', accentText: '#3f2c27', shadow: '#271d27', dark: true };
-  var FINISHES = [['flat', '平面'], ['puffy', '胖胖'], ['raised', '立體'], ['outline', '線稿'], ['liquid', '液態玻璃', '新'], ['metal', '液態金屬', '新']];
+  var FINISHES = [['flat', '平面'], ['puffy', '胖胖'], ['raised', '立體'], ['outline', '線稿'], ['liquid', '液態玻璃', '新'], ['metal', '液態金屬', '新'], ['thick', '粗框']];
   var EFFECTS = [['none', '無', []], ['stars', '星星', ['★', '☆', '✦']], ['hearts', '愛心', ['♥︎', '♡', '❤︎']], ['sparkles', '閃亮', ['✧', '✦', '⋆']], ['flowers', '花花', ['✿', '❀', '❁']], ['bubbles', '泡泡', ['○', '◦', '°']]];
   var JSD = 'https://cdn.jsdelivr.net/gh/';
   var FONTS = [
@@ -553,10 +553,33 @@
   // ===== 畫出來 =====
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function shapeInfo() { return SHAPES.filter(function (s) { return s[0] === S.shape; })[0]; }
+  // 先描全部鍵面，再畫實心填色，重疊的雲瓣與貓耳就只留下外框。
+  function addThickFrame(svg) {
+    var frame = document.createElementNS(svg.namespaceURI, 'g');
+    frame.setAttribute('class', 'thick-frame');
+    svg.querySelectorAll('[style*="--body-stroke"]').forEach(function (body) {
+      frame.appendChild(body.cloneNode(false));
+    });
+    svg.prepend(frame);
+  }
   function shapeSvg(id, cls) {
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 100 100'); svg.setAttribute('preserveAspectRatio', 'none'); svg.setAttribute('aria-hidden', 'true');
     if (cls) svg.setAttribute('class', cls);
+    if (cls === 'shape' && S.finish === 'thick') {
+      var symbol = document.getElementById('preview-shape-' + id);
+      Array.from(symbol.children).forEach(function (part) { svg.appendChild(part.cloneNode(true)); });
+      if (id === 'rounded' || id === 'wide') {
+        // 固定圓角半徑，空白鍵變寬時兩端才不會也被拉長。
+        svg.removeAttribute('viewBox');
+        var rect = svg.querySelector('rect');
+        rect.setAttribute('width', '100%'); rect.setAttribute('height', '100%');
+        var radius = S.shape === 'rounded' ? '7' : '12';
+        rect.setAttribute('rx', radius); rect.setAttribute('ry', radius);
+      }
+      addThickFrame(svg);
+      return svg;
+    }
     var use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
     use.setAttribute('href', '#preview-shape-' + id);
     svg.appendChild(use);
@@ -677,6 +700,20 @@
     }
     face.insertBefore(art, face.firstChild);
   }
+  function centerZhuyin(label, glyph) {
+    // 同一個畫布量測與繪製，讓不同字體的聲調也依筆畫中心對齊。
+    var canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 100;
+    var ctx = canvas.getContext('2d');
+    ctx.font = '700 100px ' + (phone.style.getPropertyValue('--kfont') || 'system-ui');
+    ctx.fillStyle = THEMES[S.theme].text;
+    var ink = ctx.measureText(glyph);
+    ctx.fillText(glyph, (100 + ink.actualBoundingBoxLeft - ink.actualBoundingBoxRight) / 2,
+      (100 + ink.actualBoundingBoxAscent - ink.actualBoundingBoxDescent) / 2);
+    canvas.textContent = glyph;
+    label.replaceChildren(canvas);
+    label.classList.add('zhuyin');
+  }
   function keyButton(k) {
     var b = el('button', 'sim-key' + (k.kind ? ' ' + k.kind : '') + (k.wide ? ' wide' : ''));
     b.type = 'button';
@@ -705,6 +742,7 @@
         var r = face.getBoundingClientRect(), vw = r.height ? 100 * r.width / r.height : 300, sa = stretchArt.stretch, asp = stretchArt.aspect || 1;
         wsvg.setAttribute('viewBox', '0 0 ' + vw + ' 100');
         artPaths(wsvg, stretchArt, stretchD(sa.ops, vw, asp), sa.dops.length ? stretchD(sa.dops, vw, asp) : '', sa.lops.length ? stretchD(sa.lops, vw, asp) : '');
+        if (S.finish === 'thick') addThickFrame(wsvg);
       });
       face.style.setProperty('--label-y', '55%');
     } else if (k.wide) {
@@ -717,6 +755,20 @@
     }
     host.appendChild(el('i', 'gloss'));
     var lbl = el('span', 'lbl', k.label);
+    if (S.finish === 'thick') {
+      if (S.mode === 'zhuyin' && /^[ㄅ-ㄩˉˊˇˋ˙]$/.test(k.label)) centerZhuyin(lbl, k.label);
+      // 造型檔的文字區避開耳朵、尾巴和輪廓凹處。
+      if (art && art.body) {
+        var body = art.body;
+        if (!lbl.classList.contains('zhuyin')) lbl.style.left = (body[0] + body[2] / 2) + '%';
+        lbl.style.setProperty('--text-w', body[2] / 100);
+        lbl.style.setProperty('--text-h', body[3] / 100);
+      }
+      var units = Array.from(k.label).reduce(function (sum, ch) {
+        return sum + (/^[ -~]$/.test(ch) ? 0.65 : 1);
+      }, 0);
+      lbl.style.setProperty('--label-units', Math.max(1, units));
+    }
     if (k.fs) lbl.style.setProperty('--kfs', k.fs + 'px');
     if (k.wide && soft && !stretchArt) lbl.style.paddingLeft = '18%';
     host.appendChild(lbl);
@@ -1234,6 +1286,7 @@
     var map = { top: 'top', bottom: 'bottom', key: 'key', text: 'key-text', special: 'special', specialText: 'special-text', accent: 'key-accent', accentText: 'accent-text', shadow: 'key-shadow' };
     Object.keys(map).forEach(function (k) { phone.style.setProperty('--' + map[k], t[k]); });
     phone.style.setProperty('--key-face', t.key);
+    $('sim-finishes').querySelector('[data-id="thick"]').hidden = isArtTheme();
     $('sim-theme-name').textContent = t.name;
     pressed('#sim-colors button', id); pressed('#sim-finishes button', isArtTheme() ? S.artFinish : S.finish); setDetail(); render();
   }
@@ -1241,7 +1294,8 @@
     var d = DETAIL[S.shape], t = THEMES[S.theme];
     phone.style.setProperty('--detail', d ? d[t.dark ? 1 : 0] : t.accent);
     // 線稿：淺色主題深灰線、深色主題白線；其他質感用字的顏色
-    phone.style.setProperty('--line-ink', S.finish === 'outline' ? (t.dark ? 'rgba(250,251,255,.94)' : 'rgba(41,43,44,.84)') : 'color-mix(in srgb, ' + t.text + ' 80%, transparent)');
+    phone.style.setProperty('--frame-ink', t.dark ? '#fafbff' : '#111');
+    phone.style.setProperty('--line-ink', S.finish === 'thick' ? 'var(--frame-ink)' : S.finish === 'outline' ? (t.dark ? 'rgba(250,251,255,.94)' : 'rgba(41,43,44,.84)') : 'color-mix(in srgb, ' + t.text + ' 80%, transparent)');
   }
   function setShape(id) { S.shape = id; $('sim-shape-name').textContent = shapeInfo()[1]; pressed('#sim-shapes button', id); setDetail(); render(); }
   function isArtTheme() { return S.theme === 'fox' || !!THEMES[S.theme].look; }

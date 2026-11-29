@@ -5,7 +5,6 @@
 目前產出：
 
 - [完整主題預覽](docs/previews/fox-letter/theme.html)：可切換六種現有輸入模式、數字／符號頁及面板示意。
-- [注音截圖](docs/previews/fox-letter/theme-zhuyin.png)、[英文截圖](docs/previews/fox-letter/theme-english.png)、[手寫截圖](docs/previews/fox-letter/theme-handwriting.png)。
 - [階段 A 單顆預覽](docs/previews/fox-letter/index.html)。
 - [UIKit 主題](Keyboard/FoxLetterTheme.swift)，與預覽共用水彩素材與排版資料。
 - [重建與驗證說明](docs/previews/fox-letter/README.md)。
@@ -124,7 +123,7 @@ iPhone 程式新增 52 pt 的主題山景標題區，橫向為 34 pt；原按鍵
 
 上述配置已透過共用 `KeyButton`／`KeyboardGridView` 接入。手寫的右側 `sideGrid` 也沿用相同繪製。各面板沿用原本功能與主題色，並補上切換深淺主題時的面板背景更新。
 
-驗證層次：本機已通過 14 項 Node 測試，包含 192 組預覽配置，以及 Chromium 的 384 個尺寸場景、12,016 個字形邊界與 924 次按壓外觀檢查。結果與截圖見 [Linux 本機驗收記錄](docs/previews/fox-letter/ACCEPTANCE.md)。這些是資料／瀏覽器檢查；UIKit 測試使用真正 `KeyLayouts` 與 `KeyButton`，已接到打包 workflow，尚未在此 Linux 環境執行。
+驗證層次：本機已通過 14 項 Node 測試，包含 192 組預覽配置，以及 Chromium 的 384 個尺寸場景、12,016 個字形邊界與 924 次按壓外觀檢查。結果與截圖重建方式見 [Linux 本機驗收記錄](docs/previews/fox-letter/ACCEPTANCE.md)。這些是資料／瀏覽器檢查；UIKit 測試使用真正 `KeyLayouts` 與 `KeyButton`，已接到打包 workflow，尚未在此 Linux 環境執行。
 
 參考截圖中的日文十二鍵配置只作為外觀適配參考。**本次不新增十二鍵假名輸入法或新的輸入邏輯。**
 
@@ -196,7 +195,7 @@ iPhone 程式新增 52 pt 的主題山景標題區，橫向為 34 pt；原按鍵
 - [x] 五色的完整透明度滑桿及按壓狀態已檢查字色策略，對比不足時加入細邊並保留文字空間。
 - [x] 檢查預覽的欄數、Shift、全半形、地球鍵、候選列／面板示意與點按回饋。
 - [x] 程式碼檢閱：主題入口只改 `themeID`，有效外觀使用副本；主題背景分支不刪除照片。設定保存的實際結果仍待真機。
-- [x] 保存可重跑的瀏覽器腳本、機器報告、截圖及未完成項目，詳見 [本機驗收記錄](docs/previews/fox-letter/ACCEPTANCE.md)。
+- [x] 保存可重跑的瀏覽器腳本、機器報告及未完成項目，詳見 [本機驗收記錄](docs/previews/fox-letter/ACCEPTANCE.md)。
 
 ### 待使用者確認的視覺
 

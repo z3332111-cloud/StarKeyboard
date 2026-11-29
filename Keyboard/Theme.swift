@@ -633,6 +633,7 @@ struct KeyboardStyle {
 
     /// 線條的顏色：線稿質感的外框、貓咪的尾巴鬍鬚眼睛肉球
     var lineColor: UIColor {
+        if finish == .thick { return UIColor(hex: theme.isDark ? 0xFAFBFF : 0x111111) }
         if finish == .outline {
             return theme.isDark ? UIColor(hex: 0xFAFBFF).withAlphaComponent(0.94) : UIColor(hex: 0x292B2C).withAlphaComponent(0.84)
         }
@@ -643,7 +644,7 @@ struct KeyboardStyle {
 /// 按鍵質感：平面、胖胖（圓滾滾、按下去會壓扁）、立體（有厚度、按下去往下沉）
 /// 立體的存檔名沿用舊的 "glass"，以前選玻璃的人會直接變成立體
 enum KeyFinish: String, CaseIterable {
-    case flat, puffy, raised = "glass", outline, liquid, metal
+    case flat, puffy, raised = "glass", outline, liquid, metal, thick
 
     var title: String {
         switch self {
@@ -651,6 +652,7 @@ enum KeyFinish: String, CaseIterable {
         case .puffy: return "胖胖"
         case .raised: return "立體"
         case .outline: return "線稿"
+        case .thick: return "粗框"
         case .liquid: return "液態玻璃"
         case .metal: return "液態金屬"
         }
