@@ -683,6 +683,69 @@ enum KeyMotion: String, CaseIterable {
 }
 
 /// 按下按鍵時冒出來的小圖案
+/// 按鍵特效裡自己畫的小圖案（氣球、櫻花、蝴蝶、彩帶）：跟其他特效一樣是單色、跟著主題顏色。
+/// 座標在 -1～1 的方框裡（y 往下）：M 移到、L 直線、C 曲線、Z 封閉、E 橢圓（中心、半徑）、S 之後的線改成畫線（線寬）。
+/// 和安卓 Theme.kt 的 EffectShapes 是同一份資料；填色用奇偶規則，所以重疊的圓會挖洞（氣球的反光、櫻花中間）。
+enum EffectShapes {
+    static let paths: [String: String] = [
+        "balloon": "E 0 -0.22 0.6 0.72 E -0.25 -0.5 0.12 0.2 M -0.1 0.6 L 0.1 0.6 L 0 0.48 Z S 0.06 M 0 0.6 C -0.15 0.72 0.15 0.82 0 0.98",
+        "sakura": "M 0 0 C -0.45 -0.3 -0.42 -0.85 -0.1 -0.98 L 0 -0.84 L 0.1 -0.98 C 0.42 -0.85 0.45 -0.3 0 0 Z M 0 0 C 0.146 -0.521 0.679 -0.662 0.901 -0.398 L 0.799 -0.26 L 0.963 -0.208 C 0.938 0.137 0.424 0.335 0 0 Z M 0 0 C 0.54 -0.022 0.839 0.441 0.657 0.734 L 0.494 0.68 L 0.495 0.852 C 0.16 0.935 -0.188 0.507 0 0 Z M 0 0 C 0.188 0.507 -0.16 0.935 -0.495 0.852 L -0.494 0.68 L -0.657 0.734 C -0.839 0.441 -0.54 -0.022 0 0 Z M 0 0 C -0.424 0.335 -0.938 0.137 -0.963 -0.208 L -0.799 -0.26 L -0.901 -0.398 C -0.679 -0.662 -0.146 -0.521 0 0 Z E 0 0 0.13 0.13",
+        "butterfly": "M -0.05 -0.1 C -0.35 -0.75 -0.95 -0.95 -0.95 -0.5 C -0.95 -0.15 -0.55 0 -0.05 0 Z M -0.05 0.02 C -0.5 0.05 -0.8 0.35 -0.6 0.65 C -0.4 0.9 -0.12 0.55 -0.05 0.15 Z E -0.55 -0.5 0.12 0.12 M 0.05 -0.1 C 0.35 -0.75 0.95 -0.95 0.95 -0.5 C 0.95 -0.15 0.55 0 0.05 0 Z M 0.05 0.02 C 0.5 0.05 0.8 0.35 0.6 0.65 C 0.4 0.9 0.12 0.55 0.05 0.15 Z E 0.55 -0.5 0.12 0.12 E 0 0.05 0.07 0.45 S 0.05 M -0.03 -0.38 C -0.1 -0.6 -0.2 -0.75 -0.32 -0.82 M 0.03 -0.38 C 0.1 -0.6 0.2 -0.75 0.32 -0.82",
+        "ribbon": "S 0.14 M -0.7 0.2 C -0.4 -0.5 -0.1 0.6 0.2 -0.1 C 0.4 -0.6 0.6 0.1 0.75 -0.3",
+        "strip": "M -0.22 -0.6 L 0.22 -0.6 L 0.22 0.6 L -0.22 0.6 Z",
+        "triangle": "M 0 -0.6 L 0.55 0.45 L -0.55 0.45 Z",
+        "dot": "E 0 0 0.32 0.32"
+    ]
+    private static var cache: [String: UIImage] = [:]
+
+    /// 畫成 side×side 的圖（已經上色）
+    static func image(_ name: String, side: CGFloat, color: UIColor) -> UIImage? {
+        guard let spec = paths[name] else { return nil }
+        let key = "\(name)|\(Int(side))|\(color.hashValue)"
+        if let img = cache[key] { return img }
+        let fill = CGMutablePath(), stroke = CGMutablePath()
+        var lineWidth: CGFloat = 0
+        let t = spec.split(separator: " ").map(String.init)
+        var i = 0
+        let r = side / 2 * 0.92
+        func p(_ k: Int) -> CGPoint { CGPoint(x: side / 2 + CGFloat(Double(t[k]) ?? 0) * r, y: side / 2 + CGFloat(Double(t[k + 1]) ?? 0) * r) }
+        while i < t.count {
+            let target = lineWidth > 0 ? stroke : fill
+            switch t[i] {
+            case "M": target.move(to: p(i + 1)); i += 3
+            case "L": target.addLine(to: p(i + 1)); i += 3
+            case "C": target.addCurve(to: p(i + 5), control1: p(i + 1), control2: p(i + 3)); i += 7
+            case "Z": target.closeSubpath(); i += 1
+            case "E":
+                let c = p(i + 1)
+                let rx = CGFloat(Double(t[i + 3]) ?? 0) * r, ry = CGFloat(Double(t[i + 4]) ?? 0) * r
+                target.addEllipse(in: CGRect(x: c.x - rx, y: c.y - ry, width: rx * 2, height: ry * 2)); i += 5
+            case "S": lineWidth = CGFloat(Double(t[i + 1]) ?? 0.05) * r; i += 2
+            default: i += 1
+            }
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        let img = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { ctx in
+            let g = ctx.cgContext
+            g.setFillColor(color.cgColor)
+            g.addPath(fill)
+            g.fillPath(using: .evenOdd)
+            if lineWidth > 0 {
+                g.setStrokeColor(color.cgColor)
+                g.setLineWidth(lineWidth)
+                g.setLineCap(.round)
+                g.setLineJoin(.round)
+                g.addPath(stroke)
+                g.strokePath()
+            }
+        }
+        if cache.count > 40 { cache.removeAll() }
+        cache[key] = img
+        return img
+    }
+}
+
 enum KeyEffect: String, CaseIterable {
     case none, stars, hearts, sparkles, flowers, bubbles
     case notes, balloons, snow, sakura, butterflies, paws, confetti
@@ -714,12 +777,12 @@ enum KeyEffect: String, CaseIterable {
         case .flowers: return ["✿", "❀", "❁"]
         case .bubbles: return ["○", "◦", "°"]
         case .notes: return ["♪", "♫", "♬", "♩"]
-        case .balloons: return ["⬮", "⬯", "⬮"]
+        case .balloons: return ["shape:balloon"]
         case .snow: return ["❄\u{FE0E}", "❅", "❆"]
-        case .sakura: return ["❃", "✾", "❋"]
-        case .butterflies: return ["ʚїɞ", "ʚɞ"]
-        case .paws: return ["ฅ", "ฅ ฅ"]
-        case .confetti: return ["〰", "∿", "⋆", "✦"]
+        case .sakura: return ["shape:sakura"]
+        case .butterflies: return ["shape:butterfly"]
+        case .paws: return ["🐾"]
+        case .confetti: return ["shape:ribbon", "shape:strip", "shape:triangle", "shape:dot"]
         }
     }
 }

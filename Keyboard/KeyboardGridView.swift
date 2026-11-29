@@ -1071,12 +1071,24 @@ final class KeyboardGridView: UIView {
         let glyphs = (KeyEffect(rawValue: style.keyEffect) ?? .none).glyphs
         guard !glyphs.isEmpty, !UIAccessibility.isReduceMotionEnabled else { return }
         for i in 0..<3 {
-            let l = UILabel()
-            l.text = glyphs.randomElement()
-            l.font = .systemFont(ofSize: CGFloat.random(in: 15...24))
-            l.textColor = i == 0 ? style.theme.accent : style.theme.keyText
+            let glyph = glyphs.randomElement() ?? ""
+            let color = i == 0 ? style.theme.accent : style.theme.keyText
+            let fontSize = CGFloat.random(in: 15...24)
+            let l: UIView
+            if glyph.hasPrefix("shape:") {
+                // 自己畫的小圖案（氣球、櫻花、蝴蝶、彩帶）
+                let v = UIImageView(image: EffectShapes.image(String(glyph.dropFirst(6)), side: round(fontSize * 1.2), color: color))
+                v.sizeToFit()
+                l = v
+            } else {
+                let label = UILabel()
+                label.text = glyph
+                label.font = .systemFont(ofSize: fontSize)
+                label.textColor = color
+                label.sizeToFit()
+                l = label
+            }
             l.isUserInteractionEnabled = false
-            l.sizeToFit()
             l.center = key.center
             addSubview(l)
             let dx = CGFloat.random(in: -30...30)
