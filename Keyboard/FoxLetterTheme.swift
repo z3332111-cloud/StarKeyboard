@@ -212,6 +212,11 @@ enum FoxLetterPathCache {
 /// 多色向量圖層重用。壓下只改插畫透明度，不重建路徑，字面由 KeyButton 繪製。
 final class FoxLetterArtworkView: UIView {
     private let royalImage = UIImageView()
+    /// 鍵帽的側面：同一張圖的剪影往下錯開，看起來像機械鍵盤的鍵帽有厚度
+    private let royalSide = UIImageView()
+    /// 插畫鍵帽的厚度（點）；0 是平的。按下去時鍵帽往下沉
+    var royalDepth: CGFloat = 0 { didSet { if royalDepth != oldValue { setNeedsLayout() } } }
+    private var royalPressed = false
     private var royalAssetName = ""
     private(set) var royalAnchor = CGPoint(x: 0.5, y: 0.5)
     private let drawing = CALayer()
@@ -231,8 +236,11 @@ final class FoxLetterArtworkView: UIView {
         isUserInteractionEnabled = false
         layer.addSublayer(drawing)
         addSubview(paper)
+        addSubview(royalSide)
         addSubview(royalImage)
         royalImage.isHidden = true
+        royalSide.isHidden = true
+        royalSide.tintColor = UIColor.black.withAlphaComponent(0.42)
         configure(index: 0, action: .text(""), personalSpaceArt: false)
     }
 
@@ -265,8 +273,10 @@ final class FoxLetterArtworkView: UIView {
                 } else {
                     royalImage.image = image
                 }
+                royalSide.image = royalImage.image?.withRenderingMode(.alwaysTemplate)
             }
             royalImage.contentMode = action == .space ? .scaleToFill : .scaleAspectFit
+            royalSide.contentMode = royalImage.contentMode
             textColor = action == .space ? look.spaceInk : look.ink
             furColor = look.theme.key
             return
@@ -274,6 +284,8 @@ final class FoxLetterArtworkView: UIView {
         royalImage.isHidden = true
         royalAssetName = ""
         royalImage.image = nil
+        royalSide.isHidden = true
+        royalSide.image = nil
         if let look = look {
             drawing.isHidden = true
             paper.isHidden = false
@@ -339,12 +351,25 @@ final class FoxLetterArtworkView: UIView {
         drawing.opacity = Float(min(1, max(0, opacity)) * (pressed ? 0.82 : 1))
         paper.layer.opacity = drawing.opacity
         royalImage.alpha = CGFloat(drawing.opacity)
+        royalSide.alpha = royalImage.alpha
         CATransaction.commit()
+        if pressed != royalPressed {
+            royalPressed = pressed
+            if royalDepth > 0 { setNeedsLayout(); layoutIfNeeded() }
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if !royalImage.isHidden { royalImage.frame = bounds; return }
+        if !royalImage.isHidden {
+            // 有厚度：上面是鍵帽，下面露出 d 點的側面；按下去鍵帽往下沉
+            let d = min(royalDepth, bounds.height * 0.25)
+            let top = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height - d)
+            royalImage.frame = top.offsetBy(dx: 0, dy: royalPressed ? d * 0.85 : 0)
+            royalSide.frame = top.offsetBy(dx: 0, dy: d)
+            royalSide.isHidden = d < 0.5
+            return
+        }
         if !paper.isHidden {
             paper.frame = bounds
             paper.layoutIfNeeded()

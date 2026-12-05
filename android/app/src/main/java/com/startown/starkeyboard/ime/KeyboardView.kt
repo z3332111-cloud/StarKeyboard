@@ -550,12 +550,33 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
 
     /** 宮廷主題：每顆鍵一張鍵帽圖（照 RoyalKeyArt 的順序），空白鍵兩端不變形、中間延展，字畫在 anchor 的位置 */
     private fun drawRoyalKey(canvas: Canvas, k: Key, look: ThemeLook, art: RoyalKeyArt) {
-        val frame = FoxLetter.frame(k.frame, style.gapScale, style.shapeScale, dp)
-        if (frame.isEmpty) return
+        val full = FoxLetter.frame(k.frame, style.gapScale, style.shapeScale, dp)
+        if (full.isEmpty) return
+        // 鍵帽高度：1 是原本（平的），越大側面越厚；按下去鍵帽往下沉（字也跟著沉）
+        val depth = minOf(maxOf(0f, style.keyDepth - 1f) * 4 * dp, full.height() * 0.25f)
+        val sink = if (k.pressed && depth > 0f) depth * 0.85f else 0f
+        val frame = RectF(full.left, full.top + sink, full.right, full.bottom - depth + sink)
         val action = k.spec.action
         val (face, anchor) = art.face(k.index, action)
         foxPaint.alpha = (style.keyAlpha * (if (k.pressed) 0.82f else 1f) * 255).toInt().coerceIn(0, 255)
         FoxLetter.royal(context, look.theme.id + "-" + face)?.let { bmp ->
+            if (depth > 0f) {
+                // 側面：同一張圖的剪影往下錯開
+                royalSidePaint.alpha = foxPaint.alpha
+                paintRoyal(canvas, bmp, RectF(full.left, full.top + depth, full.right, full.bottom), royalSidePaint, action, art)
+            }
+            paintRoyal(canvas, bmp, frame, foxPaint, action, art)
+        }
+        drawRoyalLabel(canvas, k, look, frame, anchor, action)
+    }
+
+    private val royalSidePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = android.graphics.PorterDuffColorFilter(Color.argb(107, 0, 0, 0), android.graphics.PorterDuff.Mode.SRC_IN)
+    }
+
+    /** 把鍵帽圖放進 frame：空白鍵兩端不變形、中間延展（飛毯整張拉滿），其他照比例 */
+    private fun paintRoyal(canvas: Canvas, bmp: android.graphics.Bitmap, frame: RectF, foxPaint: Paint, action: KeyAction, art: RoyalKeyArt) {
+        run {
             if (action == KeyAction.Space && art.spaceArt == RoyalKeyArt.SpaceArt.WHOLE) {
                 // 飛毯：整張拉滿
                 canvas.drawBitmap(bmp, null, frame, foxPaint)
@@ -578,6 +599,9 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
                 canvas.drawBitmap(bmp, null, RectF(frame.centerX() - w / 2, frame.centerY() - h / 2, frame.centerX() + w / 2, frame.centerY() + h / 2), foxPaint)
             }
         }
+    }
+
+    private fun drawRoyalLabel(canvas: Canvas, k: Key, look: ThemeLook, frame: RectF, anchor: android.graphics.PointF, action: KeyAction) {
         if (k.spec.hint.isNotEmpty()) {
             hintPaint.textAlign = Paint.Align.RIGHT
             hintPaint.color = style.keyInk(look.hint)

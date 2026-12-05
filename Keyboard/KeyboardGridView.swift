@@ -659,9 +659,15 @@ final class KeyButton: UIView {
     private func pressChanged() {
         if style.isIllustrated { updateFoxFeedback() }
         else { applyColors() }
+        // 有厚度的插畫鍵帽：按下去鍵帽往下沉，字也跟著沉（跳跳、果凍這些動作照樣做）
+        if style.isIllustrated, let art = foxArtwork, art.royalDepth > 0 {
+            let sink = isPressed ? min(art.royalDepth, art.bounds.height * 0.25) * 0.85 : 0
+            label.transform = CGAffineTransform(translationX: 0, y: sink)
+            icon.transform = label.transform
+        }
         if (style.usesNativeGlassKeys || style.isIllustrated) && UIAccessibility.isReduceMotionEnabled {
             content.layer.removeAllAnimations()
-            content.transform = .identity
+            content.transform = .identity; label.transform = .identity; icon.transform = .identity
             return
         }
         // 可愛的動作只給字的按鍵；空白、刪除這些照質感本來的樣子
@@ -701,7 +707,15 @@ final class KeyButton: UIView {
             UIView.animate(withDuration: 0.05, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
                 // 胖胖的鍵按下去會被壓扁
                 switch self.style.finish {
-                case _ where self.style.isIllustrated: self.content.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+                case _ where self.style.isIllustrated:
+                    if let art = self.foxArtwork, art.royalDepth > 0 {
+                        // 有厚度的插畫鍵帽：字跟著鍵帽往下沉（鍵帽自己在 artwork 裡往下移）
+                        let sink = min(art.royalDepth, art.bounds.height * 0.25) * 0.85
+                        self.label.transform = CGAffineTransform(translationX: 0, y: sink)
+                        self.icon.transform = self.label.transform
+                    } else {
+                        self.content.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+                    }
                 case .puffy: self.content.transform = CGAffineTransform(scaleX: 1.06, y: 0.86)
                 case .raised: self.content.transform = CGAffineTransform(translationX: 0, y: self.depth * 0.85)
                 case .liquid:
@@ -716,7 +730,7 @@ final class KeyButton: UIView {
             case .jelly:
                 // 像果凍一樣 duang duang 抖回來
                 UIView.animate(withDuration: 0.55, delay: 0, usingSpringWithDamping: 0.22, initialSpringVelocity: 4, options: opts) {
-                    self.content.transform = .identity
+                    self.content.transform = .identity; self.label.transform = .identity; self.icon.transform = .identity
                 }
             case .hop:
                 // 蹦一下：往上跳（拉長）→ 落地壓扁 → 回來
@@ -728,7 +742,7 @@ final class KeyButton: UIView {
                         self.content.transform = CGAffineTransform(translationX: 0, y: h * 0.08).scaledBy(x: 1.15, y: 0.85)
                     }
                     UIView.addKeyframe(withRelativeStartTime: 0.65, relativeDuration: 0.35) {
-                        self.content.transform = .identity
+                        self.content.transform = .identity; self.label.transform = .identity; self.icon.transform = .identity
                     }
                 }
             case .wiggle:
@@ -743,7 +757,7 @@ final class KeyButton: UIView {
             default:
                 // 放開後很快回到原狀。0.3 秒的彈簧會讓按鍵浮起的樣子留在畫面上。
                 UIView.animate(withDuration: 0.08, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]) {
-                    self.content.transform = .identity
+                    self.content.transform = .identity; self.label.transform = .identity; self.icon.transform = .identity
                 }
             }
         }
@@ -809,9 +823,12 @@ final class KeyButton: UIView {
             // 宮廷主題：每種鍵都是鍵帽圖，字放在圖上指定的位置（anchor）
             let frame = FoxLetterTheme.frame(in: bounds, gap: style.gapScale, scale: style.shapeScale)
             artwork.frame = frame
+            // 鍵帽高度：1 是原本（平的），越大側面越厚
+            artwork.royalDepth = max(0, style.keyDepth - 1) * 4
             artwork.configure(index: illustratedIndex, action: spec.action, personalSpaceArt: hasPersonalSpaceArt)
             let anchor = artwork.royalAnchor
-            let center = CGPoint(x: frame.minX + frame.width * anchor.x, y: frame.minY + frame.height * anchor.y)
+            let depth = min(artwork.royalDepth, frame.height * 0.25)
+            let center = CGPoint(x: frame.minX + frame.width * anchor.x, y: frame.minY + (frame.height - depth) * anchor.y)
             var size = min(spec.fontSize * style.fontScale, frame.height * 0.55)
             // 123 放在圖案旁邊（神燈）時字小一點，才不會壓到圖
             if case .layer(.numbers) = spec.action, anchor.x != 0.5 { size = min(size, frame.width * 0.19) }

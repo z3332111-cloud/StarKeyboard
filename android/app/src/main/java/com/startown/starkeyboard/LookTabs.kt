@@ -215,11 +215,25 @@ class LookTabs(private val activity: Activity, private val col: LinearLayout, pr
         } else if (style.isIllustrated) {
             title("質感")
             chips(ArtFinish.choices.map { it.name to it.title }, ks.artFinish.name) { ks.artFinish = KeyFinish.valueOf(it) }
+            keyDepthSlider()
         } else {
             title("造型")
             chips(KeyShape.values().map { it.name to it.title }, ks.shape.name) { ks.shape = KeyShape.valueOf(it) }
             title("質感")
             chips(KeyFinish.values().map { it.name to it.title }, ks.keyFinish.name) { ks.keyFinish = KeyFinish.valueOf(it) }
+            keyDepthSlider()
+        }
+        title("按下去的動作")
+        chips(KeyMotion.values().map { it.id to it.title }, ks.keyMotion) { ks.keyMotion = it }
+        title("按鍵特效（按下去冒出小圖案）")
+        chips(KeyEffect.values().map { it.id to it.title }, ks.keyEffect) { ks.keyEffect = it }
+        title("按鍵字的顏色")
+        colorGrid(style.theme)
+        note("注音、英文、數字和符號的顏色。更細的深淺可以在鍵盤的 ⚙ 用滑桿調。")
+    }
+
+    /** 鍵帽高度（像機械鍵盤的鍵帽）：0～3，1 是原本 */
+    private fun keyDepthSlider() {
             title("鍵帽高度（像機械鍵盤）")
             col.addView(android.widget.SeekBar(activity).apply {
                 max = 300
@@ -230,15 +244,7 @@ class LookTabs(private val activity: Activity, private val col: LinearLayout, pr
                     override fun onStopTrackingTouch(bar: android.widget.SeekBar?) { refresh() }
                 })
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(44f)))
-            note("往右鍵帽變高、側面變厚，按下去會往下沉。平面、胖胖、立體、液態金屬都有效。")
-        }
-        title("按下去的動作")
-        chips(KeyMotion.values().map { it.id to it.title }, ks.keyMotion) { ks.keyMotion = it }
-        title("按鍵特效（按下去冒出小圖案）")
-        chips(KeyEffect.values().map { it.id to it.title }, ks.keyEffect) { ks.keyEffect = it }
-        title("按鍵字的顏色")
-        colorGrid(style.theme)
-        note("注音、英文、數字和符號的顏色。更細的深淺可以在鍵盤的 ⚙ 用滑桿調。")
+            note("往右鍵帽變高、側面變厚，按下去會往下沉。平面、胖胖、立體、液態金屬和插畫主題都有效。")
     }
 
     /** 一排一排的選項（一排三個） */

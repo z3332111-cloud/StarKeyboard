@@ -426,6 +426,11 @@ struct KeyLookView: View {
                         chips(ArtFinish.choices.map { ($0.rawValue, $0.title) }, selected: s.artFinish.rawValue) {
                             if let f = KeyFinish(rawValue: $0) { s.artFinish = f }
                         }
+                        SectionTitle(text: "鍵帽高度（像機械鍵盤）")
+                        Slider(value: Binding(get: { Double(s.keyDepth) }, set: { s.keyDepth = CGFloat($0) }), in: 0...3,
+                               onEditingChanged: { editing in if !editing { store.commit() } })
+                            .padding(.horizontal, 16)
+                        note("往右鍵帽變厚、看得到側面，按下去會往下沉。1 是原本的樣子。")
                     } else {
                         SectionTitle(text: "造型")
                         chips(KeyShape.allCases.map { ($0.rawValue, $0.title) }, selected: s.keyShape.rawValue) {
@@ -439,7 +444,7 @@ struct KeyLookView: View {
                         Slider(value: Binding(get: { Double(s.keyDepth) }, set: { s.keyDepth = CGFloat($0) }), in: 0...3,
                                onEditingChanged: { editing in if !editing { store.commit() } })
                             .padding(.horizontal, 16)
-                        note("往右鍵帽變高、側面變厚，按下去會往下沉。平面、胖胖、立體、液態金屬都有效。")
+                        note("往右鍵帽變高、側面變厚，按下去會往下沉。平面、胖胖、立體、液態金屬和插畫主題都有效。")
                     }
                     SectionTitle(text: "按下去的動作")
                     chips(KeyMotion.allCases.map { ($0.rawValue, $0.title) }, selected: s.keyMotion) { s.keyMotion = $0 }
