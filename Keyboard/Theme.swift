@@ -610,6 +610,8 @@ struct KeyboardStyle {
     var barRounded = false
     /// 第一個候選字下面畫底線
     var candidateUnderline = true
+    /// 鍵帽高度（像機械鍵盤的鍵帽）：1＝原本，0＝扁平，越大側面越厚
+    var keyDepth: CGFloat = 1
     var barTranslucent = false
 
     /// 選字膠囊：底色和上面字的顏色
@@ -1153,6 +1155,7 @@ extension KeyboardSettings {
         if keyTextColor >= 0 { s.keyTextColor = UIColor(hex: UInt32(keyTextColor)) }
         s.barRounded = barRounded
         s.candidateUnderline = candidateUnderline
+        s.keyDepth = keyDepth
         s.barTranslucent = barTranslucent
         return s
     }
@@ -1567,6 +1570,11 @@ final class KeyboardSettings {
     var barRounded: Bool {
         get { bool("barRounded", false) }
         set { d.set(newValue, forKey: "barRounded") }
+    }
+    /// 鍵帽高度（0～3，1＝原本）
+    var keyDepth: CGFloat {
+        get { CGFloat(min(3, max(0, double("keyDepth", 1)))) }
+        set { d.set(Double(newValue), forKey: "keyDepth") }
     }
     /// 第一個候選字下面畫底線（預設開）
     var candidateUnderline: Bool {

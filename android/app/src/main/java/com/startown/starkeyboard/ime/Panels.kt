@@ -897,6 +897,7 @@ class SettingsPanel(
 
         header("大小（邊拖邊看）")
         slider("鍵盤高度", settings.heightScale, 0.8f, 1.6f) { settings.heightScale = it }
+        slider("鍵帽高度（像機械鍵盤）", settings.keyDepth, 0f, 3f) { settings.keyDepth = it }
         slider("字的大小", settings.fontScale, 0.8f, 1.8f) { settings.fontScale = it }
         slider("按鍵間距", settings.gapScale, 0.3f, 1.6f) { settings.gapScale = it }
         note("間距越小，按鍵越大、越好按。")

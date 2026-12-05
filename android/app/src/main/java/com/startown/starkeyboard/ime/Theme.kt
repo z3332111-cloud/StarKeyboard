@@ -437,6 +437,8 @@ data class KeyboardStyle(
     val barTranslucent: Boolean = false,
     /** 第一個候選字下面畫底線 */
     val candidateUnderline: Boolean = true,
+    /** 鍵帽高度（像機械鍵盤的鍵帽）：1＝原本，0＝扁平，越大側面越厚 */
+    val keyDepth: Float = 1f,
 ) {
     /** 按鍵上的字：自己選了顏色就用自己的，不然用主題的 */
     fun keyInk(default: Int): Int = if (keyTextColor >= 0) 0xFF000000.toInt() or keyTextColor else default
@@ -1098,13 +1100,17 @@ class KeyboardSettings(context: Context) {
         val t = if (themeId == null || themeId == this.themeId) theme else if (themeId == "custom")
             KeyboardTheme.custom(customHue, customSaturation, customDark, customHue2, customSaturation2) else KeyboardTheme.named(themeId)
         return FoxLetter.resolved(KeyboardStyle(t, shape, keyAlpha, fontScale, gapScale, fontId, keyEffect, keyFinish, shapeScale, keyMotion,
-            candidateColor = candidateColor, candidateTextColor = candidateTextColor, keyTextColor = keyTextColor, barTranslucent = barTranslucent, candidateUnderline = candidateUnderline))
+            candidateColor = candidateColor, candidateTextColor = candidateTextColor, keyTextColor = keyTextColor, barTranslucent = barTranslucent, candidateUnderline = candidateUnderline, keyDepth = keyDepth))
     }
 
     /** 選字列半透明（看得到後面的背景照片） */
     var barTranslucent: Boolean
         get() = p.getBoolean("barTranslucent", false)
         set(v) = p.edit().putBoolean("barTranslucent", v).apply()
+    /** 鍵帽高度（0～3，1＝原本） */
+    var keyDepth: Float
+        get() = p.getFloat("keyDepth", 1f).coerceIn(0f, 3f)
+        set(v) = p.edit().putFloat("keyDepth", v).apply()
     /** 第一個候選字下面畫底線（預設開） */
     var candidateUnderline: Boolean
         get() = p.getBoolean("candidateUnderline", true)

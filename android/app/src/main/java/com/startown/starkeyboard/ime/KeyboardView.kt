@@ -223,7 +223,13 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
             }
             if (outer.width() < 4 || outer.height() < 4) continue
             // 立體：按鍵往上留出側面的厚度
-            k.depth = if (style.finish == KeyFinish.RAISED) minOf(4.5f * dp, outer.height() * 0.12f) else 0f
+            // 鍵帽高度：立體照倍數加厚；平面、胖胖、金屬調到 1 以上也長出側面（像機械鍵盤的鍵帽）
+            val keycap = style.keyDepth
+            k.depth = when (style.finish) {
+                KeyFinish.RAISED -> minOf(minOf(4.5f * dp, outer.height() * 0.12f) * keycap, outer.height() * 0.4f)
+                KeyFinish.FLAT, KeyFinish.PUFFY, KeyFinish.METAL -> if (keycap > 1f) minOf((keycap - 1f) * 4.5f * dp, outer.height() * 0.3f) else 0f
+                else -> 0f
+            }
             outer.bottom -= k.depth
             outer.set(style.shape.naturalRect(outer, style.shapeScale))
             if (style.finish == KeyFinish.THICK) {
@@ -319,7 +325,7 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
                 val d = 1f - k.scale
                 // 胖胖的鍵按下去會被壓扁；立體的鍵往下沉
                 if (finish == KeyFinish.PUFFY) canvas.scale(1f + d * 0.6f, 1f - d * 1.4f, k.frame.centerX(), k.frame.centerY())
-                else if (finish == KeyFinish.RAISED) canvas.translate(0f, k.depth * press * 0.85f)
+                else if (finish == KeyFinish.RAISED || k.depth > 0f) canvas.translate(0f, k.depth * press * 0.85f)
                 else canvas.scale(k.scale, k.scale, k.frame.centerX(), k.frame.centerY())
             }
             val a = style.keyAlpha

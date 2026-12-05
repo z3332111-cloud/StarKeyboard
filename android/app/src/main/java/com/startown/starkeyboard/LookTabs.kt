@@ -220,6 +220,17 @@ class LookTabs(private val activity: Activity, private val col: LinearLayout, pr
             chips(KeyShape.values().map { it.name to it.title }, ks.shape.name) { ks.shape = KeyShape.valueOf(it) }
             title("質感")
             chips(KeyFinish.values().map { it.name to it.title }, ks.keyFinish.name) { ks.keyFinish = KeyFinish.valueOf(it) }
+            title("鍵帽高度（像機械鍵盤）")
+            col.addView(android.widget.SeekBar(activity).apply {
+                max = 300
+                progress = (ks.keyDepth * 100).toInt()
+                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) { if (fromUser) ks.keyDepth = value / 100f }
+                    override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: android.widget.SeekBar?) { refresh() }
+                })
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(44f)))
+            note("往右鍵帽變高、側面變厚，按下去會往下沉。平面、胖胖、立體、液態金屬都有效。")
         }
         title("按下去的動作")
         chips(KeyMotion.values().map { it.id to it.title }, ks.keyMotion) { ks.keyMotion = it }

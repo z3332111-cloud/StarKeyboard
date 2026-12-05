@@ -193,7 +193,13 @@ final class KeyButton: UIView {
         }
         let finish = style.finish
         // 立體：按鍵往上留出側面的厚度
-        depth = finish == .raised ? min(4.5, outer.height * 0.12) : 0
+        // 鍵帽高度：立體照倍數加厚；平面、胖胖、金屬調到 1 以上也長出側面（像機械鍵盤的鍵帽）
+        let keycap = style.keyDepth
+        switch finish {
+        case .raised: depth = min(min(4.5, outer.height * 0.12) * keycap, outer.height * 0.4)
+        case .flat, .puffy, .metal: depth = keycap > 1 ? min((keycap - 1) * 4.5, outer.height * 0.3) : 0
+        default: depth = 0
+        }
         outer.size.height -= depth
         outer = style.shape.naturalRect(in: outer, scale: style.shapeScale)
         let frameWidth: CGFloat = 2.75
@@ -701,6 +707,7 @@ final class KeyButton: UIView {
                 case .liquid:
                     let scale: CGFloat = self.style.usesNativeGlassKeys ? 0.97 : 0.9
                     self.content.transform = CGAffineTransform(scaleX: scale, y: scale)
+                case .flat where self.depth > 0, .metal where self.depth > 0: self.content.transform = CGAffineTransform(translationX: 0, y: self.depth * 0.85)
                 case .flat, .outline, .metal, .thick: self.content.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
                 }
             }
