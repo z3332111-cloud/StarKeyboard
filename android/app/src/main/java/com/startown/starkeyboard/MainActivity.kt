@@ -216,7 +216,7 @@ class MainActivity : Activity() {
         text("先點上面「在這裡試試新鍵盤」的框叫出糯糯鍵盤，再拖滑桿，鍵盤會馬上跟著變。")
         val ks = KeyboardSettings(this)
         val sliders = listOf(
-            lookSlider("鍵盤高度", ks.heightScale, 0.8f, 1.3f) { ks.heightScale = it },
+            lookSlider("鍵盤高度", ks.heightScale, 0.8f, 1.6f) { ks.heightScale = it },
             lookSlider("字的大小", ks.fontScale, 0.8f, 1.8f) { ks.fontScale = it },
             lookSlider("按鍵間距", ks.gapScale, 0.3f, 1.6f) { ks.gapScale = it },
             lookSlider("造型大小", ks.shapeScale, 0.9f, 1.6f) { ks.shapeScale = it },

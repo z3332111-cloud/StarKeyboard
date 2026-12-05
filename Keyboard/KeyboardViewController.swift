@@ -296,33 +296,20 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     /// 鍵盤一出現就在背景把字典索引建好。這一段不碰畫面。
+    /// 字典和選字記憶整個鍵盤只載入一份（SharedEngines），iOS 同時留著好幾個鍵盤畫面時也共用
     private func preloadDictionary() {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let path = Bundle.main.path(forResource: "zhuyin", ofType: "sqlite"),
-                  let db = SQLiteDB(path: path) else { return }
-            let index = PhraseIndex.load(from: db)
-            let zhuyinUser = UserPhraseModel(fileURL: Storage.url("learned.json"), asynchronousWrites: true)
-            let zhuyin = ZhuyinEngine(db: db, userModel: zhuyinUser, sharedIndex: index)
-            let pinyinUser = UserPhraseModel(fileURL: Storage.url("learned-pinyin.json"), asynchronousWrites: true)
-            let pinyinCore = ZhuyinEngine(db: db, userModel: pinyinUser, column: "plain", sharedIndex: index)
-            let pinyin = PinyinEngine(engine: pinyinCore, table: PinyinEngine.loadTable(from: db))
-            let converter = ChineseConverter(db: db)
-            let radicals = Radicals.load(from: db)
-            let prefixes = zhuyin.syllablePrefixes()
-            let fullSyllables = zhuyin.completeSyllables()
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                zhuyin.fuzzy = self.fuzzyOptions
-                self.zhuyinEngineStore = zhuyin
-                self.zhuyin.engine = zhuyin
-                self.pinyinEngineStore = pinyin
-                self.converterStore = converter
-                self.radicals = radicals
-                self.learningModels = [zhuyinUser, pinyinUser]
-                if !prefixes.isEmpty { self.composer.validPrefixes = prefixes }
-                if !fullSyllables.isEmpty { self.composer.validSyllables = fullSyllables }
-                if self.isComposing { self.updateCandidatesNow() }
-            }
+        SharedEngines.get { [weak self] shared in
+            guard let self = self else { return }
+            shared.zhuyin.fuzzy = self.fuzzyOptions
+            self.zhuyinEngineStore = shared.zhuyin
+            self.zhuyin.engine = shared.zhuyin
+            self.pinyinEngineStore = shared.pinyin
+            self.converterStore = shared.converter
+            self.radicals = shared.radicals
+            self.learningModels = shared.learning
+            if !shared.prefixes.isEmpty { self.composer.validPrefixes = shared.prefixes }
+            if !shared.fullSyllables.isEmpty { self.composer.validSyllables = shared.fullSyllables }
+            if self.isComposing { self.updateCandidatesNow() }
         }
     }
 
@@ -509,6 +496,18 @@ final class KeyboardViewController: UIInputViewController {
         for model in learningModels { model.flushPendingWrites() }
         finishHangul()
         finishPhotoAdjust()
+    }
+
+    /// 鍵盤收起來了：放掉這個畫面自己的大圖（背景照片、打開的面板），下次出現再讀。
+    /// iOS 常常留著好幾個收起來的鍵盤畫面，不放掉的話每個都佔著一張照片，記憶體很快就不夠
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if panelView != nil { closePanel() }
+        backgroundImage = nil
+        backgroundImageView.image = nil
+        loadedPhoto = nil
+        glide = nil
+        CrashTrail.mark("收起後放掉照片（畫面 \(Self.alive) 個）")
     }
 
     // 液態玻璃：模糊過的背景照片（照片、淡化、主題沒變就不重做）
@@ -2970,5 +2969,59 @@ enum DeleteChunk {
             n += 1
         }
         return max(n, 1)
+    }
+}
+
+/// 字典、選字引擎和選字記憶：整個鍵盤程式只載入一份。
+/// iOS 常常同時留著好幾個鍵盤畫面（當掉紀錄看過「畫面 5 個」），以前每個畫面各載一份，
+/// 記憶體多好幾倍（容易被系統關掉），每份選字記憶各自存檔還會互相蓋掉（記不住選過的詞）。
+private final class SharedEngines {
+    let zhuyin: ZhuyinEngine
+    let pinyin: PinyinEngine
+    let converter: ChineseConverter
+    let radicals: [Character: String]
+    let prefixes: Set<String>
+    let fullSyllables: Set<String>
+    let learning: [UserPhraseModel]
+
+    private init(zhuyin: ZhuyinEngine, pinyin: PinyinEngine, converter: ChineseConverter, radicals: [Character: String],
+                 prefixes: Set<String>, fullSyllables: Set<String>, learning: [UserPhraseModel]) {
+        self.zhuyin = zhuyin; self.pinyin = pinyin; self.converter = converter; self.radicals = radicals
+        self.prefixes = prefixes; self.fullSyllables = fullSyllables; self.learning = learning
+    }
+
+    private static var loaded: SharedEngines?
+    private static var loading = false
+    private static var waiting: [(SharedEngines) -> Void] = []
+
+    /// 在主執行緒呼叫；載好了（或已經有了）就在主執行緒回報
+    static func get(_ done: @escaping (SharedEngines) -> Void) {
+        if let loaded { done(loaded); return }
+        waiting.append(done)
+        guard !loading else { return }
+        loading = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let path = Bundle.main.path(forResource: "zhuyin", ofType: "sqlite"),
+                  let db = SQLiteDB(path: path) else {
+                DispatchQueue.main.async { loading = false; waiting = [] }
+                return
+            }
+            let index = PhraseIndex.load(from: db)
+            let zhuyinUser = UserPhraseModel(fileURL: Storage.url("learned.json"), asynchronousWrites: true)
+            let zhuyin = ZhuyinEngine(db: db, userModel: zhuyinUser, sharedIndex: index)
+            let pinyinUser = UserPhraseModel(fileURL: Storage.url("learned-pinyin.json"), asynchronousWrites: true)
+            let pinyinCore = ZhuyinEngine(db: db, userModel: pinyinUser, column: "plain", sharedIndex: index)
+            let pinyin = PinyinEngine(engine: pinyinCore, table: PinyinEngine.loadTable(from: db))
+            let shared = SharedEngines(zhuyin: zhuyin, pinyin: pinyin, converter: ChineseConverter(db: db),
+                                       radicals: Radicals.load(from: db), prefixes: zhuyin.syllablePrefixes(),
+                                       fullSyllables: zhuyin.completeSyllables(), learning: [zhuyinUser, pinyinUser])
+            DispatchQueue.main.async {
+                loaded = shared
+                loading = false
+                let callbacks = waiting
+                waiting = []
+                callbacks.forEach { $0(shared) }
+            }
+        }
     }
 }

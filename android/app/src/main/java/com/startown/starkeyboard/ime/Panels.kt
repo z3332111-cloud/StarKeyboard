@@ -896,7 +896,7 @@ class SettingsPanel(
         note("匯入後到「糯糯鍵盤」App 的「字體」分頁選它。字體只改變鍵盤上看到的樣子；傳出去的字由對方的 App 決定。想讓別人也看到特別的字，用工具列的「𝒜 花式文字」。")
 
         header("大小（邊拖邊看）")
-        slider("鍵盤高度", settings.heightScale, 0.8f, 1.3f) { settings.heightScale = it }
+        slider("鍵盤高度", settings.heightScale, 0.8f, 1.6f) { settings.heightScale = it }
         slider("字的大小", settings.fontScale, 0.8f, 1.8f) { settings.fontScale = it }
         slider("按鍵間距", settings.gapScale, 0.3f, 1.6f) { settings.gapScale = it }
         note("間距越小，按鍵越大、越好按。")

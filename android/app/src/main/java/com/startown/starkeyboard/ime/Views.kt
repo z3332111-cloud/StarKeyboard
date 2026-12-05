@@ -178,7 +178,7 @@ class SizeAdjustBar(context: Context, private val style: KeyboardStyle, private 
                     private val onChange: () -> Unit, onDone: () -> Unit) : LinearLayout(context) {
     private class Item(val title: String, val lo: Float, val hi: Float, val get: () -> Float, val set: (Float) -> Unit)
     private val items = listOf(
-        Item("高度", 0.8f, 1.3f, { settings.heightScale }) { settings.heightScale = it },
+        Item("高度", 0.8f, 1.6f, { settings.heightScale }) { settings.heightScale = it },
         Item("字", 0.8f, 1.8f, { settings.fontScale }) { settings.fontScale = it },
         Item("間距", 0.3f, 1.6f, { settings.gapScale }) { settings.gapScale = it },
         Item("造型", 0.9f, 1.6f, { settings.shapeScale }) { settings.shapeScale = it },

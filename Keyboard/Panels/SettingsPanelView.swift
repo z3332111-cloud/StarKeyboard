@@ -237,7 +237,7 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         add(note("字體只改變鍵盤上看到的樣子；傳出去的字由對方的 App 決定。想讓別人也看到特別的字，用工具列的「𝒜 花式文字」。"))
 
         add(header("大小（邊拖邊看）"))
-        add(sliderRow("鍵盤高度", value: Float(settings.heightScale), range: 0.8...1.3) { [weak self] v in
+        add(sliderRow("鍵盤高度", value: Float(settings.heightScale), range: 0.8...1.6) { [weak self] v in
             self?.settings.heightScale = CGFloat(v)
             self?.onChange?()
         })
