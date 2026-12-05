@@ -237,6 +237,13 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         add(note("字體只改變鍵盤上看到的樣子；傳出去的字由對方的 App 決定。想讓別人也看到特別的字，用工具列的「𝒜 花式文字」。"))
 
         add(header("大小（邊拖邊看）"))
+        // 一點就好的高度：加高後每排按鍵都變高，比較不容易按錯
+        let presets: [CGFloat] = [1.0, 1.2, 1.4]
+        let nearest = presets.firstIndex { abs($0 - settings.heightScale) < 0.05 } ?? -1
+        add(choiceRow(["標準高度", "加高", "超高"], selected: nearest) { [weak self] i in
+            self?.settings.heightScale = presets[i]
+            self?.onChange?()
+        })
         add(sliderRow("鍵盤高度", value: Float(settings.heightScale), range: 0.8...1.6) { [weak self] v in
             self?.settings.heightScale = CGFloat(v)
             self?.onChange?()

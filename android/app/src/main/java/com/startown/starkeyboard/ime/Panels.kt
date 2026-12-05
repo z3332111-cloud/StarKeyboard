@@ -896,6 +896,11 @@ class SettingsPanel(
         note("匯入後到「糯糯鍵盤」App 的「字體」分頁選它。字體只改變鍵盤上看到的樣子；傳出去的字由對方的 App 決定。想讓別人也看到特別的字，用工具列的「𝒜 花式文字」。")
 
         header("大小（邊拖邊看）")
+        // 一點就好的高度：加高後每排按鍵都變高，比較不容易按錯
+        val presets = listOf(1.0f, 1.2f, 1.4f)
+        choices(listOf("標準高度", "加高", "超高"), presets.indexOfFirst { kotlin.math.abs(it - settings.heightScale) < 0.05f }) { i ->
+            settings.heightScale = presets[i]; onChange(); rebuildHere()
+        }
         slider("鍵盤高度", settings.heightScale, 0.8f, 1.6f) { settings.heightScale = it }
         slider("鍵帽高度（像機械鍵盤）", settings.keyDepth, 0f, 3f) { settings.keyDepth = it }
         slider("字的大小", settings.fontScale, 0.8f, 1.8f) { settings.fontScale = it }

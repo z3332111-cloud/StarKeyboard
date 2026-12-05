@@ -113,6 +113,15 @@ struct ContentView: View {
                 Section {
                     Text("先點下面「試打看看」的框，叫出糯糯鍵盤，再拖滑桿，鍵盤會馬上跟著變。（要打開「允許完整取用」）")
                         .font(.footnote).foregroundStyle(.secondary)
+                    // 一點就好的高度：加高後每排按鍵都變高，比較不容易按錯
+                    HStack(spacing: 8) {
+                        Text("快速高度").frame(width: 88, alignment: .leading)
+                        ForEach([("標準", 1.0), ("加高", 1.2), ("超高", 1.4)], id: \.0) { item in
+                            Button(item.0) { look.heightScale = item.1 }
+                                .buttonStyle(.bordered)
+                                .tint(abs(look.heightScale - item.1) < 0.05 ? .accentColor : .secondary)
+                        }
+                    }
                     lookSlider("鍵盤高度", value: $look.heightScale, range: 0.8...1.6)
                     lookSlider("字的大小", value: $look.fontScale, range: 0.8...1.8)
                     lookSlider("按鍵間距", value: $look.gapScale, range: 0.3...1.6)
