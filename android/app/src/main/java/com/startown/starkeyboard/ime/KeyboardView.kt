@@ -882,7 +882,8 @@ class KeyboardView(context: Context, style: KeyboardStyle) : View(context) {
             particles.add(Particle(
                 glyphs.random(), k.frame.centerX(), k.frame.centerY(),
                 (Math.random().toFloat() - 0.5f) * 60 * dp, -(45 + Math.random().toFloat() * 30) * dp,
-                (Math.random().toFloat() - 0.5f) * 70f, (15 + Math.random().toFloat() * 9) * dp,
+                // 只有一種圖案的特效（氣球、蝴蝶、彩帶、貓掌）大小差多一點，看起來比較自然
+                (Math.random().toFloat() - 0.5f) * 70f, (if (glyphs.size == 1) 9 + Math.random().toFloat() * 18 else 15 + Math.random().toFloat() * 9) * dp,
                 if (i == 0) t.accent else t.keyText, now,
             ))
         }

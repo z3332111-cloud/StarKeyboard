@@ -1097,7 +1097,8 @@ final class KeyboardGridView: UIView {
         for i in 0..<3 {
             let glyph = glyphs.randomElement() ?? ""
             let color = i == 0 ? style.theme.accent : style.theme.keyText
-            let fontSize = CGFloat.random(in: 15...24)
+            // 只有一種圖案的特效（氣球、蝴蝶、彩帶、貓掌）大小差多一點，看起來比較自然（像音符有大有小）
+            let fontSize = glyphs.count == 1 ? CGFloat.random(in: 9...27) : CGFloat.random(in: 15...24)
             let l: UIView
             if glyph.hasPrefix("mono:") {
                 // 表情符號剪影：單色、跟著主題顏色
