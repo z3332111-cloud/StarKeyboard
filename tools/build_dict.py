@@ -27,6 +27,9 @@ TONES = "ˊˇˋ˙"
 # 聊天常用句的分數下限（log10 機率）：比「女孩」「們」這類新聞常見詞高一點，簡拼才猜得到「你好」「可以嗎」
 CHAT_SCORE = -3.5
 CHAT_PHRASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_phrases.txt")
+# 網路用語（善解輸入法整理，CC BY-SA 4.0）：分數比聊天常用句低，查得到但不會蓋過常用詞
+SLANG_SCORE = float(os.environ.get("SLANG_SCORE", "-5.0"))
+SLANG_PHRASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slang_phrases.txt")
 
 INITIALS = {
     "ㄅ": "b", "ㄆ": "p", "ㄇ": "m", "ㄈ": "f", "ㄉ": "d", "ㄊ": "t", "ㄋ": "n", "ㄌ": "l",
@@ -128,6 +131,18 @@ def main(src, dst, opencc):
             if best.get(key, -99) < CHAT_SCORE:
                 best[key] = CHAT_SCORE
                 chat += 1
+
+    if os.path.exists(SLANG_PHRASES):
+        with open(SLANG_PHRASES, encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("#") or not line.strip():
+                    continue
+                parts = line.split()
+                if len(parts) != 2 or not READING.match(parts[0]):
+                    continue
+                key = (parts[0], parts[1])
+                if best.get(key, -99) < SLANG_SCORE:
+                    best[key] = SLANG_SCORE
 
     pinyin = {}
     unknown = set()
