@@ -999,8 +999,10 @@ enum KeyFonts {
     /// 有選「備用字體」時，第一個字體沒有的字用備用字體補（不然會跳成手機內建的字，落差很大）
     /// text：這顆鍵／這個候選要顯示的字。自己匯入的字體常常有些字只是空白或一條線（字還沒做），
     /// 系統的「備用字體」不會接手（它以為有這個字），所以先檢查，沒真的畫出來就整段換備用字體。
-    static func font(_ id: String, text: String? = nil, size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
-        guard id != KeyFont.system.rawValue, !id.isEmpty, let name = postScriptName(id), let f = UIFont(name: name, size: size) else {
+    static func font(_ id: String, text: String? = nil, size rawSize: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
+        // 大小只取到 0.5：每個不同大小都是一份新的字體資料，鍵很多時會有幾十份
+        let size = max(1, (rawSize * 2).rounded() / 2)
+        guard id != KeyFont.system.rawValue, !id.isEmpty, let name = postScriptName(id), let f = base(name, size: size) else {
             return .rounded(size, weight)
         }
         // 字體突然畫不出字（變空白）：先重新讀一次，還是不行就先用內建字體，至少看得到字
@@ -1014,8 +1016,33 @@ enum KeyFonts {
             return font(fallback, size: size, weight: weight)
         }
         guard fallback != KeyFont.system.rawValue, fallback != id, let fallbackName = postScriptName(fallback) else { return f }
+        let key = "\(name)>\(fallbackName)|\(size)"
+        if let cached = instances[key] { return cached }
         let descriptor = f.fontDescriptor.addingAttributes([.cascadeList: [UIFontDescriptor(name: fallbackName, size: size)]])
-        return UIFont(descriptor: descriptor, size: size)
+        let made = UIFont(descriptor: descriptor, size: size)
+        remember(made, key)
+        return made
+    }
+
+    /// 做好的字體重複用，不要每畫一顆鍵就做一份新的
+    private static var instances: [String: UIFont] = [:]
+
+    private static func base(_ name: String, size: CGFloat) -> UIFont? {
+        let key = "\(name)|\(size)"
+        if let cached = instances[key] { return cached }
+        guard let f = UIFont(name: name, size: size) else { return nil }
+        remember(f, key)
+        return f
+    }
+
+    private static func remember(_ f: UIFont, _ key: String) {
+        if instances.count >= 48 { instances.removeAll() }
+        instances[key] = f
+    }
+
+    /// 鍵盤收起來、記憶體不夠時：放掉做好的字體（之後要用再做）
+    static func trim() {
+        instances.removeAll()
     }
 
     /// 每個字體、每個字只檢查一次
@@ -1077,6 +1104,7 @@ enum KeyFonts {
             // 已經註冊過（同一個字體匯入兩次）也算成功
             if ok || UIFont(name: name, size: 12) != nil {
                 names[id] = name
+                CrashTrail.mark("字體讀好了")
                 return name
             }
         }
@@ -1120,6 +1148,7 @@ enum KeyFonts {
         reloaded.insert(id)
         CTFontManagerUnregisterFontsForURL(url as CFURL, .process, nil)
         names[id] = nil
+        instances.removeAll()
         guard let name = postScriptName(id) else { return nil }
         return UIFont(name: name, size: size)
     }

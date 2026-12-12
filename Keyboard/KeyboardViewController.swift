@@ -487,6 +487,7 @@ final class KeyboardViewController: UIInputViewController {
         engine?.trimCaches()
         pinyinEngineStore?.engine.trimCaches()
         glide = nil   // 滑行輸入的字表，下次打開鍵盤再讀
+        KeyFonts.trim()
         if panelView != nil && panel != .settings { closePanel() }   // 表符面板的圖片
     }
 
@@ -515,6 +516,10 @@ final class KeyboardViewController: UIInputViewController {
         backgroundImageView.image = nil
         loadedPhoto = nil
         glide = nil
+        // 選字的暫存、做好的字體：下次打開再做，收起來時不要一直佔著
+        engine?.trimCaches()
+        pinyinEngineStore?.engine.trimCaches()
+        KeyFonts.trim()
         CrashTrail.mark("收起後放掉照片（畫面 \(Self.alive) 個）")
     }
 
