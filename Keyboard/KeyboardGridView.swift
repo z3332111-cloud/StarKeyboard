@@ -288,7 +288,7 @@ final class KeyButton: UIView {
         if style.shape.isSoftShape {
             // 上限跟著整顆按鍵，不跟著造型裡放字的框：造型不拉長之後框變小，字會被卡住，「字的大小」就調不動
             let cap = bounds.height * 0.75
-            label.font = KeyFonts.font(style.fontID, size: min(spec.fontSize * style.fontScale, cap),
+            label.font = KeyFonts.font(style.fontID, text: label.text, size: min(spec.fontSize * style.fontScale, cap),
                                        weight: spec.kind == .normal ? .regular : .semibold)
             if case .symbol(let name) = spec.face {
                 icon.image = UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(
@@ -304,7 +304,7 @@ final class KeyButton: UIView {
                 let face = path.boundingBoxOfPath
                 label.center = CGPoint(x: face.midX, y: face.midY)
             }
-            let font = KeyFonts.font(style.fontID, size: spec.fontSize * style.fontScale,
+            let font = KeyFonts.font(style.fontID, text: label.text, size: spec.fontSize * style.fontScale,
                                      weight: spec.kind == .normal ? .regular : .semibold)
             label.font = font.withSize(font.pointSize * min(1, label.frame.height / font.lineHeight))
         } else if style.shape != .rounded && bounds.width <= bounds.height * 1.35 {
@@ -453,7 +453,7 @@ final class KeyButton: UIView {
             } else {
                 label.centersInk = false
             }
-            label.font = KeyFonts.font(style.fontID, size: spec.fontSize * style.fontScale, weight: spec.kind == .normal ? .regular : .semibold)
+            label.font = KeyFonts.font(style.fontID, text: label.text, size: spec.fontSize * style.fontScale, weight: spec.kind == .normal ? .regular : .semibold)
         case .symbol(let name):
             label.isHidden = true
             icon.isHidden = false
@@ -832,7 +832,7 @@ final class KeyButton: UIView {
             var size = min(spec.fontSize * style.fontScale, frame.height * 0.55)
             // 123 放在圖案旁邊（神燈）時字小一點，才不會壓到圖
             if case .layer(.numbers) = spec.action, anchor.x != 0.5 { size = min(size, frame.width * 0.19) }
-            label.font = KeyFonts.font(style.fontID, size: size, weight: .semibold)
+            label.font = KeyFonts.font(style.fontID, text: label.text, size: size, weight: .semibold)
             let height = min(frame.height, ceil(label.font.lineHeight))
             // 字不在正中間時（酒杯在左、貝斯在左），左右留一樣寬，字才會對準 anchor
             let width = max(1, 2 * min(center.x - bounds.minX, bounds.maxX - center.x))
@@ -858,7 +858,7 @@ final class KeyButton: UIView {
             // 字和圖示放在臉的中間（上面留給耳朵）
             let face = CGRect(x: capFrame.minX + capFrame.width * 0.14, y: capFrame.minY + capFrame.height * 0.26,
                               width: capFrame.width * 0.72, height: capFrame.height * 0.46)
-            label.font = KeyFonts.font(style.fontID, size: min(spec.fontSize * style.fontScale, face.height * 0.9), weight: .semibold)
+            label.font = KeyFonts.font(style.fontID, text: label.text, size: min(spec.fontSize * style.fontScale, face.height * 0.9), weight: .semibold)
             label.frame = face
             icon.frame = face
             hintLabel.frame = .zero
@@ -883,7 +883,7 @@ final class KeyButton: UIView {
         // 造型放大時字還是留在按鍵裡
         var textRect = geometry.label.offsetBy(dx: frame.minX, dy: frame.minY).insetBy(dx: edge, dy: edge).intersection(bounds)
         // 插畫裡放字的框比較小：字放大時框跟著撐開（中心不動、不超出按鍵），「字的大小」才調得動
-        let wanted = KeyFonts.font(style.fontID, size: min(spec.fontSize * style.fontScale, bounds.height * 0.75), weight: .bold)
+        let wanted = KeyFonts.font(style.fontID, text: label.text, size: min(spec.fontSize * style.fontScale, bounds.height * 0.75), weight: .bold)
         if bounds.width <= bounds.height * 1.35 {
             let w = max(textRect.width, bounds.width - 2), h = max(textRect.height, wanted.lineHeight)
             textRect = CGRect(x: textRect.midX - w / 2, y: textRect.midY - h / 2, width: w, height: h).intersection(bounds)

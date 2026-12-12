@@ -47,6 +47,8 @@ final class TopBarView: UIView {
     private let scriptButton = UIButton(type: .system)
     var onToolbar: ((ToolbarItem) -> Void)?
     var onCandidate: ((Int) -> Void)?
+    /// 長按候選字：移除不要的詞
+    var onCandidateLongPress: ((Int) -> Void)?
     /// 選字列變高時字也變大。
     var candidateFontSize: CGFloat = 24
     var onHeightDrag: ((CGFloat) -> Void)?
@@ -240,6 +242,9 @@ final class TopBarView: UIView {
             let b = UIButton(type: .custom)
             b.tag = i
             b.addAction(UIAction { [weak self] _ in self?.onCandidate?(i) }, for: .touchUpInside)
+            let hold = UILongPressGestureRecognizer(target: self, action: #selector(candidateHeld(_:)))
+            hold.minimumPressDuration = 0.6
+            b.addGestureRecognizer(hold)
             candidateScroll.addSubview(b)
             candidateButtons.append(b)
         }
@@ -248,7 +253,7 @@ final class TopBarView: UIView {
             let b = candidateButtons[i]
             if b.title(for: .normal) != text { b.setTitle(text, for: .normal) }
             // 字加粗；第一個（按空白會送出的）放在主題色的膠囊裡，一眼就看得到
-            b.titleLabel?.font = KeyFonts.font(style.fontID, size: candidateFontSize, weight: i == 0 ? .heavy : .semibold)
+            b.titleLabel?.font = KeyFonts.font(style.fontID, text: text, size: candidateFontSize, weight: i == 0 ? .heavy : .semibold)
             if i == 0 {
                 let pill = style.candidatePill
                 b.backgroundColor = pill.fill.withAlphaComponent(style.usesNativeGlassBar ? 0.85 : 1)
@@ -308,7 +313,7 @@ final class TopBarView: UIView {
         var x: CGFloat = 6
         let ch = candidateScroll.bounds.height
         for (i, b) in candidateButtons.enumerated() {
-            b.titleLabel?.font = KeyFonts.font(style.fontID, size: candidateFontSize, weight: i == 0 ? .heavy : .semibold)
+            b.titleLabel?.font = KeyFonts.font(style.fontID, text: b.title(for: .normal), size: candidateFontSize, weight: i == 0 ? .heavy : .semibold)
             let textW = ((b.title(for: .normal) ?? "") as NSString)
                 .size(withAttributes: [.font: b.titleLabel?.font ?? UIFont.systemFont(ofSize: 20)]).width
             let bw = max(40, ceil(textW) + 22)
@@ -716,5 +721,12 @@ final class ChipCell: UICollectionViewCell {
 
     override var isHighlighted: Bool {
         didSet { contentView.alpha = isHighlighted ? 0.5 : 1 }
+    }
+}
+
+extension TopBarView {
+    @objc fileprivate func candidateHeld(_ g: UILongPressGestureRecognizer) {
+        guard g.state == .began, let b = g.view else { return }
+        onCandidateLongPress?(b.tag)
     }
 }

@@ -211,10 +211,10 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
         cache[key]?.let { return it }
         val best = LinkedHashMap<String, Double>()
         for (p in lookup(key)) {
-            if (p.text !in best) best[p.text] = p.score
+            if (p.text !in best && !userModel.isBlocked(p.text)) best[p.text] = p.score
         }
         for (p in userModel.phrases(key)) {
-            if (p !in best && (!toneless || fits(p, readings, key))) best[p] = USER_PHRASE_BASE
+            if (p !in best && !userModel.isBlocked(p) && (!toneless || fits(p, readings, key))) best[p] = USER_PHRASE_BASE
         }
         // 學過的單字只在同音字裡勝出：最多比字典最常用的同音字高一點。
         // 不然常選的字（ㄏ 選「會」）每個字都加很多分，一長串就把「哈哈哈」這種詞拆成「會會會」
@@ -480,7 +480,10 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
             out.addAll(rest.filter { it.text !in rare })
             out.addAll(rest.filter { it.text in rare })
         }
-        return out.filter { it.text.isNotEmpty() && commit(it.text) == it.text }
+        return out.filter {
+            it.text.isNotEmpty() && commit(it.text) == it.text &&
+                (it.kind == Candidate.Kind.LITERAL || it.kind == Candidate.Kind.RAW || !userModel.isBlocked(it.text))
+        }
     }
 
     /** 多字詞後面又接了同一個字時，改成下一個同音字，避免「就是是」這種句子。 */
@@ -544,7 +547,7 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
         // 地名（淡水、淡水河、淡江大學）不推薦；自己打過的照樣推薦
         val dictionary = source.startingWith(head, limit * 2).filter { !PlaceNames.isPlace(it) }.map { it.substring(head.length) }
             .withIndex().sortedBy { it.index + maxOf(0, it.value.length - 1) * 4 }.map { it.value }
-        return (learned + dictionary).filter { it.isNotEmpty() }.distinct().take(limit)
+        return (learned + dictionary).filter { it.isNotEmpty() && !userModel.isBlocked(head + it) }.distinct().take(limit)
     }
 
     fun learn(readings: List<String>, text: String) {
@@ -581,6 +584,21 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
         }
     }
 
+    /** 使用者不要的詞：不再出現在候選、句子和聯想裡，也忘掉選過的紀錄 */
+    fun block(phrase: String) {
+        userModel.block(phrase)
+        cache.clear()
+        fuzzyCache.clear()
+        alternativeCache.clear()
+    }
+
+    fun unblock(phrase: String) {
+        userModel.unblock(phrase)
+        cache.clear()
+        fuzzyCache.clear()
+        alternativeCache.clear()
+    }
+
     fun resetLearning() {
         userModel.reset()
         cache.clear()
@@ -596,8 +614,11 @@ class UserPhraseModel(private val file: File?) {
     private val matchingCache = HashMap<String, Map<String, Int>>()
     private val recencyCache = HashMap<String, Map<String, Int>>()
     private var clock = 0
+    private val blocked = HashSet<String>()
+    private val blockedFile = file?.let { File(it.parentFile, it.nameWithoutExtension + "-blocked.txt") }
 
     init {
+        blockedFile?.takeIf { it.exists() }?.forEachLine { if (it.isNotBlank()) blocked.add(it.trim()) }
         file?.takeIf { it.exists() }?.forEachLine { line ->
             val parts = line.split('\t')
             if (parts.size >= 3) {
@@ -714,6 +735,35 @@ class UserPhraseModel(private val file: File?) {
                 recency.remove(item.first)
             }
         }
+    }
+
+    fun isBlocked(phrase: String) = blocked.isNotEmpty() && phrase in blocked
+    val blockedPhrases: List<String> get() = blocked.sorted()
+
+    /** 移除不要的詞：記下來不再出現，選過的次數也一起忘掉 */
+    fun block(phrase: String) {
+        if (phrase.isEmpty()) return
+        blocked.add(phrase)
+        matchingCache.clear()
+        recencyCache.clear()
+        for (reading in counts.keys.toList()) {
+            val m = counts[reading] ?: continue
+            if (m.remove(phrase) != null) {
+                recency[reading]?.remove(phrase)
+                if (m.isEmpty()) { counts.remove(reading); recency.remove(reading) }
+            }
+        }
+        save()
+        saveBlocked()
+    }
+
+    fun unblock(phrase: String) {
+        if (blocked.remove(phrase)) saveBlocked()
+    }
+
+    private fun saveBlocked() {
+        val f = blockedFile ?: return
+        runCatching { f.writeText(blocked.sorted().joinToString("\n")) }
     }
 
     fun reset() {

@@ -20,6 +20,7 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
     var onPasteSpaceEmoji: (() -> Void)?
     var onCopyTypingLog: (() -> Void)?
     var onShowLearning: (() -> Void)?
+    var onRestoreBlocked: (() -> Void)?
     var onStartLayoutDiagnostics: (() -> Void)?
     var onCopyLayoutDiagnostics: (() -> Void)?
     var onStopLayoutDiagnostics: (() -> Void)?
@@ -432,6 +433,8 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
             ("📒 看看記住了哪些字", { [weak self] in self?.onShowLearning?() }),
             ("清除選字學習紀錄", { [weak self] in self?.onResetLearning?() }),
         ]))
+        add(buttonRow([("↩️ 找回移除的詞", { [weak self] in self?.onRestoreBlocked?() })]))
+        add(note("打字時長按不要的詞就能移除，之後不會再出現；按上面的「找回移除的詞」可以全部找回來。"))
         add(buttonRow([("📋 複製當掉紀錄（給開發的人）", { [weak self] in self?.onCopyCrashReport?() })]))
         add(note("鍵盤突然跳回原本的鍵盤時，按這個再貼給開發的人。只記鍵盤做了什麼和用了多少記憶體，不記你打的字。"))
         if !hasFullAccess {

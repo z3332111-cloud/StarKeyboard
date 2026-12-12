@@ -997,14 +997,66 @@ enum KeyFonts {
 
     /// 選的字體；系統字體或讀不到時用圓體。
     /// 有選「備用字體」時，第一個字體沒有的字用備用字體補（不然會跳成手機內建的字，落差很大）
-    static func font(_ id: String, size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
+    /// text：這顆鍵／這個候選要顯示的字。自己匯入的字體常常有些字只是空白或一條線（字還沒做），
+    /// 系統的「備用字體」不會接手（它以為有這個字），所以先檢查，沒真的畫出來就整段換備用字體。
+    static func font(_ id: String, text: String? = nil, size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
         guard id != KeyFont.system.rawValue, !id.isEmpty, let name = postScriptName(id), let f = UIFont(name: name, size: size) else {
             return .rounded(size, weight)
         }
         let fallback = UserDefaults.standard.string(forKey: "fontFallbackID") ?? KeyFont.system.rawValue
+        if id.hasPrefix("user:"), let text, !text.isEmpty, !draws(text, with: f, id: id) {
+            guard fallback != KeyFont.system.rawValue, fallback != id, !fallback.hasPrefix("user:") else { return .rounded(size, weight) }
+            return font(fallback, size: size, weight: weight)
+        }
         guard fallback != KeyFont.system.rawValue, fallback != id, let fallbackName = postScriptName(fallback) else { return f }
         let descriptor = f.fontDescriptor.addingAttributes([.cascadeList: [UIFontDescriptor(name: fallbackName, size: size)]])
         return UIFont(descriptor: descriptor, size: size)
+    }
+
+    /// 每個字體、每個字只檢查一次
+    private static var drawable: [String: [Character: Bool]] = [:]
+    private static var placeholder: [String: CGGlyph] = [:]
+
+    /// 這段字每個字在這個字體裡都有真的筆畫（不是空白、不是每個沒做的字都共用的那條線）
+    private static func draws(_ text: String, with font: UIFont, id: String) -> Bool {
+        let ct = font as CTFont
+        // 很少人會做的字：它的字形就是「沒做的字」長的樣子；一般字長得跟它一樣就是沒做
+        let probe: CGGlyph
+        if let p = placeholder[id] {
+            probe = p
+        } else {
+            var units = Array("龘".utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: units.count)
+            CTFontGetGlyphsForCharacters(ct, &units, &glyphs, units.count)
+            probe = glyphs[0]
+            placeholder[id] = probe
+        }
+        var known = drawable[id] ?? [:]
+        defer { drawable[id] = known }
+        for ch in text {
+            if let ok = known[ch] {
+                if !ok { return false }
+                continue
+            }
+            if ch.isWhitespace { known[ch] = true; continue }
+            var units = Array(String(ch).utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: units.count)
+            let found = CTFontGetGlyphsForCharacters(ct, &units, &glyphs, units.count)
+            var ok = true
+            if found, glyphs[0] != 0 {
+                if probe != 0 && glyphs[0] == probe && ch != "龘" {
+                    ok = false
+                } else {
+                    let rect = CTFontGetBoundingRectsForGlyphs(ct, .default, &glyphs, nil, 1)
+                    // 空白的字形，或只有細細一條（寬不到字高的 8%）的「沒做的字」
+                    ok = !rect.isEmpty && !(rect.width < font.pointSize * 0.08 && rect.height > font.pointSize * 0.5 && !ch.isASCII)
+                }
+            }
+            // 字體裡根本沒有這個字：系統的備用字體會接手，不用換
+            known[ch] = ok
+            if !ok { return false }
+        }
+        return true
     }
 
     /// 第一次用時把字體檔註冊給系統，記住它的名字

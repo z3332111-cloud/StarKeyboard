@@ -114,6 +114,12 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     private var editorText: String? = null
     /** 這一串注音裡一個一個選過的字（讀音、字），整串打完把整個詞記起來 */
     private val zhPicks = ArrayList<Pair<List<String>, String>>()
+    /** 這次組字有沒有點過不是第一個的候選（自己挑的字）、是不是每個字都是用點的 */
+    private var zhOffTop = false
+    private var zhExplicit = true
+    /** 上一次用點的選完的字：下一個字緊接著打又是自己挑的，就合成一個詞記住（分開打「夏」「夏」→ 學會「夏夏」） */
+    private var zhLastWord: Pair<List<String>, String>? = null
+    private var zhLastOffTop = false
     // 編輯框裡的游標位置（字串索引）；null = 永遠在最後面
     private var editorCursor: Int? = null
     // 打注音打到一半，游標在注音中間時是第幾個鍵的前面；null = 在最後面（平常的打法）
@@ -367,6 +373,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         topBar.onToolbar = { toolbarTapped(it) }
         // 點選字也有按鍵聲和震動
         topBar.onCandidate = { feedback(); selectCandidate(it, true) }
+        topBar.onCandidateLongPress = { removeCandidate(it) }
         topBar.onTrailing = { trailing ->
             when (trailing) {
                 Trailing.EXPAND -> toggleCandidatePanel()
@@ -562,6 +569,8 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         // 新的一串開始：記下游標前面已經打好的字，整句選字從那裡接下去
         if (composer.syllables.isEmpty()) {
             zhPicks.clear()
+            zhOffTop = false
+            zhExplicit = true
             val before = editorText ?: currentInputConnection?.getTextBeforeCursor(8, 0)?.toString().orEmpty()
             engine?.setContext(if (settings.associations) before else "")
         }
@@ -1035,6 +1044,19 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             return ZhuyinEngine.commit(candidates.firstOrNull()?.text ?: "")
         }
 
+    /** 長按候選字：這個詞不要了，之後不再出現（⚙ 可以找回來） */
+    private fun removeCandidate(i: Int) {
+        if (!composer.isComposing || pinyinBuffer.isNotEmpty() || kanaBuffer.isNotEmpty()) return
+        val c = candidates.getOrNull(i) ?: return
+        val e = engine ?: return
+        if (c.kind != Candidate.Kind.PHRASE) return
+        if (c.text.length < 2) { toast("單字不能移除，只能移除詞"); return }
+        synchronized(dictLock) { e.block(c.text) }
+        feedback()
+        toast("已移除「${c.text}」，之後不會再出現\n要找回來：⚙ › 其他 ›「找回移除的詞」")
+        updateCandidates()
+    }
+
     private fun selectCandidate(i: Int, learn: Boolean) {
         // 搜尋剪貼簿：點找到的那一筆就貼上
         if (editorText != null && editorResult == null && editorPurpose == EditorPurpose.CLIPBOARD_SEARCH && !isComposing) {
@@ -1098,12 +1120,17 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             val used = composer.readings.take(c.span)
             val sentenceOk = c.kind == Candidate.Kind.SENTENCE &&
                 synchronized(dictLock) { engine?.learnableSentence(used, text) } == true
+            // 自己挑的字：不是第一個候選，或是以前就自己選過（已經學會排到第一個了）
+            if (i > 0 || (learn && c.kind == Candidate.Kind.PHRASE &&
+                    synchronized(dictLock) { engine?.userModel?.pickCount(used.joinToString("-"), text) ?: 0 } > 0)) zhOffTop = true
+            if (!learn) zhExplicit = false
             if (c.kind != Candidate.Kind.LITERAL && c.kind != Candidate.Kind.RAW && text.isNotEmpty()) {
                 if (learn || c.kind == Candidate.Kind.PHRASE || sentenceOk) synchronized(dictLock) { engine?.learn(used, text) }
                 // 一個一個字選出來的詞：先記著，整串打完再把整個詞記起來（下次直接出現）
                 zhPicks.add(used to text)
             } else {
                 zhPicks.clear()
+                zhExplicit = false
             }
             if (text.isNotEmpty()) output(text)
             composer.removeFirst(c.span)
@@ -1112,6 +1139,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
                 updateCandidates()
             } else {
                 learnPicks(emptyList(), "")
+                joinWithPrevious()
                 zhPicks.clear()
                 candidates = emptyList()
                 closeCandidatePanel()
@@ -1162,6 +1190,24 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
 
     /** rawPinyin：拼音照打的字母送出（拼音打到一半按換行鍵，像三星鍵盤） */
     /** 一個一個選出來的字合成一個詞記起來（再加上最後按空白送出的 rest）；字數和讀音數要對得上 */
+    /** 一個字一個字分開打、每次都自己挑字：和前一個字合成一個詞記住（最多三個字，其中一段是單字） */
+    private fun joinWithPrevious() {
+        val r = zhPicks.flatMap { it.first }
+        val t = zhPicks.joinToString("") { it.second }
+        if (!zhExplicit || zhPicks.isEmpty() || r.size != t.length) { zhLastWord = null; return }
+        val prev = zhLastWord
+        val before = editorText ?: currentInputConnection?.getTextBeforeCursor(8, 0)?.toString().orEmpty()
+        if (prev != null && (zhLastOffTop || zhOffTop) && prev.second.length + t.length <= 3 &&
+            minOf(prev.second.length, t.length) == 1 && before.endsWith(prev.second + t)) {
+            synchronized(dictLock) { engine?.learn(prev.first + r, prev.second + t) }
+            zhLastWord = (prev.first + r) to (prev.second + t)
+            zhLastOffTop = true
+        } else {
+            zhLastWord = r to t
+            zhLastOffTop = zhOffTop
+        }
+    }
+
     private fun learnPicks(restReadings: List<String>, rest: String) {
         if (zhPicks.isEmpty()) return
         val r = zhPicks.flatMap { it.first }
@@ -1196,6 +1242,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             // 前面一個一個選過字、最後按空白送出剩下的：前面選的加上剩下的，整個詞記起來
             if (text.isNotEmpty() && readings.size == text.length) learnPicks(readings, text)
             zhPicks.clear()
+            zhLastWord = null
             composer.clear()
             zyCursor = null
         }
@@ -1505,6 +1552,18 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
                 shortcuts = shortcuts,
                 onAddShortcut = { beginEditor(EditorPurpose.SHORTCUT_PHRASE) },
                 onResetLearning = { engine?.resetLearning(); toast("已清除選字學習紀錄") },
+                onRestoreBlocked = {
+                    val e = engine
+                    if (e == null) toast("字典還在載入，等一下再試")
+                    else {
+                        val list = synchronized(dictLock) { e.userModel.blockedPhrases }
+                        if (list.isEmpty()) toast("沒有移除過的詞（長按候選字可以移除不要的詞）")
+                        else {
+                            synchronized(dictLock) { list.forEach { e.unblock(it) } }
+                            toast("已找回 ${list.size} 個詞：${list.take(8).joinToString("、")}")
+                        }
+                    }
+                },
                 onShowLearning = {
                     val model = engine?.userModel
                     if (model == null) toast("字典還在載入，等一下再看")

@@ -310,6 +310,7 @@ final class KeyboardViewController: UIInputViewController {
             if !shared.prefixes.isEmpty { self.composer.validPrefixes = shared.prefixes }
             if !shared.fullSyllables.isEmpty { self.composer.validSyllables = shared.fullSyllables }
             if self.isComposing { self.updateCandidatesNow() }
+            CrashTrail.mark("字典好了")
         }
     }
 
@@ -317,6 +318,13 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         if CrashTrail.start() { crashedLastTime = true }
         CrashTrail.mark("主題 \(settings.themeID)、照片 \(settings.hasBackground ? "有" : "無")、空白鍵 \(settings.spaceStyle)、畫面 \(Self.alive) 個、字體 \(settings.fontID)")
+        // 一打開就已經用很多記憶體（前一個鍵盤畫面還沒放掉）：先丟掉可以重讀的暫存，不要等到被系統關掉
+        if CrashTrail.footprintMB() > 90 {
+            engine?.trimCaches()
+            pinyinEngineStore?.engine.trimCaches()
+            URLCache.shared.removeAllCachedResponses()
+            CrashTrail.mark("記憶體偏高，先清暫存")
+        }
         layoutDiagnostics.record("viewWillAppear.beforeUpdates", force: true)
         loadGlideWords()
         prepareKeySound()
@@ -677,6 +685,7 @@ final class KeyboardViewController: UIInputViewController {
             self?.feedback()
             self?.selectCandidate(at: i, learn: true)
         }
+        topBar.onCandidateLongPress = { [weak self] i in self?.removeCandidate(at: i) }
         topBar.candidateFontSize = CGFloat(CandidateBarMetrics.fontSize(barHeight: settings.candidateBarHeight))
         topBar.onHeightDrag = { [weak self] dy in
             guard let self = self else { return }
@@ -1292,6 +1301,21 @@ final class KeyboardViewController: UIInputViewController {
         return zhuyin.displayText
     }
 
+    /// 長按候選字：這個詞不要了，之後不再出現（⚙ 可以找回來）
+    private func removeCandidate(at i: Int) {
+        guard composer.isComposing, pinyinBuffer.isEmpty, kanaBuffer.isEmpty, editorResult == nil,
+              i < candidates.count, let engine = engine else { return }
+        let c = candidates[i]
+        guard c.kind == .phrase else { return }
+        guard c.text.count >= 2 else { toast("單字不能移除，只能移除詞"); return }
+        candidateGeneration += 1
+        candidateQueue.sync {}
+        engine.block(phrase: c.text)
+        feedback()
+        toast("已移除「\(c.text)」，之後不會再出現\n要找回來：⚙ › 其他 ›「找回移除的詞」")
+        updateCandidates()
+    }
+
     private func selectCandidate(at i: Int, learn: Bool) {
         // 搜尋剪貼簿：點找到的那一筆就貼上
         if searchingClip && !isComposing {
@@ -1780,6 +1804,14 @@ final class KeyboardViewController: UIInputViewController {
                 UIPasteboard.general.string = "糯糯鍵盤 v\(ReleaseChecker.currentVersion) iPhone 當掉紀錄\n" + report
                 self.settings.lastPasteboardChange = UIPasteboard.general.changeCount
                 self.toast("已複製當掉紀錄，貼給開發的人")
+            }
+            p.onRestoreBlocked = { [weak self] in
+                guard let self = self else { return }
+                guard let engine = self.engine else { self.toast("字典還在載入，等一下再試"); return }
+                let list = engine.blockedPhrases
+                guard !list.isEmpty else { self.toast("沒有移除過的詞（長按候選字可以移除不要的詞）"); return }
+                for word in list { engine.unblock(phrase: word) }
+                self.toast("已找回 \(list.count) 個詞：\(list.prefix(8).joined(separator: "、"))")
             }
             p.onResetLearning = { [weak self] in
                 self?.engine?.resetLearning()
@@ -2362,6 +2394,7 @@ final class KeyboardViewController: UIInputViewController {
         backgroundImage = nil   // 先放掉舊的，不要兩張同時在記憶體裡
         backgroundImageView.image = nil
         backgroundImage = url.flatMap { UIImage.downsampled(url: $0, maxSide: need) }
+        if url != nil { CrashTrail.mark("照片讀好了（\(Int(need))）") }
     }
 
     /// 背景照片要讀多大：剛好蓋滿鍵盤（含放大倍數），照螢幕真正的解析度（一樣清楚），最多 1600。

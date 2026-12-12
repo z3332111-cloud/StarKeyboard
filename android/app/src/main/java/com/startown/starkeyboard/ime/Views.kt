@@ -245,6 +245,8 @@ class TopBar(context: Context, style: KeyboardStyle) : FrameLayout(context) {
     var onScriptToggle: (() -> Unit)? = null
     var onToolbar: ((ToolbarItem) -> Unit)? = null
     var onCandidate: ((Int) -> Unit)? = null
+    /** 長按候選字：移除不要的詞 */
+    var onCandidateLongPress: ((Int) -> Unit)? = null
     var onTrailing: ((Trailing) -> Unit)? = null
     var onEditor: ((Boolean) -> Unit)? = null
     var onEditorExtra: (() -> Unit)? = null
@@ -323,6 +325,7 @@ class TopBar(context: Context, style: KeyboardStyle) : FrameLayout(context) {
                     val first = i == 0
                     row.addView(Tap(context, s, candidateFontSp, if (first) style.candidatePillText else t.keyText, true) { onCandidate?.invoke(i) }.apply {
                         setPadding(dpi(11f), 0, dpi(11f), 0)
+                        setOnLongClickListener { onCandidateLongPress?.invoke(i); true }
                         val base = KeyFonts.get(context, style.fontId) ?: android.graphics.Typeface.DEFAULT
                         typeface = android.graphics.Typeface.create(base, android.graphics.Typeface.BOLD)
                         if (first) {

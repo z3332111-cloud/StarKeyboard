@@ -55,12 +55,21 @@ final class ZhuyinEngine {
         var phonetic = false      // ㄣㄥ、ㄓㄗ、ㄔㄘ、ㄕㄙ 分不清
     }
 
-    var fuzzy = FuzzyOptions() {
-        didSet {
-            if fuzzy != oldValue {
-                fuzzyCache.removeAll()
-                alternativeCache.removeAll()
-            }
+    private var fuzzyStorage = FuzzyOptions()
+    /// 改設定和背景選字可能同時發生（好幾個鍵盤畫面共用同一個引擎）：一定要先拿鎖才清暫存，不然會當掉
+    var fuzzy: FuzzyOptions {
+        get {
+            queryLock.lock()
+            defer { queryLock.unlock() }
+            return fuzzyStorage
+        }
+        set {
+            queryLock.lock()
+            defer { queryLock.unlock() }
+            guard newValue != fuzzyStorage else { return }
+            fuzzyStorage = newValue
+            fuzzyCache.removeAll()
+            alternativeCache.removeAll()
         }
     }
 
@@ -1047,7 +1056,11 @@ final class ZhuyinEngine {
         clearQueryCaches()
     }
 
-    var blockedPhrases: [String] { userModel.blockedPhrases }
+    var blockedPhrases: [String] {
+        queryLock.lock()
+        defer { queryLock.unlock() }
+        return userModel.blockedPhrases
+    }
 
     /// 使用者以前自己選過這個字詞（這個讀音）
     func wasPicked(readings: [String], text: String) -> Bool {
