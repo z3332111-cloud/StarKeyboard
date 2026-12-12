@@ -26,6 +26,13 @@ final class ZhuyinSession {
     var candidates: [Candidate] = []
     var engine: ZhuyinEngine?
     private var picks: [(readings: [String], text: String)] = []
+    /// 這次組字有沒有點過不是第一個的候選（使用者自己挑的字），以及是不是每個字都是用點的
+    private var pickedOffTop = false
+    private var explicitOnly = true
+    /// 上一次用點的選完的字：下一個字緊接著打、又是自己挑的，就把兩個合成一個詞記住
+    /// （打「夏」送出、再打「夏」送出，兩次之後「夏夏」就會出現）
+    private var lastWord: (readings: [String], text: String, offTop: Bool)?
+    private var lastContext = ""
     /// 最近的按鍵紀錄（注音被拆開時，使用者可以複製給開發的人看）：時間差、按了什麼、之後組字區長怎樣
     private(set) var log: [String] = []
     private var lastLogTime: Double = 0
@@ -44,6 +51,7 @@ final class ZhuyinSession {
     static let keepTail = 8
 
     func refresh(context: String) {
+        lastContext = context
         guard !composer.readings.isEmpty else {
             candidates = []
             return
@@ -64,7 +72,7 @@ final class ZhuyinSession {
         guard Bopomofo.kind(of: c) != nil else { return "" }
         defer { note(String(c) + (cursor != nil ? "（游標）" : "")) }
         if let i = cursor { editKeys(insert: c, at: i); return "" }
-        if !composer.isComposing { picks = [] }
+        if !composer.isComposing { startComposition() }
         _ = composer.input(c, at: ProcessInfo.processInfo.systemUptime)
         if composer.syllables.count > Self.overflowSyllables {
             return commitOverflow()
@@ -133,8 +141,28 @@ final class ZhuyinSession {
         }
         composer.clear()
         picks = []
+        lastWord = nil
         candidates = []
         return text
+    }
+
+    private func startComposition() {
+        picks = []
+        pickedOffTop = false
+        explicitOnly = true
+    }
+
+    /// 一個字一個字分開打、每次都自己挑字：和前一個字合成一個詞記住（最多三個字，其中一段是單字）
+    private func joinWithPrevious(readings: [String], text: String) {
+        let offTop = pickedOffTop
+        if let prev = lastWord, lastContext.hasSuffix(prev.text), prev.offTop || offTop,
+           prev.text.count + text.count <= 3, min(prev.text.count, text.count) == 1 {
+            let joined = (prev.readings + readings, prev.text + text)
+            engine?.learn(readings: joined.0, text: joined.1)
+            lastWord = (joined.0, joined.1, true)
+        } else {
+            lastWord = (readings, text, offTop)
+        }
     }
 
     // MARK: 游標在注音中間
@@ -186,19 +214,31 @@ final class ZhuyinSession {
         let text = c.kind == .raw ? c.text : PhoneticText.commit(c.text)
         let used = c.reading.map { $0.components(separatedBy: "-") } ?? Array(composer.readings.prefix(c.span))
         let sentenceOK = c.kind == .sentence && learnableSentence(readings: used, text: text)
+        // 自己挑的字：不是第一個候選，或是以前就自己選過（已經學會排到第一個了）
+        if index > 0 || (learn && c.kind == .phrase && engine?.wasPicked(readings: used, text: text) == true) {
+            pickedOffTop = true
+        }
+        if !learn { explicitOnly = false }
         if c.kind != .literal && c.kind != .raw && !text.isEmpty {
             if learn || c.kind == .phrase || sentenceOK { engine?.learn(readings: used, text: text) }
             // 一個一個字選出來的詞：先記著，整串打完再把整個詞記起來（下次直接出現）
             picks.append((used, text))
         } else {
             picks = []
+            explicitOnly = false
         }
         cursor = nil
         composer.removeFirst(c.span)
         if !composer.isComposing {
+            let all = picks.flatMap { $0.readings }
+            let word = picks.map { $0.text }.joined()
             if picks.count > 1 {
-                let all = picks.flatMap { $0.readings }
-                engine?.learn(readings: all, text: picks.map { $0.text }.joined())
+                engine?.learn(readings: all, text: word)
+            }
+            if explicitOnly && !picks.isEmpty && all.count == word.count {
+                joinWithPrevious(readings: all, text: word)
+            } else {
+                lastWord = nil
             }
             picks = []
             candidates = []
@@ -249,6 +289,7 @@ final class ZhuyinSession {
         let text = PhoneticText.commit(engine?.bestSegments(readings).map { $0.text }.joined() ?? "")
         composer.removeFirst(count)
         picks = []
+        lastWord = nil
         return text
     }
 }

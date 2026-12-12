@@ -159,7 +159,7 @@ final class TypingHabitTests: XCTestCase {
         XCTAssertFalse(PlaceNames.isPlace("晚安"))
     }
 
-    private static func dictionaryURL() -> URL? {
+    static func dictionaryURL() -> URL? {
         if let env = ProcessInfo.processInfo.environment["TYPING_DICTIONARY"] {
             let url = URL(fileURLWithPath: env)
             if FileManager.default.fileExists(atPath: url.path) { return url }

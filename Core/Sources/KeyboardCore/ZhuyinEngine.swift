@@ -247,11 +247,12 @@ final class ZhuyinEngine {
 
         var best: [String: Double] = [:]
         var order: [String] = []
-        for (phrase, score) in lookup(key) where best[phrase] == nil {
+        for (phrase, score) in lookup(key) where best[phrase] == nil && !userModel.isBlocked(phrase) {
             best[phrase] = score
             order.append(phrase)
         }
-        for phrase in userModel.phrases(for: key) where best[phrase] == nil && (column != "plain" || fits(phrase, readings, key: key)) {
+        for phrase in userModel.phrases(for: key) where best[phrase] == nil && !userModel.isBlocked(phrase)
+            && (column != "plain" || fits(phrase, readings, key: key)) {
             best[phrase] = Self.userPhraseBase
             order.append(phrase)
         }
@@ -540,7 +541,9 @@ final class ZhuyinEngine {
         queryLock.lock()
         defer { queryLock.unlock() }
         contextTail = Self.hanTail(context)
-        return rankedCandidates(for: readings, before: context)
+        let ranked = rankedCandidates(for: readings, before: context)
+        guard userModel.hasBlocked else { return ranked }
+        return ranked.filter { $0.kind == .literal || $0.kind == .raw || !userModel.isBlocked($0.text) }
     }
 
     /// 游標前面已經打好的最後兩個漢字：整句選字從這裡接下去（例如前面是「我等一下」，ㄗㄞˋ 比較會選「再」）
@@ -989,7 +992,8 @@ final class ZhuyinEngine {
         defer { queryLock.unlock() }
         guard limit > 0 else { return [] }
         // 地名（淡水、淡水河、淡江大學）不推薦；自己打過的照樣推薦
-        return completions(after: text).filter { $0.learned || !PlaceNames.isPlace($0.whole) }.prefix(limit).map { $0.text }
+        return completions(after: text).filter { ($0.learned || !PlaceNames.isPlace($0.whole)) && !userModel.isBlocked($0.text) }
+            .prefix(limit).map { $0.text }
     }
 
     /// 使用者選了某個詞：之後這個詞會排更前面
@@ -1028,6 +1032,37 @@ final class ZhuyinEngine {
         alternativeCache.removeAll()
     }
 
+    /// 使用者不要的詞：不再出現在候選、句子和聯想裡，也忘掉選過的紀錄
+    func block(phrase: String) {
+        queryLock.lock()
+        defer { queryLock.unlock() }
+        userModel.block(phrase)
+        clearQueryCaches()
+    }
+
+    func unblock(phrase: String) {
+        queryLock.lock()
+        defer { queryLock.unlock() }
+        userModel.unblock(phrase)
+        clearQueryCaches()
+    }
+
+    var blockedPhrases: [String] { userModel.blockedPhrases }
+
+    /// 使用者以前自己選過這個字詞（這個讀音）
+    func wasPicked(readings: [String], text: String) -> Bool {
+        queryLock.lock()
+        defer { queryLock.unlock() }
+        return userModel.preference(reading: Self.learnKey(readings), phrase: text).count > 0
+    }
+
+    private func clearQueryCaches() {
+        contextCache.removeAll()
+        cache.removeAll()
+        fuzzyCache.removeAll()
+        alternativeCache.removeAll()
+    }
+
     func resetLearning() {
         queryLock.lock()
         defer { queryLock.unlock() }
@@ -1050,6 +1085,8 @@ final class UserPhraseModel {
         var counts: [String: [String: Int]]
         var recency: [String: [String: Int]]
         var clock: Int
+        /// 使用者移除的詞（舊檔沒有這欄）
+        var blocked: [String]?
     }
 
     /// 學習紀錄上限。超過就丟掉選得少、又比較久沒選的。
@@ -1058,6 +1095,7 @@ final class UserPhraseModel {
     private var counts: [String: [String: Int]] = [:]
     private var recency: [String: [String: Int]] = [:]
     private var clock = 0
+    private var blocked: Set<String> = []
     private let fileURL: URL?
     private var prefCache: [String: [String: Preference]] = [:]
     private var readingBuckets: [String: Set<String>] = [:]
@@ -1075,6 +1113,7 @@ final class UserPhraseModel {
                 counts = snap.counts
                 recency = snap.recency
                 clock = snap.clock
+                blocked = Set(snap.blocked ?? [])
             } else if let saved = try? JSONDecoder().decode([String: [String: Int]].self, from: data) {
                 counts = saved
             }
@@ -1245,6 +1284,36 @@ final class UserPhraseModel {
         }
     }
 
+    var hasBlocked: Bool { !blocked.isEmpty }
+    func isBlocked(_ phrase: String) -> Bool { !blocked.isEmpty && blocked.contains(phrase) }
+    var blockedPhrases: [String] { blocked.sorted() }
+
+    /// 移除不要的詞：記下來不再出現，選過的次數也一起忘掉
+    func block(_ phrase: String) {
+        guard !phrase.isEmpty else { return }
+        blocked.insert(phrase)
+        forget(phrase)
+        save()
+    }
+
+    func unblock(_ phrase: String) {
+        guard blocked.remove(phrase) != nil else { return }
+        save()
+    }
+
+    private func forget(_ phrase: String) {
+        prefCache.removeAll()
+        learnedCache = nil
+        for reading in Array(counts.keys) where counts[reading]?[phrase] != nil {
+            counts[reading]?[phrase] = nil
+            recency[reading]?[phrase] = nil
+            if counts[reading]?.isEmpty == true {
+                counts[reading] = nil
+                recency[reading] = nil
+            }
+        }
+    }
+
     func reset() {
         counts = [:]
         recency = [:]
@@ -1280,7 +1349,7 @@ final class UserPhraseModel {
 
     private func save() {
         guard let url = fileURL else { return }
-        let snapshot = Snapshot(counts: counts, recency: recency, clock: clock)
+        let snapshot = Snapshot(counts: counts, recency: recency, clock: clock, blocked: blocked.isEmpty ? nil : blocked.sorted())
         let write = { [weak self] in
             var problem: String?
             do { try JSONFile.write(snapshot, to: url) } catch { problem = error.localizedDescription }
