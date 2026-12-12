@@ -1003,6 +1003,11 @@ enum KeyFonts {
         guard id != KeyFont.system.rawValue, !id.isEmpty, let name = postScriptName(id), let f = UIFont(name: name, size: size) else {
             return .rounded(size, weight)
         }
+        // 字體突然畫不出字（變空白）：先重新讀一次，還是不行就先用內建字體，至少看得到字
+        guard renders(f, id: id) else {
+            if let again = reload(id, size: size), renders(again, id: id) { return again }
+            return .rounded(size, weight)
+        }
         let fallback = UserDefaults.standard.string(forKey: "fontFallbackID") ?? KeyFont.system.rawValue
         if id.hasPrefix("user:"), let text, !text.isEmpty, !draws(text, with: f, id: id) {
             guard fallback != KeyFont.system.rawValue, fallback != id, !fallback.hasPrefix("user:") else { return .rounded(size, weight) }
@@ -1059,17 +1064,64 @@ enum KeyFonts {
         return true
     }
 
-    /// 第一次用時把字體檔註冊給系統，記住它的名字
+    /// 第一次用時把字體檔註冊給系統，記住它的名字。
+    /// 用「對應檔案」的方式註冊：系統要用到哪個字才去讀那一段，不會把整個字體檔（常常 5～20MB）讀進鍵盤的記憶體。
+    /// 鍵盤能用的記憶體很少，整個讀進來時，照片一多就會被擠到畫不出字（整排變空白）或直接被系統關掉。
     private static func postScriptName(_ id: String) -> String? {
         if let n = names[id] { return n }
-        guard let url = UserFonts.url(id) ?? FontPacks.url(id) ?? Bundle.main.url(forResource: id, withExtension: "ttf")
-                ?? Bundle.main.url(forResource: id, withExtension: "ttf", subdirectory: "Fonts"),
-              let provider = CGDataProvider(url: url as CFURL),
+        guard let url = fontURL(id) else { return nil }
+        if let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor],
+           let name = descriptors.first.flatMap({ CTFontDescriptorCopyAttribute($0, kCTFontNameAttribute) as? String }) {
+            var error: Unmanaged<CFError>?
+            let ok = CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error)
+            // 已經註冊過（同一個字體匯入兩次）也算成功
+            if ok || UIFont(name: name, size: 12) != nil {
+                names[id] = name
+                return name
+            }
+        }
+        // 舊的方式：整個讀進來（有些字體檔系統不肯直接對應）
+        guard let provider = CGDataProvider(url: url as CFURL),
               let cg = CGFont(provider),
               let name = cg.postScriptName as String? else { return nil }
         CTFontManagerRegisterGraphicsFont(cg, nil)
         names[id] = name
         return name
+    }
+
+    private static func fontURL(_ id: String) -> URL? {
+        UserFonts.url(id) ?? FontPacks.url(id) ?? Bundle.main.url(forResource: id, withExtension: "ttf")
+            ?? Bundle.main.url(forResource: id, withExtension: "ttf", subdirectory: "Fonts")
+    }
+
+    /// 這個字體現在真的畫得出字（常見的「的」或「A」有筆畫）。中文字體、英文字體各至少有一個
+    private static func renders(_ f: UIFont, id: String) -> Bool {
+        let ct = f as CTFont
+        for probe in ["的", "A", "ㄅ"] {
+            var units = Array(probe.utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: units.count)
+            guard CTFontGetGlyphsForCharacters(ct, &units, &glyphs, units.count), glyphs[0] != 0 else { continue }
+            let rect = CTFontGetBoundingRectsForGlyphs(ct, .default, &glyphs, nil, 1)
+            if !rect.isEmpty && rect.width.isFinite && rect.height.isFinite { return true }
+        }
+        if !reported.contains(id) {
+            reported.insert(id)
+            CrashTrail.mark("字體畫不出字：\(id.hasPrefix("user:") ? "自己匯入的" : id)")
+        }
+        return false
+    }
+
+    private static var reported = Set<String>()
+    private static var reloaded = Set<String>()
+
+    /// 重新註冊一次（每個字體只試一次，不要一直重讀）
+    private static func reload(_ id: String, size: CGFloat) -> UIFont? {
+        guard !reloaded.contains(id), let url = fontURL(id) else { return nil }
+        reloaded.insert(id)
+        CTFontManagerUnregisterFontsForURL(url as CFURL, .process, nil)
+        names[id] = nil
+        guard let name = postScriptName(id) else { return nil }
+        return UIFont(name: name, size: size)
     }
 }
 
