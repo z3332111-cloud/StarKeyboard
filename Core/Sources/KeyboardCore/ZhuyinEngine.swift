@@ -75,6 +75,8 @@ final class ZhuyinEngine {
 
     /// 學過的單字最多比同音字的第一名高多少（整句斷詞用）
     static let learnedSingleLead: Double = 0.3
+    /// 整句斷詞時，自己學過的詞每多一個字加多少（只在整句裡用，單獨候選本來就排第一）
+    static let learnedPhraseBonus: Double = 2.0
     static let tonePenalty: Double = -2.5
     static let phoneticPenalty: Double = -1.2
     static let neighborPenalty: Double = -2.5
@@ -459,8 +461,9 @@ final class ZhuyinEngine {
                         for opt in options {
                             // 自己選過的詞：前後文不能把它擠掉（給前後文能給的最高分），選字記憶才不會失靈
                             let learned = contextual && userModel.preference(reading: spanKey, phrase: opt.text).count > 0
+                            // 學過的詞（兩個字以上）再多加一點：不然「夏」+「下去」會把學過的「夏夏」拆掉
                             let extra = !contextual ? 0
-                                : learned ? Self.contextWeight * Self.contextClip
+                                : learned ? Self.contextWeight * Self.contextClip + Self.learnedPhraseBonus * Double(opt.text.count - 1)
                                 : Self.contextWeight * min(Self.contextClip, max(-Self.contextClip, index.contextBonus(tail: tail, phrase: opt.text)))
                             let s = prev.score + opt.score + extra
                             let e = prev.errors + opt.corrections
