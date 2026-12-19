@@ -41,17 +41,26 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install -q fonttools
           mkdir -p "$RUNNER_TEMP/src" ExtraFontPack
           args=()
-          while IFS=$'\t' read -r id title src pattern; do
+          while IFS=$'\t' read -r id title src pattern pick; do
             case "$id" in \#*|"") continue;; esac
             out="$RUNNER_TEMP/src/$id"
             if [[ "$src" == gh:* ]]; then
-              # 只放在 Release 的字體：抓最新版裡第一個符合的字體檔
+              # 只放在 Release 的字體：抓指定版本（gh:作者/倉庫@版本）或最新版裡符合的檔案；
+              # 第五欄 pick 指定要哪一個字重（例如 ExBold），沒寫就挑一般粗細
+              repo="${src#gh:}"; tag=""
+              if [[ "$repo" == *@* ]]; then tag="${repo#*@}"; repo="${repo%@*}"; fi
               mkdir -p "$out.d"
-              gh release download -R "${src#gh:}" --pattern "$pattern" -D "$out.d" --clobber || { echo "::warning::$title 下載失敗，先跳過"; continue; }
+              gh release download $tag -R "$repo" --pattern "$pattern" -D "$out.d" --clobber || { echo "::warning::$title 下載失敗，先跳過"; continue; }
               for z in "$out.d"/*.zip; do [ -f "$z" ] && unzip -q -o "$z" -d "$out.d"; done
-              file=$(find "$out.d" \( -iname "*.ttf" -o -iname "*.otf" \) | grep -viE "mono|bold|light|thin|medium|heavy" | head -1)
+              for z in "$out.d"/*.7z; do [ -f "$z" ] && 7z x -y -o"$out.d" "$z" >/dev/null; done
+              file=""
+              if [ -n "$pick" ]; then
+                file=$(find "$out.d" \( -iname "*.ttf" -o -iname "*.otf" \) | grep -iE "$pick" | grep -viE "mono|italic" | sort | head -1)
+              fi
+              [ -n "$file" ] || file=$(find "$out.d" \( -iname "*.ttf" -o -iname "*.otf" \) | grep -viE "mono|bold|light|thin|medium|heavy" | head -1)
               [ -n "$file" ] || file=$(find "$out.d" \( -iname "*.ttf" -o -iname "*.otf" \) | head -1)
               [ -n "$file" ] || { echo "::warning::$title 找不到字體檔，先跳過"; continue; }
+              echo "$id 用 $(basename "$file")"
               cp "$file" "$out"
             else
               python3 tools/download_font.py "$out.ttf" "$src" || { echo "::warning::$title 下載失敗，先跳過"; continue; }

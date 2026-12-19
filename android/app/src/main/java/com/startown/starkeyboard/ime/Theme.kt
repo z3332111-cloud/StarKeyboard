@@ -613,7 +613,21 @@ enum class KeyFont(val id: String, val title: String, val style: String) {
     SWEI0("swei0", "四季春", "優雅宋體"),
     GLOW("glow", "未來熒黑", "現代黑體"),
     XIANGCUI("xiangcui", "香萃刻宋", "刻印宋體"),
-    CHILLDIN("chilldin", "寒蟬德黑", "工業風黑體");
+    CHILLDIN("chilldin", "寒蟬德黑", "工業風黑體"),
+    // v0.17：點陣字和有情緒的字體（OFL）
+    CHANGBAN("changban", "長坂點宋", "點陣宋體"),
+    RENOU("renou", "人偶仿宋", "點陣仿宋"),
+    QIUYE("qiuye", "秋葉圓體", "點陣圓體"),
+    BITMAP7("bitmap7", "精品點陣7×7", "迷你像素"),
+    ZEVHEI("zevhei", "宙黑體", "又粗又窄的黑體"),
+    GOROUND("goround", "昭源環方", "方方圓圓的黑體"),
+    SWEIXD("sweixd", "獅尾XD珍珠", "珍珠點點黑體"),
+    B2SANS("b2sans", "獅尾B2黑體", "平常講話黑體"),
+    MARKER("marker", "獅尾麥克黑體", "大叫用的粗黑體"),
+    MARUKO("maruko", "古馬路口1號", "有點可怕的圓體"),
+    CHILLTAN("chilltan", "寒蟬無機體", "冷冷的無機黑體"),
+    HUOSONG("huosong", "寒蟬活宋體", "生氣用的粗宋體"),
+    RHR("rhr", "資源圓體", "撒嬌用的圓體");
 
     /** 放在 App 裡的字體；其他的要用時才下載（FontPacks） */
     val bundled get() = this == SYSTEM || this == HUNINN

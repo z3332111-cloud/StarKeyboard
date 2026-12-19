@@ -857,6 +857,8 @@ enum KeyFont: String, CaseIterable {
     case system, huninn, iansui, wenkai, gensen, naikai, cubic
     // 額外字體（tools/extra_fonts.tsv，wumanzoo.com 整理的開源字體）
     case pop, kurewa, nani, jason1, jason2, jason3, jason4, jason5, jason6, yozai, chenyu, proper, thenkhung, daoist, swei, mantou, maoken, tsuipita, bitmap, masa, bakudai, genwan, glitch, swei0, glow, xiangcui, chilldin
+    // v0.17：點陣字和有情緒的字體（OFL）
+    case changban, renou, qiuye, bitmap7, zevhei, goround, sweixd, b2sans, marker, maruko, chilltan, huosong, rhr
 
     var title: String {
         switch self {
@@ -894,6 +896,19 @@ enum KeyFont: String, CaseIterable {
         case .glow: return "未來熒黑"
         case .xiangcui: return "香萃刻宋"
         case .chilldin: return "寒蟬德黑"
+        case .changban: return "長坂點宋"
+        case .renou: return "人偶仿宋"
+        case .qiuye: return "秋葉圓體"
+        case .bitmap7: return "精品點陣7×7"
+        case .zevhei: return "宙黑體"
+        case .goround: return "昭源環方"
+        case .sweixd: return "獅尾XD珍珠"
+        case .b2sans: return "獅尾B2黑體"
+        case .marker: return "獅尾麥克黑體"
+        case .maruko: return "古馬路口1號"
+        case .chilltan: return "寒蟬無機體"
+        case .huosong: return "寒蟬活宋體"
+        case .rhr: return "資源圓體"
         }
     }
 
@@ -934,6 +949,19 @@ enum KeyFont: String, CaseIterable {
         case .glow: return "現代黑體"
         case .xiangcui: return "刻印宋體"
         case .chilldin: return "工業風黑體"
+        case .changban: return "點陣宋體"
+        case .renou: return "點陣仿宋"
+        case .qiuye: return "點陣圓體"
+        case .bitmap7: return "迷你像素"
+        case .zevhei: return "又粗又窄的黑體"
+        case .goround: return "方方圓圓的黑體"
+        case .sweixd: return "珍珠點點黑體"
+        case .b2sans: return "平常講話黑體"
+        case .marker: return "大叫用的粗黑體"
+        case .maruko: return "有點可怕的圓體"
+        case .chilltan: return "冷冷的無機黑體"
+        case .huosong: return "生氣用的粗宋體"
+        case .rhr: return "撒嬌用的圓體"
         }
     }
 

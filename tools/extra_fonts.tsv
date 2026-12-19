@@ -1,5 +1,5 @@
 # 要用再下載的額外字體（全部 SIL OFL 1.1，來源：wumanzoo.com 字型整理裡繁中不缺字的開源字體）
-# id<TAB>名稱<TAB>來源：raw 網址，或 gh:作者/倉庫<TAB>Release 檔名樣式
+# id<TAB>名稱<TAB>來源：raw 網址，或 gh:作者/倉庫（@版本可省略）<TAB>Release 檔名樣式<TAB>要哪個字重（可省略）
 # 鍵盤的選單在 Keyboard/Theme.swift 的 KeyFont 和 android/.../ime/Theme.kt 的 KeyFont，新增時三個地方一起改
 pop	大波浪圓體	https://raw.githubusercontent.com/max32002/pop-gothic/master/CJK%20TC/PopGothicCjkTc-Regular.ttf	
 kurewa	苦累蛙圓體	https://raw.githubusercontent.com/max32002/kurewa-gothic/master/CJK%20TC/KurewaGothicCjkTc-Regular.ttf	
@@ -28,3 +28,16 @@ swei0	四季春	https://raw.githubusercontent.com/max32002/swei-spring/main/CJK%
 glow	未來熒黑	gh:welai/glow-sans	GlowSansTC-Normal-*.zip
 xiangcui	香萃刻宋	https://raw.githubusercontent.com/Miiiller/Xiangcui-Kesong/main/%E9%A6%99%E8%90%83%E5%88%BB%E5%AE%8B%EF%BC%88%E7%9B%AE%E5%89%8D%E6%9C%80%E6%96%B0%E7%89%88%EF%BC%89.ttf	
 chilldin	寒蟬德黑	https://raw.githubusercontent.com/Warren2060/ChillDIN-ChillDINGothic/main/ChillDINGothic%20v1.300_Std/ChillDINGothic_Std.otf	
+changban	長坂點宋	https://raw.githubusercontent.com/yzdnn/ChangBanDianSong-16/main/Fonts/ChangBanDianSong-16-TC.ttf	
+renou	人偶仿宋	https://raw.githubusercontent.com/yzdnn/RenOuFangSong-16/main/Fonts/RenOuFangSong-16.ttf	
+qiuye	秋葉圓體	https://raw.githubusercontent.com/yzdnn/QiuYeYuanTi-16/main/Fonts/QiuYeYuanTi-16.ttf	
+bitmap7	精品點陣7×7	https://raw.githubusercontent.com/scott0107000/BoutiqueBitmap7x7/main/BoutiqueBitmap7x7_1.71.ttf	
+zevhei	宙黑體	https://raw.githubusercontent.com/chiron-fonts/zev-hei-tc/master/VAR_TTF/ZevHeiTC-N-VF.ttf	
+goround	昭源環方	https://raw.githubusercontent.com/chiron-fonts/chiron-go-round-tc/release/STATIC_TTF/ChironGoRoundTC-400R.ttf	
+sweixd	獅尾XD珍珠	https://raw.githubusercontent.com/max32002/swei-xd/master/CJK%20TC/SweiXDPearlCJKtc-Regular.ttf	
+b2sans	獅尾B2黑體	https://raw.githubusercontent.com/max32002/swei-b2-sans/master/CJK%20TC/SweiB2SansCJKtc-Regular.ttf	
+marker	獅尾麥克黑體	https://raw.githubusercontent.com/max32002/swei-marker-sans/master/CJK%20TC/SweiMarkerSansCJKtc-Regular.ttf	
+maruko	古馬路口1號	https://raw.githubusercontent.com/max32002/oldmaruko1/main/CJKTC/OldMaruko1CJKtc-Regular.ttf	
+chilltan	寒蟬無機體	gh:Warren2060/ChillTanHei@v1.00	ChillTanHei_v1.00.zip	regular
+huosong	寒蟬活宋體	gh:Warren2060/ChillMovableType@HuoSongv1.000	ChillHuoSong_F.zip	exbold
+rhr	資源圓體	gh:CyanoHao/Resource-Han-Rounded@v0.990	RHR-TW-0.990.7z	regular
