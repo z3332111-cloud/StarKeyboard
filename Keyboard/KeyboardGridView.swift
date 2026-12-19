@@ -1019,6 +1019,16 @@ final class KeyboardGridView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     // 按鍵物件會重用，所以換版面時手指還按著也不會出錯
+    /// 鍵盤收起來時：把畫好的按鍵整個拿掉（每顆鍵的圖層、字、圖案都佔記憶體），下次出現再重新排
+    func releaseKeys() {
+        closePopup(commit: false)
+        keys.forEach { $0.removeFromSuperview() }
+        keys.removeAll()
+        layout = KeyboardLayout(rows: [], columns: 1)
+    }
+
+    var hasKeys: Bool { !keys.isEmpty }
+
     func setLayout(_ newLayout: KeyboardLayout) {
         closePopup(commit: false)
         layout = newLayout

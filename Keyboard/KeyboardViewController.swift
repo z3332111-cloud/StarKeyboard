@@ -330,6 +330,8 @@ final class KeyboardViewController: UIInputViewController {
         prepareKeySound()
         // 背景照片輪播
         settings.rotatePhoto()
+        // 收起來時拿掉的按鍵先排回來，再套主題（玻璃、透明度、空白鍵圖片才會套到新的按鍵上）
+        if let grid = grid, !grid.hasKeys { rebuildKeys() }
         loadBackground()
         applyStyle()
         captureClipboard()
@@ -520,7 +522,10 @@ final class KeyboardViewController: UIInputViewController {
         engine?.trimCaches()
         pinyinEngineStore?.engine.trimCaches()
         KeyFonts.trim()
-        CrashTrail.mark("收起後放掉照片（畫面 \(Self.alive) 個）")
+        // iOS 常常同時留著好幾個收起來的鍵盤畫面（當掉紀錄看過 4 個、160MB）：
+        // 收起來的畫面連按鍵都拿掉，只留設定，下次出現再畫
+        grid?.releaseKeys()
+        CrashTrail.mark("收起後放掉照片和按鍵（畫面 \(Self.alive) 個）")
     }
 
     // 液態玻璃：模糊過的背景照片（照片、淡化、主題沒變就不重做）
