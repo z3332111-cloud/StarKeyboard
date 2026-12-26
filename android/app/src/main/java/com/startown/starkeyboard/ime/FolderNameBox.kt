@@ -63,14 +63,17 @@ class FolderNameBox(context: Context, onSave: () -> Unit, onCancel: () -> Unit) 
     }
 
     /** 搜尋剪貼簿：一行關鍵字，找到的列在下面的候選列 */
-    fun updateSearch(text: String, composing: String, style: KeyboardStyle) {
+    fun updateSearch(text: String, composing: String, style: KeyboardStyle,
+                     title: String = "🔍 搜尋剪貼簿 · 找到的會列在下面，點一下貼上",
+                     placeholder: String = "打關鍵字，例如：地址、會議 ▏",
+                     label: String = "搜尋剪貼簿：") {
         setHeight(84)
         tapMap = null
         name.maxLines = 1; name.textSize = 16f; name.gravity = Gravity.CENTER_VERTICAL; name.ellipsize = TextUtils.TruncateAt.START
-        title.text = "🔍 搜尋剪貼簿 · 找到的會列在下面，點一下貼上"
+        this.title.text = title
         val shown = text + (if (composing.isEmpty()) "" else "［$composing］")
-        name.text = if (shown.isEmpty()) "打關鍵字，例如：地址、會議 ▏" else "$shown▏"
-        name.contentDescription = "搜尋剪貼簿：" + text.ifEmpty { "尚未輸入" }
+        name.text = if (shown.isEmpty()) placeholder else "$shown▏"
+        name.contentDescription = label + text.ifEmpty { "尚未輸入" }
         save.text = "完成"
         applyColors(style, shown.isEmpty())
     }

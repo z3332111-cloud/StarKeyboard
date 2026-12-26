@@ -54,16 +54,19 @@ final class FolderNameBox: UIView {
     }
 
     /// 搜尋剪貼簿：一行關鍵字，找到的列在下面的候選列
-    func updateSearch(text: String, composing: String, style: KeyboardStyle) {
+    func updateSearch(text: String, composing: String, style: KeyboardStyle,
+                      title titleText: String = "🔍 搜尋剪貼簿 · 找到的會列在下面，點一下貼上",
+                      placeholder: String = "打關鍵字，例如：地址、會議 ▏",
+                      label: String = "搜尋剪貼簿，用下方鍵盤輸入關鍵字") {
         UIView.performWithoutAnimation {
             isClip = false
             name.numberOfLines = 1
             name.lineBreakMode = .byTruncatingHead
             name.font = .rounded(16, .semibold)
-            name.accessibilityLabel = "搜尋剪貼簿，用下方鍵盤輸入關鍵字"
-            title.text = "🔍 搜尋剪貼簿 · 找到的會列在下面，點一下貼上"
+            name.accessibilityLabel = label
+            title.text = titleText
             let shown = text + (composing.isEmpty ? "" : "［" + composing + "］")
-            name.text = shown.isEmpty ? "打關鍵字，例如：地址、會議 ▏" : shown + "▏"
+            name.text = shown.isEmpty ? placeholder : shown + "▏"
             name.accessibilityValue = text.isEmpty ? "尚未輸入" : text
             save.setTitle("完成", for: .normal)
             applyColors(style, empty: shown.isEmpty)

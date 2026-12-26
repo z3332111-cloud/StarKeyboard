@@ -67,3 +67,4 @@ project.yml  XcodeGen 專案設定（雲端打包時產生 Xcode 專案）
 - 按鍵音：叮叮、泡泡、木琴、叮鈴、啵啵是 tools/make_sounds.js 用程式合成，原創。
 - 機械鍵盤軸的錄音：[kbsim](https://github.com/tplai/kbsim)（Copyright (c) Thomas Lai，MIT 授權），用 tools/import_switch_sounds.py 轉檔、去雜音，放在 SoundPack/，發佈在 nuonuo-keyboard 的 sound-pack（鍵盤要用才下載）；授權全文附在 Keyboard/Resources/Sounds/kbsim-LICENSE.txt 和 Android 的 res/raw/kbsim_license.txt。
 - 英文滑行輸入的字表：hermitdave/FrequencyWords（OpenSubtitles 2018），CC BY-SA 4.0，打包時下載。
+- 表情符號的中文關鍵字（打「蛋糕」找 🍰、打完字推薦表情）：[Unicode CLDR](https://github.com/unicode-org/cldr) release-49 的繁體中文表符註解，Copyright © 1991-2026 Unicode, Inc.，Unicode License v3（https://www.unicode.org/license.txt）；`tools/build_emoji_keywords.py` 轉成 Keyboard/Resources/emoji_zh.txt 和 Android 的 res/raw/emoji_zh.txt，只留表情面板裡有的表情。

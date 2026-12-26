@@ -31,6 +31,37 @@ enum StickerTools {
         return pb.hasImages ? pb.image?.resized(maxSide: maxSide) : nil
     }
 
+    /// 一次最多加幾張（相簿選好多張「拷貝」時）
+    static let batchLimit = 30
+
+    /// 剪貼簿裡有幾個項目（相簿一次拷貝好幾張時，每張一個）
+    static var pasteboardItemCount: Int { UIPasteboard.general.numberOfItems }
+
+    /// 第 index 個項目的圖片原始資料（只讀這一張，不會一次把全部讀進記憶體）
+    static func pasteboardImageData(item index: Int) -> Data? {
+        let pb = UIPasteboard.general
+        let set = IndexSet(integer: index)
+        guard index < pb.numberOfItems, let types = pb.types(forItemSet: set)?.first else { return nil }
+        for type in types where !textTypes.contains(type) {
+            if let data = pb.data(forPasteboardType: type, inItemSet: set)?.first, data.count > 32 { return data }
+        }
+        return nil
+    }
+
+    /// 原始資料 → 存成貼圖的 PNG（縮小、可以順便去背）。不碰畫面，可以在背景做。
+    /// 回傳 PNG 和有沒有去背成功
+    static func stickerPNG(from data: Data, cutout: Bool) -> (png: Data, cleaned: Bool)? {
+        autoreleasepool {
+            guard let src = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(src) > 0,
+                  let img = UIImage.downsampled(src, maxSide: storedSide) else { return nil }
+            var final = img
+            var cleaned = false
+            if cutout, let clean = removeSolidBackground(img) { final = clean; cleaned = true }
+            guard let png = final.pngData() else { return nil }
+            return (png, cleaned)
+        }
+    }
+
     /// 剪貼簿只有圖片網址（「拷貝圖片位址」、「複製連結」）時的網址
     static func pasteboardImageURL() -> URL? {
         let pb = UIPasteboard.general

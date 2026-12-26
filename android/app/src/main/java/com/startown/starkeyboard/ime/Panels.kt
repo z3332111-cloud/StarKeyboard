@@ -34,6 +34,8 @@ class EmojiPanel(
     private val onAdd: (AddOption) -> Unit,
     onBack: () -> Unit,
     onBackspace: () -> Unit,
+    /** 用打字找表情符號 */
+    private val onSearch: () -> Unit = {},
 ) : LinearLayout(context) {
     enum class AddOption { TYPE, CLIPBOARD_TEXT, PICK_IMAGE }
 
@@ -41,6 +43,8 @@ class EmojiPanel(
         class Recent(title: String) : Tab(title)
         class Mine(title: String) : Tab(title)
         class Items(title: String, val items: List<String>) : Tab(title)
+        /** 表情符號第一個分頁「🔍」：點了用鍵盤打字找表情，不是真的分頁 */
+        class Search(title: String) : Tab(title)
     }
 
     private sealed class Ref {
@@ -63,7 +67,7 @@ class EmojiPanel(
         orientation = VERTICAL
         when (kind) {
             PanelKind.EMOJI -> {
-                tabs.add(Tab.Recent("🕘")); tabs.add(Tab.Mine("⭐"))
+                tabs.add(Tab.Search("🔍")); tabs.add(Tab.Recent("🕘")); tabs.add(Tab.Mine("⭐"))
                 SymbolData.emoji.forEach { tabs.add(Tab.Items(it.title, it.items)) }
             }
             PanelKind.KAOMOJI -> {
@@ -75,13 +79,14 @@ class EmojiPanel(
                 SymbolData.symbols.forEach { tabs.add(Tab.Items(it.title, it.items)) }
             }
         }
-        val start = if (store.recents(key).isNotEmpty()) 0 else 2
+        val first = if (kind == PanelKind.EMOJI) 1 else 0   // 表情符號前面多一個 🔍
+        val start = if (store.recents(key).isNotEmpty()) first else first + 2
         val frame = FrameLayout(context)
         frame.addView(grid, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         frame.addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         overlay.visibility = View.GONE
         addView(frame, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        bar = PanelBottomBar(context, style, tabs.map { it.title }, start, onBack = onBack, onTab = { select(it) }, onBackspace = onBackspace)
+        bar = PanelBottomBar(context, style, tabs.map { it.title }, start, onBack = onBack, onTab = { if (tabs[it] is Tab.Search) onSearch() else select(it) }, onBackspace = onBackspace)
         addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, dpi(40f)))
         grid.onSelect = { tapped(it) }
         grid.canDelete = { i -> refs.getOrNull(i).let { it is Ref.Custom || it is Ref.Sticker } }
@@ -104,6 +109,7 @@ class EmojiPanel(
             is Tab.Mine -> if (kind == PanelKind.SYMBOLS) listOf(Ref.Add) + store.symbols.map { Ref.Custom(it) }
                 else listOf(Ref.Add) + store.custom.map { Ref.Custom(it) } + store.stickers.map { Ref.Sticker(it) }
             is Tab.Items -> tab.items.map { Ref.Text(it) }
+            is Tab.Search -> emptyList()
         }.filter { it !is Ref.Sticker || bitmap(it.name) != null }
         val items = refs.map {
             when (it) {
@@ -151,8 +157,8 @@ class EmojiPanel(
             "取消" to null,
         ) else listOf(
             "⌨️  用鍵盤打一個新的表符" to AddOption.TYPE,
-            "📋  把剪貼簿的文字加進來" to AddOption.CLIPBOARD_TEXT,
-            "🖼  挑一張照片做成貼圖" to AddOption.PICK_IMAGE,
+            "📋  把剪貼簿的文字加進來（一行一個，可以一次加很多）" to AddOption.CLIPBOARD_TEXT,
+            "🖼  挑照片做成貼圖（可以一次挑好幾張）" to AddOption.PICK_IMAGE,
             "取消" to null,
         )
         for ((title, option) in options) {

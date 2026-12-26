@@ -16,6 +16,8 @@ final class EmojiPanelView: UIView {
         case folder(String)
         /// 最後一個分頁「📁 分類」：點了打開分類選單，不是真的分頁
         case folderMenu
+        /// 表情符號第一個分頁「🔍」：點了用鍵盤打字找表情，不是真的分頁
+        case search
     }
 
     private enum ItemRef {
@@ -34,6 +36,8 @@ final class EmojiPanelView: UIView {
     /// 新增貼圖分類（nil）或重新命名（舊名字）：交給鍵盤開打字框
     var onEditFolder: ((String?) -> Void)?
     var onMessage: ((String) -> Void)?
+    /// 用打字找表情符號
+    var onSearch: (() -> Void)?
     var style: KeyboardStyle {
         didSet {
             grid.style = style
@@ -68,7 +72,7 @@ final class EmojiPanelView: UIView {
         let categories: [SymbolCategory]
         switch kind {
         case .emoji:
-            tabs = [(title: "🕘", content: TabContent.recent), (title: "⭐", content: TabContent.mine)]
+            tabs = [(title: "🔍", content: TabContent.search), (title: "🕘", content: TabContent.recent), (title: "⭐", content: TabContent.mine)]
             categories = SymbolData.emoji
         case .kaomoji:
             tabs = [(title: "最近", content: TabContent.recent), (title: "我的", content: TabContent.mine)]
@@ -111,7 +115,8 @@ final class EmojiPanelView: UIView {
         buildAddMenu()
         buildSheet()
         let hasRecent = !store.recents(kind.rawValue).isEmpty
-        select(tab: kind == .stickers ? 0 : (hasRecent ? 0 : 2))
+        let first = kind == .emoji ? 1 : 0   // 表情符號前面多一個 🔍
+        select(tab: kind == .stickers ? 0 : (hasRecent ? first : first + 2))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -161,6 +166,11 @@ final class EmojiPanelView: UIView {
         if case .folderMenu = tabs[i].content {
             bar.selectedTab = current
             showFolderMenu()
+            return
+        }
+        if case .search = tabs[i].content {
+            bar.selectedTab = current
+            onSearch?()
             return
         }
         select(tab: i)
@@ -289,7 +299,7 @@ final class EmojiPanelView: UIView {
         case .folder(let name):
             refs = [.add] + store.stickers.filter { $0.category == name }.map { .sticker($0) }
             grid.cellStyle = .square
-        case .folderMenu:
+        case .folderMenu, .search:
             refs = []
         }
         var items: [ChipGridView.Item] = []
@@ -368,14 +378,14 @@ final class EmojiPanelView: UIView {
             ]
         case .stickers:
             options = [
-                ("🖼  貼上剛複製的圖片", .clipboardImage),
+                ("🖼  貼上剛複製的圖片（相簿選好幾張拷貝，可以一次加）", .clipboardImage),
                 ("✂️  貼上並去掉純色背景（白底、黑底）", .clipboardImageCutout),
                 ("取消", nil),
             ]
         default:
             options = [
                 ("⌨️  用鍵盤打一個新的表符", .type),
-                ("📋  把剪貼簿的文字加進來", .clipboardText),
+                ("📋  把剪貼簿的文字加進來（一行一個，可以一次加很多）", .clipboardText),
                 ("取消", nil),
             ]
         }
@@ -383,6 +393,8 @@ final class EmojiPanelView: UIView {
             let b = UIButton(type: .system)
             b.setTitle(title, for: .normal)
             b.titleLabel?.font = .rounded(16, option == nil ? .regular : .semibold)
+            b.titleLabel?.adjustsFontSizeToFitWidth = true
+            b.titleLabel?.minimumScaleFactor = 0.65
             b.layer.cornerRadius = 12
             b.addAction(UIAction { [weak self] _ in
                 self?.addMenu.isHidden = true

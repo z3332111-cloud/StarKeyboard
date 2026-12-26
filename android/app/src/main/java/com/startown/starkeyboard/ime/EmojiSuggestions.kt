@@ -2,7 +2,7 @@ package com.startown.starkeyboard.ime
 
 /** 打完「開心」「謝謝」這類詞，選字列順便推薦表情符號（和 iPhone 版 Core/Sources/KeyboardCore/EmojiSuggestions.swift 同一份表） */
 object EmojiSuggestions {
-    private val table = listOf(
+    val table = listOf(
         "生日快樂" to listOf("🎂", "🎉"), "新年快樂" to listOf("🧧", "🎊"), "聖誕快樂" to listOf("🎄", "🎅"), "恭喜" to listOf("🎉", "👏"),
         "哈哈" to listOf("😂", "🤣"), "好笑" to listOf("🤣", "😆"), "笑死" to listOf("🤣", "😂"), "開心" to listOf("😊", "🥰"), "快樂" to listOf("😄", "🎉"),
         "謝謝" to listOf("🙏", "🥰"), "感謝" to listOf("🙏", "🙇"), "對不起" to listOf("🙇", "🥺"), "抱歉" to listOf("🙇", "🥺"), "不好意思" to listOf("🙇", "😅"),

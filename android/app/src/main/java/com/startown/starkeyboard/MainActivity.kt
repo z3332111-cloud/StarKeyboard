@@ -287,10 +287,11 @@ class MainActivity : Activity() {
             return
         }
         val intent = Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
-        // 背景照片可以一次挑好幾張
-        if (what == PICK_BACKGROUND) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        // 背景照片、貼圖可以一次挑好幾張
+        val multiple = what == PICK_BACKGROUND || what == PICK_STICKER
+        if (multiple) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         @Suppress("DEPRECATION")
-        startActivityForResult(Intent.createChooser(intent, if (what == PICK_BACKGROUND) "挑照片（可以一次挑好幾張）" else "挑一張照片"), what)
+        startActivityForResult(Intent.createChooser(intent, if (multiple) "挑照片（可以一次挑好幾張）" else "挑一張照片"), what)
     }
 
     @Deprecated("Deprecated in Java")
@@ -302,6 +303,10 @@ class MainActivity : Activity() {
         val clip = data?.clipData
         if (requestCode == PICK_BACKGROUND && clip != null && clip.itemCount > 1) {
             addBackgrounds((0 until minOf(clip.itemCount, 10)).map { clip.getItemAt(it).uri })
+            return
+        }
+        if (requestCode == PICK_STICKER && clip != null && clip.itemCount > 1) {
+            addStickers((0 until minOf(clip.itemCount, 30)).map { clip.getItemAt(it).uri }, clip.itemCount > 30)
             return
         }
         val uri = data?.data ?: clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri ?: return
@@ -342,6 +347,21 @@ class MainActivity : Activity() {
                 toast("做好貼圖了！在鍵盤的 ☺ › ⭐ 我的")
             }
         }
+    }
+
+    /** 一次加好幾張貼圖（一張一張讀、存好就放掉，不會一次吃光記憶體） */
+    private fun addStickers(uris: List<Uri>, more: Boolean) {
+        val store = EmoticonStore(filesDir)
+        var added = 0
+        for (uri in uris) {
+            val bitmap = load(uri, 512) ?: continue
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            bitmap.recycle()
+            if (store.addSticker(out.toByteArray()) != null) added++
+        }
+        if (added == 0) { toast("讀不到這些照片"); return }
+        toast("加好 $added 張貼圖了！在鍵盤的 ☺ › ⭐ 我的" + if (more) "\n一次最多 30 張，其他的再挑一次" else "")
     }
 
     /** 一次加好幾張背景照片（一張一張讀，不會一次吃光記憶體） */

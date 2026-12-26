@@ -38,6 +38,7 @@ import com.startown.starkeyboard.core.ChineseConverter
 import com.startown.starkeyboard.core.Candidate
 import com.startown.starkeyboard.core.ClipItem
 import com.startown.starkeyboard.core.ClipboardStore
+import com.startown.starkeyboard.core.splitEmoticons
 import com.startown.starkeyboard.core.EmoticonStore
 import com.startown.starkeyboard.core.FancyText
 import com.startown.starkeyboard.core.GlideDecoder
@@ -57,7 +58,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     private enum class SuggestionSource { ASSOCIATION, HANDWRITING, SPELLING, GLIDE, PASTE }
     /** 選字列「📋 貼上」那一格要貼的字 */
     private var pasteText: String? = null
-    private enum class EditorPurpose { EMOTICON, SYMBOL, CLIPBOARD_SEARCH, TRANSLATE, FANCY, SHORTCUT_PHRASE, SHORTCUT_CODE, CLIPBOARD_CATEGORY, CLIPBOARD_ITEM }
+    private enum class EditorPurpose { EMOTICON, SYMBOL, CLIPBOARD_SEARCH, TRANSLATE, FANCY, SHORTCUT_PHRASE, SHORTCUT_CODE, CLIPBOARD_CATEGORY, CLIPBOARD_ITEM, EMOJI_SEARCH }
     private var renamingCategory: String? = null
     private var editingClipId: String? = null
     private lateinit var folderNameBox: FolderNameBox
@@ -72,6 +73,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         EditorPurpose.CLIPBOARD_CATEGORY -> "分類名稱："
         EditorPurpose.CLIPBOARD_ITEM -> "編輯剪貼簿："
         EditorPurpose.CLIPBOARD_SEARCH -> "搜尋剪貼簿："
+        EditorPurpose.EMOJI_SEARCH -> "搜尋表情："
     }
 
     private fun editorConfirmTitle(p: EditorPurpose) = when (p) {
@@ -128,6 +130,9 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     private var radicals: Map<Char, String>? = null
     // 搜尋剪貼簿找到的（候選列的順序）
     private var clipResults: List<ClipItem> = emptyList()
+    /** 用中文找表情符號（res/raw/emoji_zh.txt），背景載入 */
+    @Volatile private var emojiSearch: EmojiSearch? = null
+    private var emojiResults: List<String> = emptyList()
     private var editorPurpose = EditorPurpose.EMOTICON
     private var editorReturnPanel: PanelKind? = null
     /** 編輯框打完後的結果（翻譯、花式文字）：點一個送出，最後一個「✏️ 修改」回去改 */
@@ -206,6 +211,10 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
                 val decoder = GlideDecoder(words)
                 mainHandler.post { glide = decoder }
             }
+            val emoji = runCatching {
+                resources.openRawResource(com.startown.starkeyboard.R.raw.emoji_zh).bufferedReader().use { EmojiSearch(it.readText()) }
+            }.getOrNull()
+            mainHandler.post { emojiSearch = emoji }
             val source = SQLitePhraseSource.open(this)
             val plain = SQLitePhraseSource.open(this, "plain")
             val prefixes = source?.let { Bopomofo.prefixes(it.syllables()) }?.takeIf { it.isNotEmpty() }
@@ -257,8 +266,9 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         folderNameBox = FolderNameBox(this, onSave = { confirmEditor() }, onCancel = {
             // 改剪貼簿的 endEditor 自己會打開剪貼簿
             val wasClip = editorPurpose == EditorPurpose.CLIPBOARD_ITEM
+            val wasEmoji = editorPurpose == EditorPurpose.EMOJI_SEARCH
             endEditor()
-            if (!wasClip) openPanel(PanelKind.CLIPBOARD)
+            if (wasEmoji) openPanel(PanelKind.EMOJI) else if (!wasClip) openPanel(PanelKind.CLIPBOARD)
         })
         // 改剪貼簿：點文字就把游標移過去（按住空白鍵滑也可以）
         folderNameBox.onTapIndex = { i ->
@@ -381,6 +391,8 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
                     // 搜尋剪貼簿：✕ 回到剪貼簿
                     if (editorResult == null && editorText != null && editorPurpose == EditorPurpose.CLIPBOARD_SEARCH) {
                         endEditor(); openPanel(PanelKind.CLIPBOARD)
+                    } else if (editorResult == null && editorText != null && editorPurpose == EditorPurpose.EMOJI_SEARCH) {
+                        endEditor(); openPanel(PanelKind.EMOJI)
                     } else if (editorResult != null) endEditor() else {
                         if (suggestionSource == SuggestionSource.HANDWRITING) handwriting?.clear()
                         clearSuggestions()
@@ -1065,6 +1077,13 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             currentInputConnection?.commitText(item.text, 1)
             return
         }
+        // 搜尋表情：點了就打出去，搜尋框留著（可以連續點好幾個）
+        if (editorText != null && editorResult == null && editorPurpose == EditorPurpose.EMOJI_SEARCH && !isComposing) {
+            val e = emojiResults.getOrNull(i) ?: return
+            currentInputConnection?.commitText(e, 1)
+            emoStore.pushRecent(e, PanelKind.EMOJI.name)
+            return
+        }
         editorResult?.let { r ->
             val chosen = r.items.getOrNull(i)
             editorResult = null
@@ -1266,7 +1285,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             val context = if (before.endsWith(text)) before else before + text
             val marks = PunctuationSuggestions.after(context)
             // 先露出兩個聯想詞和表情（打「開心」推 😊），再放其餘標點，避免標點擋住所有詞
-            marks.take(1) + words.take(2) + EmojiSuggestions.after(context) + marks.drop(1) + words.drop(2)
+            marks.take(1) + words.take(2) + (emojiSearch?.suggest(context) ?: EmojiSuggestions.after(context)) + marks.drop(1) + words.drop(2)
         } else words
         suggestionSource = SuggestionSource.ASSOCIATION
         refreshTopBar()
@@ -1288,10 +1307,18 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         val editingClip = ed != null && tr == null && editorPurpose == EditorPurpose.CLIPBOARD_ITEM
         // 搜尋剪貼簿：小框打關鍵字，候選列列出找到的
         val searchingClip = ed != null && tr == null && editorPurpose == EditorPurpose.CLIPBOARD_SEARCH
-        folderNameBox.visibility = if (namingFolder || editingClip || searchingClip) View.VISIBLE else View.GONE
+        // 搜尋表情：小框打中文，候選列列出找到的表情
+        val searchingEmoji = ed != null && tr == null && editorPurpose == EditorPurpose.EMOJI_SEARCH
+        folderNameBox.visibility = if (namingFolder || editingClip || searchingClip || searchingEmoji) View.VISIBLE else View.GONE
         if (searchingClip) {
             clipResults = searchClipboard(ed ?: "")
             folderNameBox.updateSearch(ed ?: "", if (isComposing) compositionText else "", style)
+        }
+        if (searchingEmoji) {
+            emojiResults = emojiSearch?.search(ed ?: "") ?: emptyList()
+            folderNameBox.updateSearch(ed ?: "", if (isComposing) compositionText else "", style,
+                title = "🔍 搜尋表情 · 找到的會列在下面，點一下打出去",
+                placeholder = "打中文，例如：蛋糕、愛心、下雨 ▏", label = "搜尋表情符號：")
         }
         (toastView.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
             val margin = ((if (namingFolder) 138 else if (editingClip) 190 else 54) * dp).toInt()
@@ -1312,6 +1339,13 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
                 topBar.showCandidates(if (ed != null) prefix + compositionText else "", candidates.map { it.text }, Trailing.EXPAND)
             }
             namingFolder && suggestions.isEmpty() -> topBar.showCandidates("用下方鍵盤輸入名稱，再按建立", emptyList(), Trailing.EXPAND)
+            searchingEmoji && !isComposing -> {
+                val q = ed ?: ""
+                val title = if (emojiSearch == null) "表情資料還在載入，等一下再試"
+                    else if (q.isEmpty()) "打想找的東西，例如：貓、生日、好累"
+                    else if (emojiResults.isEmpty()) "找不到，換個說法試試" else "找到 ${emojiResults.size} 個，點一下打出去"
+                topBar.showCandidates(title, emojiResults, Trailing.CLOSE)
+            }
             searchingClip && !isComposing -> {
                 val q = ed ?: ""
                 val title = if (q.isEmpty()) "打關鍵字就會開始找（最近的在前面）" else if (clipResults.isEmpty()) "找不到，換個字試試" else "找到 ${clipResults.size} 筆，點一下貼上"
@@ -1511,7 +1545,8 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
                 onSticker = { sendSticker(it) },
                 onAdd = { addEmoticon(it) },
                 onBack = { closePanel() },
-                onBackspace = { deleteOutput() })
+                onBackspace = { deleteOutput() },
+                onSearch = { beginEditor(EditorPurpose.EMOJI_SEARCH) })
             PanelKind.CLIPBOARD -> {
                 captureClipboard()
                 ClipboardPanel(this, clipStore, style,
@@ -1818,6 +1853,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             EditorPurpose.CLIPBOARD_CATEGORY -> "輸入名稱後按建立；取消不會新增資料夾"
             EditorPurpose.CLIPBOARD_ITEM -> "改完按儲存。按取消會留下原本的文字"
             EditorPurpose.CLIPBOARD_SEARCH -> "打關鍵字，找到的會列在上面"
+            EditorPurpose.EMOJI_SEARCH -> "打中文找表情，例如：蛋糕、下雨"
         })
     }
 
@@ -1870,6 +1906,11 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             EditorPurpose.CLIPBOARD_SEARCH -> {
                 endEditor()
                 openPanel(PanelKind.CLIPBOARD)
+                return
+            }
+            EditorPurpose.EMOJI_SEARCH -> {
+                endEditor()
+                openPanel(PanelKind.EMOJI)
                 return
             }
             EditorPurpose.CLIPBOARD_ITEM -> {
@@ -2045,11 +2086,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     }
 
     /** 一行一個表符加進「我的」，回傳加了幾個 */
-    private fun addEmoticonLines(text: String): Int {
-        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        for (line in lines.reversed()) emoStore.addCustom(line)
-        return lines.size
-    }
+    private fun addEmoticonLines(text: String): Int = emoStore.addCustomBatch(splitEmoticons(text))
 
     /** 新增表符、符號的編輯框：把剪貼簿的文字貼在游標的位置 */
     private fun pasteIntoEditor() {

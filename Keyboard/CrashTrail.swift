@@ -37,8 +37,19 @@ enum CrashTrail {
     /// 鍵盤一開始：上次沒有正常收起來，就把上次的足跡存成「當掉紀錄」，回傳 true
     @discardableResult
     static func start() -> Bool {
-        let crashed = d.bool(forKey: aliveKey)
-        if crashed, let list = d.stringArray(forKey: trailKey), !list.isEmpty {
+        var crashed = d.bool(forKey: aliveKey)
+        var list = crashed ? (d.stringArray(forKey: trailKey) ?? []) : []
+        // 上次是程式出錯（不是被系統收掉）：把錯誤的種類和出錯的位置接在後面
+        if let error = pendingError {
+            pendingError = nil
+            if !crashed { list = d.stringArray(forKey: trailKey) ?? [] }
+            crashed = true
+            list.append("—— 出錯的地方 ——")
+            list.append(contentsOf: error.split(separator: "\n").prefix(40).map(String.init))
+        } else if crashed {
+            list.append("（沒有程式錯誤：多半是系統把鍵盤關掉，例如記憶體不夠或太久沒回應）")
+        }
+        if crashed, !list.isEmpty {
             d.set(list, forKey: lastKey)
         }
         d.set([String](), forKey: trailKey)
@@ -51,6 +62,65 @@ enum CrashTrail {
     static func finish() {
         mark("收起")
         d.set(false, forKey: aliveKey)
+    }
+
+    // MARK: - 程式出錯時留下位置
+
+    /// 上次程式出錯留下的內容（install 時讀出來，start 時接到當掉紀錄）
+    private static var pendingError: String?
+    private static var errorFD: Int32 = -1
+    private static var frames: UnsafeMutablePointer<UnsafeMutableRawPointer?>?
+
+    private static var errorFile: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base.appendingPathComponent("crash-error.txt")
+    }
+
+    /// 鍵盤一載入就裝好：閃退時把「哪一種錯、在哪一段程式」寫進小檔案，下次打開再接到當掉紀錄。
+    /// 寫完照常讓系統結束（系統自己的閃退報告也照樣會有）
+    static func install() {
+        guard errorFD < 0 else { return }
+        let path = errorFile.path
+        if let data = FileManager.default.contents(atPath: path), !data.isEmpty {
+            pendingError = String(decoding: data.prefix(16_000), as: UTF8.self)
+        }
+        errorFD = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        guard errorFD >= 0 else { return }
+        frames = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: 48)
+        NSSetUncaughtExceptionHandler { e in
+            let text = "例外：\(e.name.rawValue) \(e.reason ?? "")\n" + e.callStackSymbols.prefix(30).joined(separator: "\n") + "\n"
+            CrashTrail.writeError(text)
+        }
+        for sig in [SIGABRT, SIGSEGV, SIGBUS, SIGTRAP, SIGILL, SIGFPE] {
+            signal(sig) { s in
+                let fd = CrashTrail.errorFD
+                if fd >= 0 {
+                    let head: StaticString
+                    switch s {
+                    case SIGTRAP: head = "程式檢查失敗（SIGTRAP）\n"
+                    case SIGSEGV: head = "讀到不能讀的記憶體（SIGSEGV）\n"
+                    case SIGBUS: head = "讀到不能讀的記憶體（SIGBUS）\n"
+                    case SIGABRT: head = "程式自己中止（SIGABRT）\n"
+                    case SIGILL: head = "不認得的指令（SIGILL）\n"
+                    default: head = "計算錯誤（SIGFPE）\n"
+                    }
+                    _ = write(fd, head.utf8Start, head.utf8CodeUnitCount)
+                    if let buf = CrashTrail.frames {
+                        let n = backtrace(buf, 48)
+                        backtrace_symbols_fd(buf, n, fd)
+                    }
+                }
+                signal(s, SIG_DFL)
+                raise(s)
+            }
+        }
+    }
+
+    private static func writeError(_ text: String) {
+        guard errorFD >= 0 else { return }
+        var bytes = Array(text.utf8)
+        _ = write(errorFD, &bytes, bytes.count)
     }
 
     /// 給使用者複製的當掉紀錄（沒有就是 nil）

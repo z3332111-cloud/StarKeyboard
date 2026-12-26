@@ -247,6 +247,45 @@ final class EmoticonStore {
         save()
     }
 
+    /// 一次加很多個表符（只存一次檔）：照原本的順序放在最前面，重複的不再加。回傳拿到幾個
+    @discardableResult
+    func addCustomBatch(_ items: [String]) -> Int {
+        var seen = Set<String>()
+        let list = items.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && seen.insert($0).inserted }
+        guard !list.isEmpty else { return 0 }
+        contents.custom.removeAll { seen.contains($0) }
+        contents.custom.insert(contentsOf: list, at: 0)
+        save()
+        return list.count
+    }
+
+    /// 剪貼簿貼來的一大串顏文字拆成一個一個：一行一個；同一行用 Tab 或兩個以上的空白隔開也算
+    /// （顏文字裡常常有一個空白，所以單一空白不拆）
+    static func splitEmoticons(_ text: String) -> [String] {
+        var out: [String] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            var piece = ""
+            var spaces = 0
+            func flush() {
+                let t = piece.trimmingCharacters(in: .whitespaces)
+                if !t.isEmpty { out.append(t) }
+                piece = ""
+            }
+            for ch in line {
+                if ch == "\t" { flush(); spaces = 0; continue }
+                if ch == " " {
+                    spaces += 1
+                    if spaces >= 2 { flush() } else { piece.append(ch) }
+                    continue
+                }
+                spaces = 0
+                piece.append(ch)
+            }
+            flush()
+        }
+        return out
+    }
+
     func removeCustom(_ text: String) {
         contents.custom.removeAll { $0 == text }
         save()

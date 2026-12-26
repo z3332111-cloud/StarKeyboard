@@ -22,7 +22,7 @@ final class KeyboardViewController: UIInputViewController {
     private enum SuggestionSource { case association, handwriting, spelling, glide, paste }
 
     /// 上面那條編輯框的用途：新增表符，或是先打中文再翻譯
-    private enum EditorPurpose { case emoticon, symbol, clipboardSearch, translate, fancy, shortcutPhrase, shortcutCode, clipboardCategory, clipboardItem }
+    private enum EditorPurpose { case emoticon, symbol, clipboardSearch, translate, fancy, shortcutPhrase, shortcutCode, clipboardCategory, clipboardItem, emojiSearch }
     private var renamingCategory: String?
     /// 打字框在幫「貼圖」取分類名字（不是剪貼簿）
     private var namingStickerFolder = false
@@ -38,7 +38,9 @@ final class KeyboardViewController: UIInputViewController {
     /// 搜尋剪貼簿：上面一個小框打關鍵字，候選列列出找到的
     private var searchingClip: Bool { editorText != nil && editorPurpose == .clipboardSearch && editorResult == nil }
     private var clipResults: [ClipItem] = []
-    private var folderBoxHeight: CGFloat { (namingFolder || searchingClip) ? 84 : (editingClipBox ? FolderNameBox.clipHeight : 0) }
+    /// 搜尋表情符號：上面一個小框打中文，候選列列出找到的表情
+    private var searchingEmoji: Bool { editorText != nil && editorPurpose == .emojiSearch && editorResult == nil }
+    private var folderBoxHeight: CGFloat { (namingFolder || searchingClip || searchingEmoji) ? 84 : (editingClipBox ? FolderNameBox.clipHeight : 0) }
 
     /// 編輯框顯示的字：有游標時只顯示游標附近，中間放 ▏ 表示游標
     private func editorDisplay(_ text: String) -> String {
@@ -61,6 +63,7 @@ final class KeyboardViewController: UIInputViewController {
         case .clipboardCategory: return "分類名稱："
         case .clipboardItem: return "編輯剪貼簿："
         case .clipboardSearch: return "搜尋剪貼簿："
+        case .emojiSearch: return "搜尋表情："
         }
     }
 
@@ -80,6 +83,9 @@ final class KeyboardViewController: UIInputViewController {
     private lazy var clipStore = ClipboardStore(fileURL: Storage.url("clipboard.json"), limit: settings.clipLimit)
     private lazy var emoStore = EmoticonStore(directory: Storage.directory)
     private var learningModels: [UserPhraseModel] = []
+    private var emojiSearch: EmojiSearch?
+    /// 搜尋表情符號找到的
+    private var emojiResults: [String] = []
     /// 字典在背景讀進記憶體。按鍵當下不開 SQLite。
     private var zhuyinEngineStore: ZhuyinEngine?
     private var pinyinEngineStore: PinyinEngine?
@@ -225,6 +231,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        CrashTrail.install()
         Self.alive += 1
         guardFoxLaunch()
         // 讓 iOS 照我們自己設的高度（不然「鍵盤高度」滑桿會被系統的預設高度蓋掉）
@@ -262,8 +269,9 @@ final class KeyboardViewController: UIInputViewController {
             // 改剪貼簿的 endEditor 自己會打開剪貼簿
             let wasClip = self.editorPurpose == .clipboardItem
             let wasSticker = self.namingStickerFolder
+            let wasEmoji = self.editorPurpose == .emojiSearch
             self.endEditor()
-            if wasSticker { self.openPanel(.stickers) } else if !wasClip { self.openPanel(.clipboard) }
+            if wasSticker { self.openPanel(.stickers) } else if wasEmoji { self.openPanel(.emoji) } else if !wasClip { self.openPanel(.clipboard) }
         }
         // 改剪貼簿：點文字就把游標移過去（按住空白鍵滑也可以）
         folderNameBox.onTapIndex = { [weak self] i in
@@ -288,7 +296,7 @@ final class KeyboardViewController: UIInputViewController {
         view.isMultipleTouchEnabled = true
         contentView.isMultipleTouchEnabled = true
         wireCallbacks()
-        loadBackground()
+        // 照片等 viewWillAppear 再讀（那邊會先輪播換照片，這裡讀了常常馬上又換掉，白白解開一張大圖）
         applyStyle()
         rebuildKeys()
         refreshTopBar()
@@ -307,6 +315,7 @@ final class KeyboardViewController: UIInputViewController {
             self.converterStore = shared.converter
             self.radicals = shared.radicals
             self.learningModels = shared.learning
+            self.emojiSearch = shared.emoji
             if !shared.prefixes.isEmpty { self.composer.validPrefixes = shared.prefixes }
             if !shared.fullSyllables.isEmpty { self.composer.validSyllables = shared.fullSyllables }
             if self.isComposing { self.updateCandidatesNow() }
@@ -317,6 +326,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         if CrashTrail.start() { crashedLastTime = true }
+        viewIsShowing = true
         CrashTrail.mark("主題 \(settings.themeID)、照片 \(settings.hasBackground ? "有" : "無")、空白鍵 \(settings.spaceStyle)、畫面 \(Self.alive) 個、字體 \(settings.fontID)")
         // 一打開就已經用很多記憶體（前一個鍵盤畫面還沒放掉）：先丟掉可以重讀的暫存，不要等到被系統關掉
         if CrashTrail.footprintMB() > 90 {
@@ -332,7 +342,8 @@ final class KeyboardViewController: UIInputViewController {
         settings.rotatePhoto()
         // 收起來時拿掉的按鍵先排回來，再套主題（玻璃、透明度、空白鍵圖片才會套到新的按鍵上）
         if let grid = grid, !grid.hasKeys { rebuildKeys() }
-        loadBackground()
+        // 照片在背景解開，鍵盤先出來（以前在這裡卡住要等照片解完）
+        loadBackground(inBackground: true)
         applyStyle()
         captureClipboard()
         checkForUpdate()
@@ -343,7 +354,12 @@ final class KeyboardViewController: UIInputViewController {
         rebuildKeys()
         updateAutoShift()
         startLiveLook()
+        laidOutSinceAppear = false
+        CrashTrail.mark("準備好了")
     }
+
+    /// 出現後第一次排版（當掉紀錄用：知道是排版前還是排版後出事）
+    private var laidOutSinceAppear = true
 
     // MARK: - App 裡邊調邊看：App 拖滑桿時，鍵盤馬上跟著變
 
@@ -513,7 +529,10 @@ final class KeyboardViewController: UIInputViewController {
     /// iOS 常常留著好幾個收起來的鍵盤畫面，不放掉的話每個都佔著一張照片，記憶體很快就不夠
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        viewIsShowing = false
         if panelView != nil { closePanel() }
+        photoGeneration += 1   // 還在背景解開的照片不要了
+        photoLoading = false
         backgroundImage = nil
         backgroundImageView.image = nil
         loadedPhoto = nil
@@ -605,6 +624,10 @@ final class KeyboardViewController: UIInputViewController {
         let toastW = min(b.width - 40, 300)
         toastLabel.frame = CGRect(x: (b.width - toastW) / 2, y: barY + barH + 8, width: toastW, height: 44)
         layoutDiagnostics.record("viewDidLayoutSubviews")
+        if !laidOutSinceAppear {
+            laidOutSinceAppear = true
+            CrashTrail.mark("排好版了（\(Int(b.width))×\(Int(b.height))）")
+        }
     }
 
     /// iOS 26 之後系統可能在鍵盤上方多留 17pt，鍵盤這邊量不到。測試開關打開時拿掉裁切，看背景能不能畫到那一段。
@@ -718,6 +741,11 @@ final class KeyboardViewController: UIInputViewController {
                 if self.searchingClip {
                     self.endEditor()
                     self.openPanel(.clipboard)
+                    return
+                }
+                if self.searchingEmoji {
+                    self.endEditor()
+                    self.openPanel(.emoji)
                     return
                 }
                 self.clearSuggestions()
@@ -1335,6 +1363,15 @@ final class KeyboardViewController: UIInputViewController {
             textDocumentProxy.insertText(text)
             return
         }
+        // 搜尋表情：點了就打出去，搜尋框留著（可以連續點好幾個）
+        if searchingEmoji && !isComposing {
+            guard i < emojiResults.count else { return }
+            let e = emojiResults[i]
+            feedback()
+            textDocumentProxy.insertText(e)
+            emoStore.pushRecent(e, kind: EmojiPanelView.Kind.emoji.rawValue)
+            return
+        }
         if let r = editorResult {
             editorResult = nil
             if i < r.items.count {
@@ -1448,7 +1485,6 @@ final class KeyboardViewController: UIInputViewController {
     private func glideTyped(path: [CGPoint], centers: [Character: CGPoint], keyWidth: CGFloat) {
         guard let decoder = glide else {
             loadGlideWords()
-        prepareKeySound()
             toast("英文字表還在載入，等一下再試")
             return
         }
@@ -1520,7 +1556,7 @@ final class KeyboardViewController: UIInputViewController {
         if editorText == nil, mode == .zhuyin || mode == .handwriting || mode == .pinyin {
             let punctuation = PunctuationSuggestions.after(context)
             // 先露出兩個聯想詞，再放其餘標點，避免四個符號擋住所有詞。
-            let emoji = EmojiSuggestions.after(context)
+            let emoji = emojiSearch?.suggest(after: context) ?? EmojiSuggestions.after(context)
             suggestions = Array(punctuation.prefix(1)) + Array(suggestions.prefix(2)) + emoji +
                 Array(punctuation.dropFirst()) + Array(suggestions.dropFirst(2))
         }
@@ -1536,10 +1572,16 @@ final class KeyboardViewController: UIInputViewController {
 
     private func refreshTopBar() {
         guard topBar != nil else { return }
-        folderNameBox.isHidden = !(namingFolder || editingClipBox || searchingClip)
+        folderNameBox.isHidden = !(namingFolder || editingClipBox || searchingClip || searchingEmoji)
         if searchingClip {
             clipResults = searchClipboard(editorText ?? "")
             folderNameBox.updateSearch(text: editorText ?? "", composing: isComposing ? compositionText : "", style: style)
+        }
+        if searchingEmoji {
+            emojiResults = emojiSearch?.search(editorText ?? "") ?? []
+            folderNameBox.updateSearch(text: editorText ?? "", composing: isComposing ? compositionText : "", style: style,
+                                       title: "🔍 搜尋表情 · 找到的會列在下面，點一下打出去",
+                                       placeholder: "打中文，例如：蛋糕、愛心、下雨 ▏", label: "搜尋表情符號，用下方鍵盤輸入")
         }
         if namingFolder {
             folderNameBox.update(name: editorText ?? "", renaming: renamingCategory != nil, style: style)
@@ -1562,6 +1604,11 @@ final class KeyboardViewController: UIInputViewController {
                                     trailing: .expand))
         } else if namingFolder && suggestions.isEmpty {
             topBar.show(.candidates(composition: "用下方鍵盤輸入名稱，再按建立", items: [], trailing: .expand))
+        } else if searchingEmoji {
+            let q = editorText ?? ""
+            let title = emojiSearch == nil ? "表情資料還在載入，等一下再試" :
+                (q.isEmpty ? "打想找的東西，例如：貓、生日、好累" : (emojiResults.isEmpty ? "找不到，換個說法試試" : "找到 " + String(emojiResults.count) + " 個，點一下打出去"))
+            topBar.show(.candidates(composition: title, items: emojiResults, trailing: .close))
         } else if searchingClip {
             let q = editorText ?? ""
             let title = q.isEmpty ? "打關鍵字就會開始找（最近的在前面）" : (clipResults.isEmpty ? "找不到，換個字試試" : "找到 " + String(clipResults.count) + " 筆，點一下貼上")
@@ -1693,6 +1740,7 @@ final class KeyboardViewController: UIInputViewController {
                 self?.addEmoticon(option)
             }
             p.onMessage = { [weak self] text in self?.toast(text) }
+            p.onSearch = { [weak self] in self?.beginEditor(.emojiSearch) }
             p.onEditFolder = { [weak self] name in
                 guard let self = self else { return }
                 self.renamingCategory = name
@@ -1942,7 +1990,7 @@ final class KeyboardViewController: UIInputViewController {
         case .shortcutCode: toast("再打縮寫")
         case .clipboardCategory: break
         case .clipboardItem: toast("改完按儲存。按取消會留下原本的文字")
-        case .clipboardSearch: break
+        case .clipboardSearch, .emojiSearch: break
         }
     }
 
@@ -1985,6 +2033,9 @@ final class KeyboardViewController: UIInputViewController {
         case .clipboardSearch:
             endEditor()
             openPanel(.clipboard)
+        case .emojiSearch:
+            endEditor()
+            openPanel(.emoji)
         case .clipboardItem:
             if let id = editingClipID, !trimmed.isEmpty {
                 clipStore.updateText(id, text)
@@ -2164,7 +2215,10 @@ final class KeyboardViewController: UIInputViewController {
                 return
             }
             let cutout = option == .clipboardImageCutout
-            if let img = StickerTools.pasteboardImage(maxSide: StickerTools.storedSide) {
+            // 相簿一次選好幾張「拷貝」：剪貼簿裡有好幾張，一張一張在背景做，全部加進來
+            if StickerTools.pasteboardItemCount > 1 {
+                addStickerBatch(cutout: cutout)
+            } else if let img = StickerTools.pasteboardImage(maxSide: StickerTools.storedSide) {
                 saveSticker(img, cutout: cutout)
             } else if let url = StickerTools.pasteboardImageURL() {
                 // 只複製到圖片網址：鍵盤自己下載
@@ -2177,6 +2231,46 @@ final class KeyboardViewController: UIInputViewController {
                 toast("剪貼簿裡沒有圖片：在網頁、相簿或聊天裡長按圖片「拷貝」，再回來按")
             }
         }
+    }
+
+    /// 正在一次加好幾張貼圖（不要同時跑兩批）
+    private var stickerBatchRunning = false
+
+    private func addStickerBatch(cutout: Bool) {
+        guard !stickerBatchRunning else { toast("還在加上一批貼圖，等一下"); return }
+        let total = min(StickerTools.pasteboardItemCount, StickerTools.batchLimit)
+        let more = StickerTools.pasteboardItemCount > total
+        stickerBatchRunning = true
+        toast("正在加入 \(total) 張貼圖…")
+        CrashTrail.mark("一次加貼圖 \(total) 張")
+        let folder = stickerFolderForAdd
+        var added = 0, cleaned = 0
+        func step(_ i: Int) {
+            guard i < total else {
+                stickerBatchRunning = false
+                (panelView as? EmojiPanelView)?.reload()
+                if added == 0 { toast("剪貼簿裡的東西讀不出圖片"); return }
+                var note = "已加入 \(added) 張貼圖"
+                if cutout { note += cleaned == added ? "（都去背了）" : "（\(cleaned) 張去背；背景不是單色的照原圖）" }
+                if more { note += "\n一次最多 \(StickerTools.batchLimit) 張，其他的再拷貝一次" }
+                toast(note)
+                return
+            }
+            // 只在主執行緒讀這一張的資料；縮小、去背、轉 PNG 在背景做
+            guard let data = StickerTools.pasteboardImageData(item: i) else { step(i + 1); return }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let made = StickerTools.stickerPNG(from: data, cutout: cutout)
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if let made, self.emoStore.addSticker(pngData: made.png, folder: folder) != nil {
+                        added += 1
+                        if made.cleaned { cleaned += 1 }
+                    }
+                    step(i + 1)
+                }
+            }
+        }
+        step(0)
     }
 
     /// 存成貼圖（可以先把純色背景去掉）
@@ -2222,11 +2316,7 @@ final class KeyboardViewController: UIInputViewController {
     /// 一行一個表符加進「我的」，回傳加了幾個
     @discardableResult
     private func addEmoticonLines(_ text: String) -> Int {
-        let lines = text.split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        for line in lines.reversed() { emoStore.addCustom(line) }
-        return lines.count
+        emoStore.addCustomBatch(EmoticonStore.splitEmoticons(text))
     }
 
     /// 新增表符、符號的編輯框：把剪貼簿的文字貼在游標的位置
@@ -2394,18 +2484,46 @@ final class KeyboardViewController: UIInputViewController {
 
     private var loadedMaxSide: CGFloat = 0
 
-    private func loadBackground() {
+    /// 背景照片正在解開的是第幾次（換照片時舊的結果就不要了）
+    private var photoGeneration = 0
+    private static let photoQueue = DispatchQueue(label: "star.photo", qos: .userInitiated)
+
+    /// inBackground：在背景解開照片，好了再放上去（鍵盤打開時用，不卡住畫面）
+    private func loadBackground(inBackground: Bool = false) {
         let url = settings.hasBackground && (!style.isIllustrated || settings.themePhoto) ? settings.currentPhotoURL : nil
         let need = url.map { backgroundMaxSide(url: $0) } ?? 0
         // 同一張照片：放大後需要更清楚才重讀
-        guard url?.path != loadedPhoto || (url != nil && backgroundImage == nil) || need > loadedMaxSide * 1.15 else { return }
+        guard url?.path != loadedPhoto || (url != nil && backgroundImage == nil && !photoLoading) || need > loadedMaxSide * 1.15 else { return }
         loadedPhoto = url?.path
         loadedMaxSide = need
+        photoGeneration += 1
         backgroundImage = nil   // 先放掉舊的，不要兩張同時在記憶體裡
         backgroundImageView.image = nil
-        backgroundImage = url.flatMap { UIImage.downsampled(url: $0, maxSide: need) }
-        if url != nil { CrashTrail.mark("照片讀好了（\(Int(need))）") }
+        guard let url = url else { photoLoading = false; return }
+        guard inBackground else {
+            photoLoading = false
+            backgroundImage = UIImage.downsampled(url: url, maxSide: need)
+            CrashTrail.mark("照片讀好了（\(Int(need))）")
+            return
+        }
+        photoLoading = true
+        let generation = photoGeneration
+        Self.photoQueue.async { [weak self] in
+            let image = UIImage.downsampled(url: url, maxSide: need)
+            DispatchQueue.main.async {
+                guard let self = self, generation == self.photoGeneration else { return }
+                self.photoLoading = false
+                self.backgroundImage = image
+                CrashTrail.mark("照片讀好了（\(Int(need))）")
+                // 鍵盤已經收起來就不放上去（收起來時會放掉照片）
+                if self.viewIsShowing { self.showBackgroundImage() } else { self.backgroundImage = nil; self.loadedPhoto = nil }
+            }
+        }
     }
+
+    private var photoLoading = false
+    /// viewWillAppear 到 viewDidDisappear 之間
+    private var viewIsShowing = false
 
     /// 背景照片要讀多大：剛好蓋滿鍵盤（含放大倍數），照螢幕真正的解析度（一樣清楚），最多 1600。
     /// 蓋滿鍵盤用不到那麼大時（例如橫的照片）就讀小一點，省記憶體
@@ -2622,6 +2740,25 @@ final class KeyboardViewController: UIInputViewController {
         applyStyle()
     }
 
+    private func placeBackgroundImage(_ s: KeyboardStyle) {
+        if let img = backgroundImage {
+            backgroundImageView.image = img
+            view.setNeedsLayout()
+            backgroundImageView.isHidden = false
+            tintOverlay.isHidden = false
+            tintOverlay.backgroundColor = s.theme.backgroundTop.withAlphaComponent(settings.backgroundFade)
+        } else {
+            backgroundImageView.isHidden = true
+            tintOverlay.isHidden = true
+        }
+    }
+
+    /// 背景解開的照片好了：只換照片和玻璃，不用整個主題重套
+    private func showBackgroundImage() {
+        placeBackgroundImage(style)
+        updateGlass()
+    }
+
     private func applyStyle() {
         let s = style
         FoxLetterWatercolor.finish = s.isIllustrated ? settings.artFinish : .flat
@@ -2636,16 +2773,7 @@ final class KeyboardViewController: UIInputViewController {
         CATransaction.setDisableActions(true)
         gradientLayer.colors = [s.theme.backgroundTop.cgColor, s.theme.backgroundBottom.cgColor]
         CATransaction.commit()
-        if let img = backgroundImage {
-            backgroundImageView.image = img
-            view.setNeedsLayout()
-            backgroundImageView.isHidden = false
-            tintOverlay.isHidden = false
-            tintOverlay.backgroundColor = s.theme.backgroundTop.withAlphaComponent(settings.backgroundFade)
-        } else {
-            backgroundImageView.isHidden = true
-            tintOverlay.isHidden = true
-        }
+        placeBackgroundImage(s)
         topBar.style = s
         topBar.hiddenTools = settings.hiddenToolbarItems
         grid.style = s
@@ -2850,12 +2978,31 @@ final class KeyboardViewController: UIInputViewController {
             downloadSound(sound)
             return
         }
-        for name in sound.allFiles where soundIDs[name] == nil {
-            guard let url = soundURL(name) else { continue }
-            var id: SystemSoundID = 0
-            if AudioServicesCreateSystemSoundID(url as CFURL, &id) == noErr { soundIDs[name] = id }
+        // 一個聲音一個檔案，機械軸有十幾個：在背景準備，不要卡住鍵盤打開
+        let todo = sound.allFiles.filter { soundIDs[$0] == nil && !soundsPreparing.contains($0) }
+        guard !todo.isEmpty else { return }
+        soundsPreparing.formUnion(todo)
+        let files = todo.compactMap { name in soundURL(name).map { (name, $0) } }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var made: [(String, SystemSoundID)] = []
+            for (name, url) in files {
+                var id: SystemSoundID = 0
+                if AudioServicesCreateSystemSoundID(url as CFURL, &id) == noErr { made.append((name, id)) }
+            }
+            DispatchQueue.main.async {
+                guard let self = self else {
+                    for (_, id) in made { AudioServicesDisposeSystemSoundID(id) }
+                    return
+                }
+                self.soundsPreparing.subtract(todo)
+                for (name, id) in made {
+                    if self.soundIDs[name] == nil { self.soundIDs[name] = id } else { AudioServicesDisposeSystemSoundID(id) }
+                }
+            }
         }
     }
+
+    private var soundsPreparing: Set<String> = []
 
     /// 機械軸的聲音包還沒下載：在背景下載，好了播一聲給你聽（同一個軸只試一次，下次打開鍵盤再試）
     private var soundDownloads: Set<KeySound> = []
@@ -3026,11 +3173,13 @@ private final class SharedEngines {
     let prefixes: Set<String>
     let fullSyllables: Set<String>
     let learning: [UserPhraseModel]
+    /// 用中文找表情符號（emoji_zh.txt）
+    let emoji: EmojiSearch?
 
     private init(zhuyin: ZhuyinEngine, pinyin: PinyinEngine, converter: ChineseConverter, radicals: [Character: String],
-                 prefixes: Set<String>, fullSyllables: Set<String>, learning: [UserPhraseModel]) {
+                 prefixes: Set<String>, fullSyllables: Set<String>, learning: [UserPhraseModel], emoji: EmojiSearch?) {
         self.zhuyin = zhuyin; self.pinyin = pinyin; self.converter = converter; self.radicals = radicals
-        self.prefixes = prefixes; self.fullSyllables = fullSyllables; self.learning = learning
+        self.prefixes = prefixes; self.fullSyllables = fullSyllables; self.learning = learning; self.emoji = emoji
     }
 
     private static var loaded: SharedEngines?
@@ -3057,7 +3206,8 @@ private final class SharedEngines {
             let pinyin = PinyinEngine(engine: pinyinCore, table: PinyinEngine.loadTable(from: db))
             let shared = SharedEngines(zhuyin: zhuyin, pinyin: pinyin, converter: ChineseConverter(db: db),
                                        radicals: Radicals.load(from: db), prefixes: zhuyin.syllablePrefixes(),
-                                       fullSyllables: zhuyin.completeSyllables(), learning: [zhuyinUser, pinyinUser])
+                                       fullSyllables: zhuyin.completeSyllables(), learning: [zhuyinUser, pinyinUser],
+                                       emoji: Bundle.main.url(forResource: "emoji_zh", withExtension: "txt").flatMap { EmojiSearch(url: $0) })
             DispatchQueue.main.async {
                 loaded = shared
                 loading = false

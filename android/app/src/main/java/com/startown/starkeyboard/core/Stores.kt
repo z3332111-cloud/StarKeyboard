@@ -216,6 +216,16 @@ class EmoticonStore(private val directory: File?) {
         save()
     }
 
+    /** 一次加很多個表符（只存一次檔）：照原本的順序放在最前面，重複的不再加。回傳拿到幾個 */
+    fun addCustomBatch(items: List<String>): Int {
+        val list = items.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (list.isEmpty()) return 0
+        custom.removeAll(list.toSet())
+        custom.addAll(0, list)
+        save()
+        return list.size
+    }
+
     fun removeCustom(text: String) {
         custom.remove(text)
         save()
@@ -303,4 +313,27 @@ object ReleaseChecker {
         }
         return best
     }
+}
+
+/** 剪貼簿貼來的一大串顏文字拆成一個一個：一行一個；同一行用 Tab 或兩個以上的空白隔開也算（顏文字裡常常有一個空白，所以單一空白不拆） */
+fun splitEmoticons(text: String): List<String> {
+    val out = ArrayList<String>()
+    for (line in text.lines()) {
+        val piece = StringBuilder()
+        var spaces = 0
+        fun flush() {
+            val t = piece.toString().trim(' ')
+            if (t.isNotEmpty()) out.add(t)
+            piece.setLength(0)
+        }
+        for (ch in line) {
+            when {
+                ch == '\t' -> { flush(); spaces = 0 }
+                ch == ' ' -> { spaces++; if (spaces >= 2) flush() else piece.append(ch) }
+                else -> { spaces = 0; piece.append(ch) }
+            }
+        }
+        flush()
+    }
+    return out
 }
