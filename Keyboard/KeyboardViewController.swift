@@ -80,8 +80,25 @@ final class KeyboardViewController: UIInputViewController {
     private lazy var clipboardTransfer = ClipboardTransferController(presenter: self, store: clipStore, style: { [unowned self] in self.style }) { [weak self] in
         (self?.panelView as? ClipboardPanelView)?.reload()
     }
-    private lazy var clipStore = ClipboardStore(fileURL: Storage.url("clipboard.json"), limit: settings.clipLimit)
-    private lazy var emoStore = EmoticonStore(directory: Storage.directory)
+    // 剪貼簿、表符、貼圖清單、快速片語：整個鍵盤共用一份。
+    // iOS 會同時留著好幾個舊鍵盤畫面（紀錄看過 14 個），以前每個畫面各讀一份（剪貼簿長文字可能好幾 MB），
+    // 而且舊畫面裡的舊資料可能蓋掉新存的
+    private static var sharedClip: ClipboardStore?
+    private static var sharedEmo: EmoticonStore?
+    private static var sharedShortcuts: ShortcutStore?
+    private static let sharedChecker = UITextChecker()
+    private var clipStore: ClipboardStore {
+        if let s = Self.sharedClip { return s }
+        let s = ClipboardStore(fileURL: Storage.url("clipboard.json"), limit: settings.clipLimit)
+        Self.sharedClip = s
+        return s
+    }
+    private var emoStore: EmoticonStore {
+        if let s = Self.sharedEmo { return s }
+        let s = EmoticonStore(directory: Storage.directory)
+        Self.sharedEmo = s
+        return s
+    }
     private var learningModels: [UserPhraseModel] = []
     private var emojiSearch: EmojiSearch?
     /// 搜尋表情符號找到的
@@ -94,7 +111,7 @@ final class KeyboardViewController: UIInputViewController {
     private var pinyinEngine: PinyinEngine? { pinyinEngineStore }
     private var converter: ChineseConverter? { converterStore }
     private var candidateGeneration = 0
-    private lazy var textChecker = UITextChecker()
+    private var textChecker: UITextChecker { Self.sharedChecker }
     /// 剛剛自動修正的字：馬上按刪除就改回原本打的
     private var lastAutocorrect: (original: String, corrected: String)?
 
@@ -131,7 +148,12 @@ final class KeyboardViewController: UIInputViewController {
     private var editorResult: (title: String, items: [String])?
     /// 新增快捷片語：先打片語內容，再打縮寫
     private var pendingPhrase = ""
-    private lazy var shortcutStore = ShortcutStore(fileURL: Storage.url("shortcuts.json"))
+    private var shortcutStore: ShortcutStore {
+        if let s = Self.sharedShortcuts { return s }
+        let s = ShortcutStore(fileURL: Storage.url("shortcuts.json"))
+        Self.sharedShortcuts = s
+        return s
+    }
     /// 英文滑行輸入（字表在背景載入）
     private var glide: GlideDecoder?
     private var lastGlide: String?
@@ -550,12 +572,13 @@ final class KeyboardViewController: UIInputViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         viewIsShowing = false
+        let before = CrashTrail.footprintMB()
         releaseHidden()
         // 選字的暫存、做好的字體：下次打開再做，收起來時不要一直佔著
         engine?.trimCaches()
         pinyinEngineStore?.engine.trimCaches()
         KeyFonts.trim()
-        CrashTrail.mark("收起後放掉照片和按鍵（畫面 \(Self.alive) 個）")
+        CrashTrail.mark("收起後放掉照片和按鍵（畫面 \(Self.alive) 個，本來 \(Int(before))MB）")
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             self?.restartIfHeavy()
         }
@@ -606,6 +629,11 @@ final class KeyboardViewController: UIInputViewController {
         liveLookTimer?.invalidate()
         liveLookTimer = nil
         grid?.releaseKeys()
+        // 手寫板（筆畫、側邊按鍵）也拿掉，下次出現 rebuildKeys 會再做一個
+        if let hw = handwritingView {
+            hw.removeFromSuperview()
+            handwritingView = nil
+        }
         return true
     }
 
