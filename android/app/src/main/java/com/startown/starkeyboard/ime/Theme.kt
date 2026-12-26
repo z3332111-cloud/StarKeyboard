@@ -1078,6 +1078,10 @@ class KeyboardSettings(context: Context) {
         get() = p.getBoolean("pinyinSimplified", false)
         set(v) = p.edit().putBoolean("pinyinSimplified", v).apply()
     /** 舊的全形開關。程式／Markdown 符號一律半形，不受這個值影響。 */
+    /** 下面那排的表情鍵（常常按到可以拿掉；表情還是可以從上面工具列的 ☺ 打開） */
+    var showEmojiKey: Boolean
+        get() = p.getBoolean("showEmojiKey", true)
+        set(v) = p.edit().putBoolean("showEmojiKey", v).apply()
     var fullWidthSymbols: Boolean
         get() = p.getBoolean("fullWidthSymbols", true)
         set(v) = p.edit().putBoolean("fullWidthSymbols", v).apply()

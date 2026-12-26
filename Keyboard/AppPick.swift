@@ -7,7 +7,7 @@ enum AppPick {
     /// 會傳的設定（UserDefaults 的名字）
     static let keys = [
         "themeID", "fontID", "fontFallbackID", "keyShape", "keyDepth", "keyFinish", "artFinish", "keyMotion", "keyEffect",
-        "keySound", "keySoundStyle", "keyTextColor",
+        "keySound", "keySoundStyle", "keyTextColor", "zhuyinLayout", "showEmojiKey",
         "customHue", "customSaturation", "customHue2", "customSaturation2", "customDark",
     ]
 

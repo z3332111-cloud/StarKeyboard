@@ -1675,6 +1675,12 @@ final class KeyboardSettings {
         set { d.set(newValue, forKey: "pinyinSimplified") }
     }
     /// 舊的全形開關。程式／Markdown 符號一律半形，不受這個值影響。
+    /// 下面那排的表情鍵（常常按到可以拿掉；表情還是可以從上面工具列的 ☺ 打開）
+    var showEmojiKey: Bool {
+        get { bool("showEmojiKey", true) }
+        set { d.set(newValue, forKey: "showEmojiKey") }
+    }
+
     var fullWidthSymbols: Bool {
         get { bool("fullWidthSymbols", true) }
         set { d.set(newValue, forKey: "fullWidthSymbols") }

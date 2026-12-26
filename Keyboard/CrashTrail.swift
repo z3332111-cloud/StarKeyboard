@@ -23,11 +23,14 @@ enum CrashTrail {
     }
 
     /// 記一個足跡（最多留 40 筆）
-    static func mark(_ event: String) {
-        let time = Date()
+    private static let clock: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss"
-        let line = "\(f.string(from: time)) \(String(format: "%.1f", footprintMB()))MB \(event)"
+        return f
+    }()
+
+    static func mark(_ event: String) {
+        let line = "\(clock.string(from: Date())) \(String(format: "%.1f", footprintMB()))MB \(event)"
         var list = d.stringArray(forKey: trailKey) ?? []
         list.append(line)
         if list.count > 40 { list.removeFirst(list.count - 40) }

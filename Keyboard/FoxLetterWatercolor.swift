@@ -1,4 +1,5 @@
 import UIKit
+import ImageIO
 
 /// 圖集只解碼一次且先縮圖；每顆按鍵的圖層共用同一個 CGImage。
 @MainActor
@@ -32,7 +33,7 @@ enum FoxLetterWatercolor {
             // 一張圖一顆鍵的主題：一般鍵螢幕上只有 110 像素左右，讀 320 就夠清楚（以前 768，一款十幾張要 30MB）；
             // 空白鍵、換行鍵是長條圖，照長邊算要大一點才不會糊
             let royalCap = royalTheme(name) != nil && !name.hasSuffix("-space") && !name.hasSuffix("-enter")
-            let plain = UIImage.downsampled(url: url, maxSide: royalCap ? 320 : 768)
+            let plain = smallCopy(of: url, name: name, maxSide: royalCap ? 320 : 768)
             // 背景紙不加質感；按鍵圖照選的質感算一次
             guard name != "background-watercolor-v2", finish != .flat, let cg = plain?.cgImage,
                   let done = ArtFinish.apply(cg, finish: finish) else { return plain }
@@ -40,6 +41,45 @@ enum FoxLetterWatercolor {
         }
         images[name] = image
         return image
+    }
+
+    // MARK: 縮好的小圖存起來
+
+    private static let smallDir: URL = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let d = base.appendingPathComponent("ArtSmall", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+    private static let writeQueue = DispatchQueue(label: "star.art-small", qos: .utility)
+
+    private static func modified(_ url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+    }
+
+    /// 原圖（一張常常 1～2MB）每次都要整張解開才能縮小，鍵盤一打開十幾張就卡一下。
+    /// 第一次縮好就存一份小圖在暫存資料夾，之後直接讀小圖（原圖換過就重做）
+    private static func smallCopy(of url: URL, name: String, maxSide: CGFloat) -> UIImage? {
+        let small = smallDir.appendingPathComponent("\(name)-\(Int(maxSide)).png")
+        if let s = modified(small), let o = modified(url), s >= o,
+           let img = UIImage.downsampled(url: small, maxSide: maxSide) {
+            return img
+        }
+        guard let img = UIImage.downsampled(url: url, maxSide: maxSide) else { return nil }
+        if let cg = img.cgImage {
+            writeQueue.async {
+                let tmp = small.appendingPathExtension("tmp")
+                guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, "public.png" as CFString, 1, nil) else { return }
+                CGImageDestinationAddImage(dest, cg, nil)
+                if CGImageDestinationFinalize(dest) {
+                    try? FileManager.default.removeItem(at: small)
+                    try? FileManager.default.moveItem(at: tmp, to: small)
+                } else {
+                    try? FileManager.default.removeItem(at: tmp)
+                }
+            }
+        }
+        return img
     }
 
     static var keycaps: CGImage? { image("keycaps-watercolor-v2")?.cgImage }

@@ -1062,7 +1062,9 @@ final class KeyboardGridView: UIView {
             let flexCount = row.filter { $0.width == 0 }.count
             let flexW = flexCount > 0 ? max(1, (layout.columns - fixed) / CGFloat(flexCount)) : 0
             let total = fixed + flexW * CGFloat(flexCount)
-            var x = padX + max(0, layout.columns - total) * unit / 2
+            // 有指定這排空幾格就照著排（iPhone 內建注音的斜斜排法），不然置中
+            let lead = r < layout.rowOffsets.count ? layout.rowOffsets[r] : max(0, layout.columns - total) / 2
+            var x = padX + lead * unit
             let y = padY + rowH * CGFloat(r)
             for spec in row {
                 guard index < keys.count else { return }

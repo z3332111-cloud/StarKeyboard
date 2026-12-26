@@ -453,6 +453,17 @@ struct KeyLookView: View {
                     SectionTitle(text: "按鍵字的顏色")
                     colorGrid
                     note("注音、英文、數字和符號的顏色。更細的深淺可以在鍵盤的 ⚙ 用滑桿調。")
+                    SectionTitle(text: "注音排法")
+                    chips([("dachen", "大千 11 欄"), ("iphone", "跟 iPhone 內建一樣"), ("ten", "十欄"), ("aligned", "四排對齊")],
+                          selected: s.zhuyinLayout) { s.zhuyinLayout = $0 }
+                    note("「跟 iPhone 內建一樣」每顆鍵的位置都和內建注音相同，常常切換鍵盤比較不會打錯。")
+                    Toggle("下面那排顯示表情鍵 ☺", isOn: Binding(get: { s.showEmojiKey }, set: {
+                        s.showEmojiKey = $0
+                        store.commit()
+                    }))
+                    .font(.system(.headline, design: .rounded))
+                    .padding(.horizontal, 20)
+                    note("常常按到可以關掉；表情還是可以從鍵盤上面工具列的 ☺ 打開。")
                 }
                 .padding(.bottom, 24)
             }

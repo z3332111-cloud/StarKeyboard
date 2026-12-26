@@ -2832,7 +2832,8 @@ final class KeyboardViewController: UIInputViewController {
         let context = KeyLayouts.Context(mode: mode, layer: layer, shift: shift, needsGlobe: needsInputModeSwitchKey,
                                          returnTitle: returnTitle, spaceTitle: spaceTitle, nextModeTitle: nextModeTitle,
                                          fullWidthSymbols: settings.fullWidthSymbols, zhuyinTenColumns: settings.zhuyinLayout == "ten",
-                                         zhuyinAligned: settings.zhuyinLayout == "aligned")
+                                         zhuyinAligned: settings.zhuyinLayout == "aligned", zhuyinIPhone: settings.zhuyinLayout == "iphone",
+                                         showEmojiKey: settings.showEmojiKey)
         grid.setLayout(KeyLayouts.layout(context))
         grid.glideEnabled = mode == .english && layer == .letters && settings.glideTyping
 

@@ -2249,7 +2249,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         if (root == null) return
         lastReturnTitle = returnTitle
         val ctx = KeyLayouts.Context(mode, layer, shift, returnTitle, spaceTitle, nextModeTitle, settings.fullWidthSymbols,
-            settings.zhuyinLayout == "ten", settings.zhuyinLayout == "aligned")
+            settings.zhuyinLayout == "ten", settings.zhuyinLayout == "aligned", settings.showEmojiKey)
         keyboard.setLayout(KeyLayouts.layout(ctx))
         keyboard.glideEnabled = mode == InputMode.ENGLISH && layer == KeyboardLayer.LETTERS && settings.glideTyping
         val showHandwriting = mode == InputMode.HANDWRITING && layer == KeyboardLayer.LETTERS

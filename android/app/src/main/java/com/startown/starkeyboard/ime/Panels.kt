@@ -976,6 +976,8 @@ class SettingsPanel(
             settings.zhuyinLayout = layouts[it].first; onChange()
         }
         note("注音排法：大千 ㄦ 在最右邊多一顆；十欄 ㄦ 在空白鍵旁、長按打數字；對齊跟 iPhone 內建一樣四排對齊，按住 ㄢ 打出 ㄦ。")
+        toggle("下面那排顯示表情鍵 ☺", settings.showEmojiKey) { settings.showEmojiKey = it; onChange() }
+        note("常常按到表情鍵可以關掉；表情還是可以從上面工具列的 ☺ 打開。")
         toggle("拼音輸出簡體字", settings.pinyinSimplified) { settings.pinyinSimplified = it }
         toggle("聯想詞（打完字後推薦下一個字）", settings.associations) { settings.associations = it }
 

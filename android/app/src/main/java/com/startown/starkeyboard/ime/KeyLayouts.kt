@@ -51,7 +51,7 @@ data class KeySpec(
             "（）" to ("（" to "）"), "()" to ("(" to ")"), "``" to ("`" to "`"), "~~~~" to ("~~" to "~~"), "```" to ("```" to "```"), "||" to ("||" to "||"), "||```||" to ("||```" to "```||"),
         )
         /** 英文的「.」鍵：按住可以選其他標點和成對符號 */
-        val ENGLISH_DOT_POPUP = listOf(".", ",", "?", "!", "'", "\"", "-", "@", "()", "``", "```", "~~~~", "||", "||```||", "-# ", "# ", "## ", "*** ")
+        val ENGLISH_DOT_POPUP = listOf(",", ".", "?", "!", "'", "\"", "-", "@", "()", "``", "```", "~~~~", "||", "||```||", "-# ", "# ", "## ", "*** ")
     }
 }
 
@@ -69,6 +69,8 @@ object KeyLayouts {
         val fullWidthSymbols: Boolean = false,
         val zhuyinTenColumns: Boolean = false,
         val zhuyinAligned: Boolean = false,
+        /** 下面那排要不要表情鍵（常常按到的人可以拿掉；表情還是可以從上面工具列打開） */
+        val showEmojiKey: Boolean = true,
     )
 
     fun layout(c: Context): KeyboardLayout {
@@ -138,10 +140,10 @@ object KeyLayouts {
             // 123 和符號頁：這格換成大顆的數字鍵盤
             if (letters) KeySpec(c.nextModeTitle, KeyAction.NextMode, 1.0f * k, KeyKind.SPECIAL, 17f)
             else KeySpec("數字", KeyAction.Layer(KeyboardLayer.NUMPAD), 1.1f * k, KeyKind.SPECIAL, 15f),
-            KeySpec("☺︎", KeyAction.Panel(PanelKind.EMOJI), 0.85f * k, KeyKind.SPECIAL, 21f),
+            if (c.showEmojiKey) KeySpec("☺︎", KeyAction.Panel(PanelKind.EMOJI), 0.85f * k, KeyKind.SPECIAL, 21f) else null,
             // 注音：空白鍵旁邊放逗號鍵，點一下「，」，按住滑過去選「。？！、…」（和十欄排法一樣）
-            // 英文：表情旁邊放「.」，按住可以選其他標點和成對符號
-            if (letters && c.mode == InputMode.ENGLISH) KeySpec(".", KeyAction.Text("."), 0.85f * k, KeyKind.NORMAL, 22f, popup = KeySpec.ENGLISH_DOT_POPUP) else null,
+            // 英文：空白鍵左邊放「,」（點一下），按住可以選「.」、其他標點和成對符號
+            if (letters && c.mode == InputMode.ENGLISH) KeySpec(",", KeyAction.Text(","), 0.85f * k, KeyKind.NORMAL, 22f, hint = ".", popup = KeySpec.ENGLISH_DOT_POPUP) else null,
             if (letters && c.mode == InputMode.ZHUYIN) KeySpec("，", KeyAction.Text("，"), 0.9f * k, KeyKind.NORMAL, 20f, hint = "。", popup = KeySpec.PUNCTUATION_POPUP) else null,
             KeySpec(c.spaceTitle, KeyAction.Space, 0f, KeyKind.NORMAL, 15f),
             // 成對符號放在空白鍵右邊（和逗號分開，比較不會按錯）：點一下打出「」游標在中間，按住選更多

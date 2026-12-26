@@ -87,13 +87,15 @@ struct KeySpec {
         "「」": ("「", "」"), "『』": ("『", "』"), "“”": ("“", "”"), "〝〞": ("〝", "〞"),
         "（）": ("（", "）"), "()": ("(", ")"), "``": ("`", "`"), "~~~~": ("~~", "~~"), "```": ("```", "```"), "||": ("||", "||"), "||```||": ("||```", "```||"),
     ]
-    /// 英文的「.」鍵：按住可以選其他標點和成對符號
-    static let englishDotPopup = [".", ",", "?", "!", "'", "\"", "-", "@", "()", "``", "```", "~~~~", "||", "||```||", "-# ", "# ", "## ", "*** "]
+    /// 英文的標點鍵：點一下是「,」，按住可以選「.」、其他標點和成對符號
+    static let englishDotPopup = [",", ".", "?", "!", "'", "\"", "-", "@", "()", "``", "```", "~~~~", "||", "||```||", "-# ", "# ", "## ", "*** "]
 }
 
 struct KeyboardLayout {
     var rows: [[KeySpec]]
     var columns: CGFloat
+    /// 每一排從左邊空幾格開始（沒寫的排置中）。iPhone 內建注音第二排空 1/3 格、第三排空 2/3 格
+    var rowOffsets: [CGFloat] = []
 }
 
 enum KeyLayouts {
@@ -108,6 +110,10 @@ enum KeyLayouts {
         var fullWidthSymbols = false
         var zhuyinTenColumns = false
         var zhuyinAligned = false
+        /// 跟 iPhone 內建注音一模一樣的排法
+        var zhuyinIPhone = false
+        /// 下面那排要不要表情鍵（常常按到的人可以拿掉；表情還是可以從上面工具列打開）
+        var showEmojiKey = true
     }
 
     static func layout(_ c: Context) -> KeyboardLayout {
@@ -187,12 +193,12 @@ enum KeyLayouts {
             return row
         }
         // 下面這排的小鍵縮窄一點，空白鍵才不會太擠
-        if !c.needsGlobe {
+        if !c.needsGlobe && c.showEmojiKey {
             row.append(KeySpec(face: .symbol("face.smiling"), action: .panel(.emoji), width: 0.85 * k, kind: .special))
         }
         if c.layer == .letters && c.mode == .english {
-            // 英文：表情旁邊放「.」，按住可以選其他標點和成對符號
-            row.append(KeySpec(face: .text("."), action: .text("."), width: 0.85 * k, fontSize: 22, popup: KeySpec.englishDotPopup))
+            // 英文：空白鍵左邊放「,」（點一下），按住可以選「.」、其他標點和成對符號
+            row.append(KeySpec(face: .text(","), action: .text(","), width: 0.85 * k, fontSize: 22, hint: ".", popup: KeySpec.englishDotPopup))
         }
         if c.layer == .letters && c.mode == .zhuyin {
             // 注音：空白鍵旁邊放逗號鍵，點一下「，」，按住滑過去選「。？！、…」（和十欄排法一樣）
@@ -209,6 +215,7 @@ enum KeyLayouts {
     }
 
     private static func zhuyin(_ c: Context) -> KeyboardLayout {
+        if c.zhuyinIPhone { return zhuyinIPhone(c) }
         if c.zhuyinAligned { return zhuyinAligned(c) }
         if c.zhuyinTenColumns { return zhuyinTen(c) }
         var rows: [[KeySpec]] = Bopomofo.dachenRows.map { line in
@@ -219,7 +226,29 @@ enum KeyLayouts {
         return KeyboardLayout(rows: rows, columns: 11)
     }
 
-    /// 注音對齊（像 iPhone 內建注音）：四排都是 10 顆、上下對齊；ㄦ 和 ㄢ 同一顆，按住 ㄢ 打出 ㄦ
+    /// 跟 iPhone 內建注音一樣：第一排 11 顆（ㄦ 在最右邊），第二排往右 1/3 格、第三排往右 2/3 格，
+    /// 第四排最右邊是刪除鍵；最下面是 123、中英切換（iPhone 放表情的位置）、空白鍵、寬寬的換行鍵。
+    /// 常常在內建鍵盤和這個鍵盤之間切換的人，手指位置都一樣，比較不會打錯
+    private static func zhuyinIPhone(_ c: Context) -> KeyboardLayout {
+        var rows: [[KeySpec]] = Bopomofo.dachenRows.map { line in
+            line.map { ch in KeySpec(face: .text(String(ch)), action: .zhuyin(ch), fontSize: 21) }
+        }
+        rows[3].append(backspace(1))
+        var bottom = [KeySpec(face: .text("123"), action: .layer(.numbers), width: 1.35, kind: .special, fontSize: 16)]
+        if c.needsGlobe {
+            bottom.append(KeySpec(face: .symbol("globe"), action: .globe, width: 1.1, kind: .special))
+        }
+        bottom.append(KeySpec(face: .text(c.nextModeTitle), action: .nextMode, width: 1.35, kind: .special, fontSize: 17))
+        if !c.needsGlobe && c.showEmojiKey {
+            bottom.append(KeySpec(face: .symbol("face.smiling"), action: .panel(.emoji), width: 1.1, kind: .special))
+        }
+        bottom.append(KeySpec(face: .text(c.spaceTitle), action: .space, width: 0, fontSize: 15))
+        bottom.append(KeySpec(face: .symbol("return"), action: .returnKey, width: 2.7, kind: .accent, fontSize: 16))
+        rows.append(bottom)
+        return KeyboardLayout(rows: rows, columns: 11, rowOffsets: [0, 1.0 / 3, 2.0 / 3, 0, 0])
+    }
+
+    /// 注音四排對齊：四排都是 10 顆、上下對齊；ㄦ 和 ㄢ 同一顆，按住 ㄢ 打出 ㄦ
     private static func zhuyinAligned(_ c: Context) -> KeyboardLayout {
         var rows: [[KeySpec]] = Bopomofo.dachenRows.map { line in
             line.filter { $0 != "ㄦ" }.map { ch in

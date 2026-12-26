@@ -342,13 +342,18 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
                 self.onChange?()
             })
         }
-        let layouts = [("dachen", "大千 11 欄"), ("ten", "十欄（像 Gboard）"), ("aligned", "對齊（像 iPhone）")]
+        let layouts = [("dachen", "大千 11 欄"), ("iphone", "跟 iPhone 內建一樣"), ("ten", "十欄（像 Gboard）"), ("aligned", "四排對齊")]
         add(choiceRow(layouts.map { $0.1 }, selected: layouts.firstIndex { $0.0 == settings.zhuyinLayout } ?? 0) { [weak self] i in
             self?.settings.zhuyinLayout = layouts[i].0
             self?.onChange?()
             self?.rebuild()
         })
-        add(note("注音排法：大千 ㄦ 在最右邊多一顆；十欄 ㄦ 在空白鍵旁、長按打數字；對齊跟 iPhone 內建一樣四排對齊，按住 ㄢ 打出 ㄦ。"))
+        add(note("注音排法：大千 ㄦ 在最右邊多一顆；「跟 iPhone 內建一樣」每顆鍵的位置都和內建注音相同，常常切換比較不會打錯；十欄 ㄦ 在空白鍵旁、長按打數字；四排對齊每排 10 顆，按住 ㄢ 打出 ㄦ。"))
+        add(switchRow("下面那排顯示表情鍵 ☺", on: settings.showEmojiKey) { [weak self] on in
+            self?.settings.showEmojiKey = on
+            self?.onChange?()
+        })
+        add(note("常常按到表情鍵可以關掉；表情還是可以從上面工具列的 ☺ 打開。"))
         add(switchRow("拼音輸出簡體字", on: settings.pinyinSimplified) { [weak self] on in
             self?.settings.pinyinSimplified = on
         })
