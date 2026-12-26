@@ -3032,6 +3032,11 @@ final class KeyboardViewController: UIInputViewController {
                     return
                 }
                 self.soundsPreparing.subtract(todo)
+                // 準備好時鍵盤已經收起來了：不留著（下次出現再做）
+                if self.isLight {
+                    for (_, id) in made { AudioServicesDisposeSystemSoundID(id) }
+                    return
+                }
                 for (name, id) in made {
                     if self.soundIDs[name] == nil { self.soundIDs[name] = id } else { AudioServicesDisposeSystemSoundID(id) }
                 }
