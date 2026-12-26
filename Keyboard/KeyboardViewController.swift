@@ -554,6 +554,30 @@ final class KeyboardViewController: UIInputViewController {
         pinyinEngineStore?.engine.trimCaches()
         KeyFonts.trim()
         CrashTrail.mark("收起後放掉照片和按鍵（畫面 \(Self.alive) 個）")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            self?.restartIfHeavy()
+        }
+    }
+
+    /// 收起來 5 秒後記憶體還是很高（字體、字典、系統的暫存一天下來越積越多，紀錄看過 158MB）：
+    /// 趁沒人在用的時候讓鍵盤自己重新開始，下次打開是乾淨的（大約 20MB），不要等到打字打到一半被系統關掉。
+    /// 只在完全沒有畫面在顯示、也沒有在加貼圖時做
+    private func restartIfHeavy() {
+        guard !viewIsShowing else { return }
+        for s in Self.screens.allObjects {
+            if s.viewIsShowing || s.stickerBatchRunning { return }
+            if s.isViewLoaded && s.view.window != nil { return }
+        }
+        let mb = CrashTrail.footprintMB()
+        guard mb > 100 else { return }
+        for s in Self.screens.allObjects {
+            for model in s.learningModels { model.flushPendingWrites() }
+        }
+        settings.foxLaunches = 0
+        CrashTrail.mark("收起來了，記憶體 \(Int(mb))MB 太高：重新開始鍵盤")
+        CrashTrail.remember("\(Int(mb))→重新開始")
+        UserDefaults.standard.synchronize()
+        exit(0)
     }
 
     /// 收起來的畫面：放掉照片、按鍵、面板、按鍵聲、滑行字表，只留設定，下次出現再做。

@@ -8,6 +8,7 @@ enum CrashTrail {
     private static let trailKey = "crashTrail"
     private static let aliveKey = "crashTrailAlive"
     private static let lastKey = "crashTrailLast"
+    private static let historyKey = "crashTrailHistory"
     private static let d = UserDefaults.standard
 
     /// 現在鍵盤用了多少記憶體（MB）；iPhone 給鍵盤的上限大約 60～70MB
@@ -52,6 +53,11 @@ enum CrashTrail {
         } else if crashed {
             list.append("（沒有程式錯誤：多半是系統把鍵盤關掉，例如記憶體不夠或太久沒回應）")
         }
+        // 之前每次收起來時用了多少記憶體：看得出是慢慢變多，還是突然變多
+        if crashed, let history = d.stringArray(forKey: historyKey), !history.isEmpty {
+            list.append("—— 之前收起來時的記憶體 ——")
+            list.append(history.joined(separator: "、"))
+        }
         if crashed, !list.isEmpty {
             d.set(list, forKey: lastKey)
         }
@@ -65,6 +71,17 @@ enum CrashTrail {
     static func finish() {
         mark("收起")
         d.set(false, forKey: aliveKey)
+        remember("\(Int(footprintMB()))")
+    }
+
+    /// 記到「之前收起來時的記憶體」（最多 12 筆），例如「21:03 85」或「21:05 重新開始」
+    static func remember(_ note: String) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        var history = d.stringArray(forKey: historyKey) ?? []
+        history.append("\(f.string(from: Date())) \(note)")
+        if history.count > 12 { history.removeFirst(history.count - 12) }
+        d.set(history, forKey: historyKey)
     }
 
     // MARK: - 程式出錯時留下位置
