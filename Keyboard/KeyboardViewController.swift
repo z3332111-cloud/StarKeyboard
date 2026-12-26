@@ -426,8 +426,9 @@ final class KeyboardViewController: UIInputViewController {
             applyLiveLook(last.look)
         }
         liveLookCount = currentLook.publish(from: "keyboard")
-        // App 的主題、字體、聲音分頁選好的：先套用；沒有新的就把鍵盤現在的樣子告訴 App
-        if !checkAppPick() { appPickCount = AppPick.publish(from: "keyboard") }
+        // App 的主題、字體、聲音分頁選好的：先套用；沒有新的就把鍵盤現在的樣子告訴 App。
+        // App 選的主題／字體還在下載（或上次沒下載完）時不要回報：不然會把鍵盤「還沒換」的舊主題傳回去，App 又被換回舊的
+        if !checkAppPick() && !resumePendingPick() { appPickCount = AppPick.publish(from: "keyboard") }
         liveLookTimer?.invalidate()
         var tick = 0
         liveLookTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
@@ -470,15 +471,17 @@ final class KeyboardViewController: UIInputViewController {
         let changed = AppPick.apply(values)
         if changed.contains("keySound") || changed.contains("keySoundStyle") { prepareKeySound() }
         var waiting = false
-        // 主題：圖已經在鍵盤裡就直接換，不然鍵盤自己下載一份（好了才換）
+        // 新的選擇進來：之前還沒下載完的就不要了
+        Self.pendingTheme = nil
+        Self.pendingFont = nil
+        // 主題：圖已經在鍵盤裡就直接換，不然鍵盤自己下載一份（好了才換）。
+        // 先記成「等下載」：下載失敗、鍵盤中途被收掉或重新開始，下次打開會再試，不會就這樣忘掉
         if let theme, theme != settings.themeID, KeyboardTheme.all.contains(where: { $0.id == theme }) || theme == "custom" {
             if ThemePacks.isReady(theme) {
-                if ThemeLook.named(settings.themeID) == nil && settings.themeID != FoxLetterTheme.id {
-                    settings.themeBeforeFox = settings.themeID
-                }
-                settings.themeID = theme
-            } else if hasFullAccess {
-                downloadTheme(theme)
+                Self.useTheme(theme)
+            } else {
+                Self.pendingTheme = theme
+                if hasFullAccess { downloadTheme(theme) } else { toast("App 選了新主題：鍵盤要開啟「允許完整取用」才能下載") }
                 waiting = true
             }
         }
@@ -486,8 +489,9 @@ final class KeyboardViewController: UIInputViewController {
         if let font, font != settings.fontID, let f = KeyFont(rawValue: font) {
             if f.bundled || FontPacks.isReady(font) {
                 settings.fontID = font
-            } else if hasFullAccess {
-                downloadFont(font)
+            } else {
+                Self.pendingFont = font
+                if hasFullAccess { downloadFont(font) } else { toast("App 選了新字體：鍵盤要開啟「允許完整取用」才能下載") }
                 waiting = true
             }
         }
@@ -499,6 +503,78 @@ final class KeyboardViewController: UIInputViewController {
         }
         settingsChanged()
         if !waiting { toast("已換成 App 裡選的樣子") }
+    }
+
+    // MARK: App 選的主題／字體還在下載
+
+    /// App 選了、鍵盤還沒下載好的主題和字體（存起來：鍵盤被收掉、重新開始後還記得）
+    private static var pendingTheme: String? {
+        get { UserDefaults.standard.string(forKey: "pendingAppTheme") }
+        set { UserDefaults.standard.set(newValue, forKey: "pendingAppTheme") }
+    }
+    private static var pendingFont: String? {
+        get { UserDefaults.standard.string(forKey: "pendingAppFont") }
+        set { UserDefaults.standard.set(newValue, forKey: "pendingAppFont") }
+    }
+    /// 一個主題／字體最多自動重試幾次（沒網路時不要每次打開都一直下載）
+    private static var pendingTries: Int {
+        get { UserDefaults.standard.integer(forKey: "pendingAppTries") }
+        set { UserDefaults.standard.set(newValue, forKey: "pendingAppTries") }
+    }
+    /// 正在下載的主題、字體（整個鍵盤共用；下載中不要自己重新開始）
+    private static var downloading = Set<String>()
+
+    /// 換主題（記住原本的，給插畫主題出問題時換回去）
+    private static func useTheme(_ id: String) {
+        let settings = KeyboardSettings.shared
+        if ThemeLook.named(settings.themeID) == nil && settings.themeID != FoxLetterTheme.id {
+            settings.themeBeforeFox = settings.themeID
+        }
+        settings.themeID = id
+    }
+
+    /// 鍵盤打開時：上次 App 選的還沒換好，就接著換（好了直接換，沒好再下載一次）。回傳是不是還在等
+    private func resumePendingPick() -> Bool {
+        var changed = false
+        if let theme = Self.pendingTheme {
+            if theme == settings.themeID {
+                Self.pendingTheme = nil
+            } else if ThemePacks.isReady(theme) {
+                Self.useTheme(theme)
+                Self.pendingTheme = nil
+                changed = true
+            } else if !Self.downloading.contains(theme) {
+                if Self.pendingTries >= 3 || !hasFullAccess {
+                    Self.pendingTheme = nil
+                    toast("App 選的主題「\(KeyboardTheme.named(theme).name)」一直下載不下來，先用現在的；可以到 App 再選一次")
+                } else {
+                    Self.pendingTries += 1
+                    downloadTheme(theme)
+                }
+            }
+        }
+        if let font = Self.pendingFont {
+            if font == settings.fontID {
+                Self.pendingFont = nil
+            } else if FontPacks.isReady(font) {
+                settings.fontID = font
+                Self.pendingFont = nil
+                changed = true
+            } else if !Self.downloading.contains(font) {
+                if Self.pendingTries >= 3 || !hasFullAccess {
+                    Self.pendingFont = nil
+                } else {
+                    Self.pendingTries += 1
+                    downloadFont(font)
+                }
+            }
+        }
+        if Self.pendingTheme == nil && Self.pendingFont == nil { Self.pendingTries = 0 }
+        if changed {
+            settingsChanged()
+            toast("已換成 App 裡選的樣子")
+        }
+        return Self.pendingTheme != nil || Self.pendingFont != nil
     }
 
     private func applyLiveLook(_ l: LiveLook) {
@@ -588,7 +664,7 @@ final class KeyboardViewController: UIInputViewController {
     /// 趁沒人在用的時候讓鍵盤自己重新開始，下次打開是乾淨的（大約 20MB），不要等到打字打到一半被系統關掉。
     /// 只在完全沒有畫面在顯示、也沒有在加貼圖時做
     private func restartIfHeavy() {
-        guard !viewIsShowing else { return }
+        guard !viewIsShowing, Self.downloading.isEmpty else { return }
         for s in Self.screens.allObjects {
             if s.viewIsShowing || s.stickerBatchRunning { return }
             if s.isViewLoaded && s.view.window != nil { return }
@@ -2745,14 +2821,20 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         let name = KeyboardTheme.named(id).name
+        guard !Self.downloading.contains(id) else { toast("「\(name)」還在下載…"); return }
+        Self.downloading.insert(id)
         toast("正在下載「\(name)」…")
         ThemePacks.download(id) { [weak self] ok in
+            Self.downloading.remove(id)
+            // App 後來又選了別的：這個下載好了也不要換過去
+            if let pending = Self.pendingTheme, pending != id { return }
+            if ok {
+                Self.pendingTheme = nil
+                Self.useTheme(id)
+            }
+            // 這個畫面已經收起來或不在了：設定已經存好，下次打開就是新主題
             guard let self = self else { return }
             if ok {
-                if ThemeLook.named(self.settings.themeID) == nil && self.settings.themeID != FoxLetterTheme.id {
-                    self.settings.themeBeforeFox = self.settings.themeID
-                }
-                self.settings.themeID = id
                 self.settingsChanged()
                 self.toast("「\(name)」下載好了")
             } else {
@@ -2781,11 +2863,18 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         let name = KeyFont(rawValue: id)?.title ?? "字體"
+        guard !Self.downloading.contains(id) else { toast("「\(name)」還在下載…"); return }
+        Self.downloading.insert(id)
         toast("正在下載「\(name)」…")
         FontPacks.download(id) { [weak self] ok in
+            Self.downloading.remove(id)
+            if let pending = Self.pendingFont, pending != id { return }
+            if ok {
+                Self.pendingFont = nil
+                KeyboardSettings.shared.fontID = id
+            }
             guard let self = self else { return }
             if ok {
-                self.settings.fontID = id
                 self.settingsChanged()
                 self.toast("「\(name)」下載好了")
             } else {
