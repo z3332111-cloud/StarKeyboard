@@ -188,6 +188,11 @@ final class KeyboardViewController: UIInputViewController {
 
     /// 現在還活著的鍵盤畫面有幾個（應該是 1；一直變多就是舊的沒放掉，記憶體會越用越多）
     private static var alive = 0
+    /// 所有還活著的鍵盤畫面（不會讓它們多活）。當掉紀錄看過 iOS 留著 6 個、158MB：
+    /// 新的畫面出現時，叫其他沒在顯示的畫面把大東西都放掉
+    private static let screens = NSHashTable<KeyboardViewController>.weakObjects()
+    /// 已經放掉按鍵、照片、聲音（收起來了），下次出現再做
+    private var isLight = false
 
     deinit {
         Self.alive -= 1
@@ -233,6 +238,7 @@ final class KeyboardViewController: UIInputViewController {
         super.viewDidLoad()
         CrashTrail.install()
         Self.alive += 1
+        Self.screens.add(self)
         guardFoxLaunch()
         // 讓 iOS 照我們自己設的高度（不然「鍵盤高度」滑桿會被系統的預設高度蓋掉）
         (view as? UIInputView)?.allowsSelfSizing = true
@@ -327,7 +333,19 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         if CrashTrail.start() { crashedLastTime = true }
         viewIsShowing = true
+        isLight = false
         CrashTrail.mark("主題 \(settings.themeID)、照片 \(settings.hasBackground ? "有" : "無")、空白鍵 \(settings.spaceStyle)、畫面 \(Self.alive) 個、字體 \(settings.fontID)")
+        // iOS 留著的舊畫面：沒在顯示的全部放掉按鍵、照片、聲音（有些舊畫面沒收到「收起來」就被留著）
+        var lightened = 0, others = 0, inWindow = 0
+        for other in Self.screens.allObjects where other !== self {
+            others += 1
+            guard other.isViewLoaded else { continue }
+            if other.view.window != nil && other.viewIsShowing { inWindow += 1; continue }
+            if other.releaseHidden() { lightened += 1 }
+        }
+        if others > 0 {
+            CrashTrail.mark("其他畫面 \(others) 個：這次放掉 \(lightened) 個、還掛在畫面上 \(inWindow) 個")
+        }
         // 一打開就已經用很多記憶體（前一個鍵盤畫面還沒放掉）：先丟掉可以重讀的暫存，不要等到被系統關掉
         if CrashTrail.footprintMB() > 90 {
             engine?.trimCaches()
@@ -530,21 +548,39 @@ final class KeyboardViewController: UIInputViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         viewIsShowing = false
+        releaseHidden()
+        // 選字的暫存、做好的字體：下次打開再做，收起來時不要一直佔著
+        engine?.trimCaches()
+        pinyinEngineStore?.engine.trimCaches()
+        KeyFonts.trim()
+        CrashTrail.mark("收起後放掉照片和按鍵（畫面 \(Self.alive) 個）")
+    }
+
+    /// 收起來的畫面：放掉照片、按鍵、面板、按鍵聲、滑行字表，只留設定，下次出現再做。
+    /// iOS 常常同時留著好幾個收起來的鍵盤畫面（當掉紀錄看過 6 個、158MB）。回傳這次有沒有真的放掉東西
+    @discardableResult
+    private func releaseHidden() -> Bool {
+        guard !isLight else { return false }
+        isLight = true
         if panelView != nil { closePanel() }
+        closeCandidatePanel()
+        finishPhotoAdjust()
         photoGeneration += 1   // 還在背景解開的照片不要了
         photoLoading = false
         backgroundImage = nil
         backgroundImageView.image = nil
         loadedPhoto = nil
+        glassKey = ""
+        foxPaperLayer.contents = nil
         glide = nil
-        // 選字的暫存、做好的字體：下次打開再做，收起來時不要一直佔著
-        engine?.trimCaches()
-        pinyinEngineStore?.engine.trimCaches()
-        KeyFonts.trim()
-        // iOS 常常同時留著好幾個收起來的鍵盤畫面（當掉紀錄看過 4 個、160MB）：
-        // 收起來的畫面連按鍵都拿掉，只留設定，下次出現再畫
+        for id in soundIDs.values { AudioServicesDisposeSystemSoundID(id) }
+        soundIDs = [:]
+        clipboardTimer?.invalidate()
+        clipboardTimer = nil
+        liveLookTimer?.invalidate()
+        liveLookTimer = nil
         grid?.releaseKeys()
-        CrashTrail.mark("收起後放掉照片和按鍵（畫面 \(Self.alive) 個）")
+        return true
     }
 
     // 液態玻璃：模糊過的背景照片（照片、淡化、主題沒變就不重做）

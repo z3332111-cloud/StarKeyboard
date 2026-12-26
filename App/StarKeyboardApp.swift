@@ -4,9 +4,15 @@ import UIKit
 import UniformTypeIdentifiers
 import Vision
 import CoreImage
+import UserNotifications
 
 @main
 struct StarKeyboardApp: App {
+    init() {
+        UNUserNotificationCenter.current().delegate = NotificationPresenter.shared
+        SignReminder.refreshOnLaunch()
+    }
+
     var body: some Scene {
         WindowGroup {
             TabView {
@@ -90,6 +96,8 @@ struct ContentView: View {
                         Link("前往下載", destination: ReleaseChecker.downloadPage)
                     }
                 }
+
+                SignReminderSection()
 
                 Section("第一次使用：打開鍵盤") {
                     step(1, "打開「設定」App › 一般 › 鍵盤 › 鍵盤 › 新增鍵盤…")
