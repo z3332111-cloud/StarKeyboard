@@ -524,7 +524,9 @@ final class KeyboardViewController: UIInputViewController {
         pinyinEngineStore?.engine.trimCaches()
         glide = nil   // 滑行輸入的字表，下次打開鍵盤再讀
         KeyFonts.trim()
-        if panelView != nil && panel != .settings { closePanel() }   // 表符面板的圖片
+        // 以前這裡會直接關掉打開的面板：記憶體偏高時 iOS 常常發警告，顏文字滑到一半就被關掉跳回鍵盤。
+        // 現在只放掉面板裡可以重讀的小圖（貼圖），面板留著
+        (panelView as? EmojiPanelView)?.trimImages()
     }
 
     override func viewWillDisappear(_ animated: Bool) {

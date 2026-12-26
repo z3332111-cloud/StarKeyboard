@@ -324,6 +324,11 @@ final class EmojiPanelView: UIView {
         grid.scrollToTop()
     }
 
+    /// 記憶體不夠時：放掉沒在畫面上的貼圖小圖（滑到再讀），面板不關
+    func trimImages() {
+        imageCache.removeAll()
+    }
+
     private func image(for ref: StickerRef) -> UIImage? {
         if let img = imageCache[ref.id] { return img }
         // 貼圖只顯示成小格子：讀成小圖，太多張時先清掉（整張 512 的貼圖一張就 1MB）
