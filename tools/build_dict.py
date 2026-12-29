@@ -30,6 +30,8 @@ CHAT_PHRASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_ph
 # 網路用語（善解輸入法整理，CC BY-SA 4.0）：分數比聊天常用句低，查得到但不會蓋過常用詞
 SLANG_SCORE = float(os.environ.get("SLANG_SCORE", "-5.0"))
 SLANG_PHRASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slang_phrases.txt")
+PEOPLE_NAMES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "people_names.txt")
+PEOPLE_SCORE = -6.5
 
 INITIALS = {
     "ㄅ": "b", "ㄆ": "p", "ㄇ": "m", "ㄈ": "f", "ㄉ": "d", "ㄊ": "t", "ㄋ": "n", "ㄌ": "l",
@@ -144,6 +146,19 @@ def main(src, dst, opencc):
                 if best.get(key, -99) < SLANG_SCORE:
                     best[key] = SLANG_SCORE
 
+    # 人名（公眾人物、歷史人物）：使用者回報打簡拼或打一半時「常常跑出人名」。
+    # 分數壓到簡拼、預測不會主動推薦的那一級；完整打出注音還是找得到，打過一次就會記住
+    people = 0
+    names = set()
+    if os.path.exists(PEOPLE_NAMES):
+        with open(PEOPLE_NAMES, encoding="utf-8") as f:
+            names = {l.strip() for l in f if l.strip() and not l.startswith("#")}
+        for key in list(best):
+            if key[1] in names:
+                best[key] = min(best[key] - 1.5, PEOPLE_SCORE)
+                people += 1
+    print("人名降低推薦 %d 筆" % people)
+
     pinyin = {}
     unknown = set()
     for (reading, _) in best:
@@ -166,6 +181,9 @@ def main(src, dst, opencc):
     db.execute("CREATE INDEX idx_plain ON phrases(plain, score DESC)")
     db.execute("CREATE INDEX idx_abbr ON phrases(abbr, score DESC)")
     db.execute("CREATE INDEX idx_phrase ON phrases(phrase)")
+    # 人名表：鍵盤用來判斷「沒打過的人名不要主動推薦」
+    db.execute("CREATE TABLE people(phrase TEXT PRIMARY KEY) WITHOUT ROWID")
+    db.executemany("INSERT OR IGNORE INTO people(phrase) VALUES (?)", [(n,) for n in sorted(names)])
     db.execute("CREATE TABLE pinyin(py TEXT PRIMARY KEY, bpmf TEXT NOT NULL) WITHOUT ROWID")
     db.executemany("INSERT INTO pinyin VALUES (?, ?)", sorted(pinyin.items()))
     t2s = load_opencc(opencc) if opencc else {}

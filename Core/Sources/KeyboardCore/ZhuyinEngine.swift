@@ -676,6 +676,14 @@ final class ZhuyinEngine {
                 if k == n { exact.append(item) } else { shorter.append(item) }
             }
         }
+        // 簡拼（ㄏㄍㄩ）時沒打過的人名不列：使用者回報「常常出現公眾人物人名」。完整打注音還是找得到，打過一次就會記住
+        // （ㄐㄐㄧㄨ → 賈靜雯 這種只打一部分的也算）
+        func nameGuess(_ item: Ranked) -> Bool {
+            readings.prefix(item.span).contains(where: Self.isShortcut) &&
+                unwantedName(item.text, reading: Self.learnKey(readings.prefix(item.span)))
+        }
+        exact.removeAll(where: nameGuess)
+        shorter.removeAll(where: nameGuess)
         exact = sorted(exact, readings: readings, initials: initials)
         shorter = sorted(shorter, readings: readings, initials: initials)
         if n == 1 { exact = promoteContext(exact, readings: readings, context: context) }
@@ -716,10 +724,15 @@ final class ZhuyinEngine {
                 out.append(Candidate(text: item.text, span: item.span, kind: .phrase))
             }
         }
-        // 音都打得對時，照打的音查到的詞和單字都排在猜錯字的詞前面，不會被一堆用不到的詞擠到後面
+        // 音都打得對時，照打的音查到的詞和單字都排在猜錯字的詞前面，不會被一堆用不到的詞擠到後面。
+        // 而且打的音整串就是一個詞（ㄔㄚㄅㄨㄉ → 差不多）時，猜「按錯鍵」的詞（紗布、砂布、差度、插標）根本用不到，
+        // 使用者回報展開一大片「怪怪的東西」：只留整串都對得上的幾個，只對到前半段的猜錯詞不列
+        let typedWord = allTyped && exact.contains { $0.corrections == 0 && $0.text.count == n }
         let ordered = allTyped
             ? exact.filter { $0.corrections == 0 } + shorter.filter { $0.corrections == 0 } +
-              exact.filter { $0.corrections > 0 } + shorter.filter { $0.corrections > 0 }
+              (typedWord ? Array(exact.filter { $0.corrections > 0 }.prefix(Self.typoGuessLimit))
+                         : exact.filter { $0.corrections > 0 } + shorter.filter { $0.corrections > 0 && $0.text.count == $0.span }
+                                                                    .prefix(Self.typoGuessLimit * 2))
             : exact + shorter
         for item in ordered where listed.insert(item.text).inserted {
             out.append(Candidate(text: item.text, span: item.span, kind: .phrase))
@@ -757,6 +770,25 @@ final class ZhuyinEngine {
         }
         return out.filter { !$0.text.isEmpty && !PhoneticText.containsPhonetic($0.text) }
     }
+
+    /// 只打了聲母（ㄐ）或是簡拼拆開的音（ㄎㄞ~ → 可愛）：不是完整打出來的字
+    static func isShortcut(_ reading: String) -> Bool {
+        if reading.contains("~") { return true }
+        let core = (reading.split(separator: "|").first ?? "").filter { $0 != "*" && !Bopomofo.tones.contains($0) }
+        return core.count == 1 && Bopomofo.initials.contains(core.first!)
+    }
+
+    /// 字典有人名表（新字典才有）
+    var knowsPeople: Bool { !index.people.isEmpty }
+
+    /// 人名、而且使用者沒選過（任何讀音都算）
+    private func unwantedName(_ text: String, reading: String) -> Bool {
+        index.people.contains(text) && userModel.preference(reading: reading, phrase: text).count == 0 &&
+            !userModel.hasLearned(phrase: text)
+    }
+
+    /// 音都打對時，最多列幾個「猜按錯鍵」的詞
+    static let typoGuessLimit = 3
 
     /// 分數低到這裡的單字是語料裡沒出現過的罕用字（小麥注音最低一級是 -7.9 左右）
     static let rareCharScore = -7.75
@@ -893,6 +925,7 @@ final class ZhuyinEngine {
         }
         var extras: [Candidate] = []
         for item in pool {
+            if unwantedName(item.text, reading: item.reading) { continue }
             let picked = userModel.preference(reading: item.reading, phrase: item.text).count
             if initials && picked == 0 && item.score < Self.initialsRareScore { continue }
             guard seen.insert(item.text).inserted else { continue }
@@ -1190,6 +1223,8 @@ final class UserPhraseModel {
 
     /// 剛好照這個讀音選過（不是用比對找到的）
     func hasExact(reading: String, phrase: String) -> Bool { counts[reading]?[phrase] != nil }
+    /// 這個詞用任何讀音選過（記在「任何讀音」那一格）
+    func hasLearned(phrase: String) -> Bool { (counts[Self.anyReading]?[phrase] ?? 0) > 0 }
 
     func phrases(for reading: String) -> [String] {
         guard !reading.isEmpty else { return [] }

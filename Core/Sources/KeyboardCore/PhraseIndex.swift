@@ -40,14 +40,18 @@ final class PhraseIndex {
     let prefixes: Set<String>
     /// 可以自己成一個字的音節（沒聲調），例如 ㄩ、ㄐㄩㄝ；「ㄐ」不是
     let syllables: Set<String>
+    /// 人名（公眾人物、歷史人物；一千多筆）。沒打過的不主動推薦（舊字典沒有這張表，就是空的）
+    let people: Set<String>
 
     // 暫存上限：超過就整個清掉重來，記憶體不會一直長
     private static let maxRows = 6000
     private static let maxLookups = 800
     private static let maxNgrams = 12000
 
-    private init(db: SQLiteDB, prefixes: Set<String>, syllables: Set<String>, hasNgrams: Bool, totals: (n: Double, v: Double)) {
+    private init(db: SQLiteDB, prefixes: Set<String>, syllables: Set<String>, hasNgrams: Bool, totals: (n: Double, v: Double),
+                 people: Set<String>) {
         self.db = db
+        self.people = people
         self.totals = totals
         self.prefixes = prefixes
         self.syllables = syllables
@@ -72,7 +76,10 @@ final class PhraseIndex {
         }
         // 舊字典沒有總數：不用前後文（避免亂加分）
         let hasNgrams = n > 0 && v > 0
-        return PhraseIndex(db: db, prefixes: prefixes, syllables: syllables, hasNgrams: hasNgrams, totals: (max(n, 1), max(v, 1)))
+        var people = Set<String>()
+        db.run("SELECT phrase FROM people") { stmt in people.insert(SQLiteDB.text(stmt, 0)) }
+        return PhraseIndex(db: db, prefixes: prefixes, syllables: syllables, hasNgrams: hasNgrams, totals: (max(n, 1), max(v, 1)),
+                           people: people)
     }
 
     // MARK: 對外的查法（和以前的記憶體版本一樣）

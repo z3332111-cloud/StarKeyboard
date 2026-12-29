@@ -192,6 +192,28 @@ final class TypingHabitTests: XCTestCase {
         XCTAssertEqual(c.readings, ["ㄕㄨ*"])
     }
 
+    /// 使用者回報：簡拼常常跑出公眾人物的名字（ㄏㄍㄩ → 韓國瑜）。沒打過的人名不主動推薦；打過一次就會出來
+    func testPeopleNamesOnlyAfterTyped() throws {
+        let e = try engine()
+        try XCTSkipIf(!e.knowsPeople, "舊字典沒有人名表")
+        XCTAssertFalse(session(e, "ㄏㄍㄩ").candidates.prefix(10).contains { $0.text == "韓國瑜" })
+        XCTAssertFalse(session(e, "ㄐㄐㄧㄨ").candidates.prefix(10).contains { $0.text == "賈靜雯" })
+        // 完整打注音還是找得到
+        XCTAssertTrue(session(e, "ㄏㄢˊㄍㄨㄛˊㄩˊ").candidates.prefix(5).contains { $0.text == "韓國瑜" })
+        e.learn(readings: ["ㄏㄢˊ", "ㄍㄨㄛˊ", "ㄩˊ"], text: "韓國瑜", chosen: true)
+        XCTAssertEqual(session(e, "ㄏㄍㄩ").candidates.first?.text, "韓國瑜")
+        // 一般的簡拼不受影響
+        XCTAssertTrue(session(e, "ㄇㄉㄌ").candidates.prefix(3).contains { $0.text == "麥當勞" })
+    }
+
+    /// 使用者截圖：ㄔㄚㄅㄨㄉ 展開一大片紗布、砂布、差度（猜按錯鍵的詞）。音都打對、整串是個詞時不列這些
+    func testNoTypoGuessesWhenTypedWordIsRight() throws {
+        let e = try engine()
+        let list = session(e, "ㄔㄚㄅㄨㄉ").candidates.map { $0.text }
+        XCTAssertEqual(list.first, "差不多")
+        for odd in ["紗布", "砂布", "差度", "插標", "差別"] { XCTAssertFalse(list.contains(odd), odd) }
+    }
+
     static func dictionaryURL() -> URL? {
         if let env = ProcessInfo.processInfo.environment["TYPING_DICTIONARY"] {
             let url = URL(fileURLWithPath: env)
