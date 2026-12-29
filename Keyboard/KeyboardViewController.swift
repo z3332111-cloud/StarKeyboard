@@ -213,6 +213,8 @@ final class KeyboardViewController: UIInputViewController {
     /// 所有還活著的鍵盤畫面（不會讓它們多活）。當掉紀錄看過 iOS 留著 6 個、158MB：
     /// 新的畫面出現時，叫其他沒在顯示的畫面把大東西都放掉
     private static let screens = NSHashTable<KeyboardViewController>.weakObjects()
+    /// 最近一次有新畫面載入的時間（剛載入、還沒顯示時不要重新開始）
+    private static var lastLoad: CFTimeInterval = 0
     /// 已經放掉按鍵、照片、聲音（收起來了），下次出現再做
     private var isLight = false
 
@@ -261,6 +263,7 @@ final class KeyboardViewController: UIInputViewController {
         CrashTrail.install()
         Self.alive += 1
         Self.screens.add(self)
+        Self.lastLoad = CACurrentMediaTime()
         guardFoxLaunch()
         // 讓 iOS 照我們自己設的高度（不然「鍵盤高度」滑桿會被系統的預設高度蓋掉）
         (view as? UIInputView)?.allowsSelfSizing = true
@@ -655,8 +658,11 @@ final class KeyboardViewController: UIInputViewController {
         pinyinEngineStore?.engine.trimCaches()
         KeyFonts.trim()
         CrashTrail.mark("收起後放掉照片和按鍵（畫面 \(Self.alive) 個，本來 \(Int(before))MB）")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-            self?.restartIfHeavy()
+        // 5 秒後看一次，20 秒後再看一次（剛收起來時 iOS 有時還在收尾）
+        for delay in [5.0, 20.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.restartIfHeavy()
+            }
         }
     }
 
@@ -664,13 +670,22 @@ final class KeyboardViewController: UIInputViewController {
     /// 趁沒人在用的時候讓鍵盤自己重新開始，下次打開是乾淨的（大約 20MB），不要等到打字打到一半被系統關掉。
     /// 只在完全沒有畫面在顯示、也沒有在加貼圖時做
     private func restartIfHeavy() {
-        guard !viewIsShowing, Self.downloading.isEmpty else { return }
-        for s in Self.screens.allObjects {
-            if s.viewIsShowing || s.stickerBatchRunning { return }
-            if s.isViewLoaded && s.view.window != nil { return }
-        }
+        guard !viewIsShowing else { return }
         let mb = CrashTrail.footprintMB()
         guard mb > 100 else { return }
+        // 以前還多看「畫面還掛在視窗上」就不重新開始：但 iOS 收起來的畫面常常還掛著，
+        // 紀錄裡收起來時一直 135～165MB 都沒重新開始，最後還是被系統關掉。現在只看有沒有畫面正在顯示
+        var reason: String?
+        if !Self.downloading.isEmpty { reason = "還在下載" }
+        if CACurrentMediaTime() - Self.lastLoad < 3 { reason = "剛打開新畫面" }
+        for s in Self.screens.allObjects {
+            if s.viewIsShowing { reason = "有畫面正在顯示" }
+            if s.stickerBatchRunning { reason = "正在加貼圖" }
+        }
+        if let reason {
+            CrashTrail.mark("記憶體 \(Int(mb))MB 偏高，但\(reason)，先不重新開始")
+            return
+        }
         for s in Self.screens.allObjects {
             for model in s.learningModels { model.flushPendingWrites() }
         }
@@ -1475,7 +1490,7 @@ final class KeyboardViewController: UIInputViewController {
 
     /// 直接送出注音本身（例如 ㄓㄜㄧㄤㄇ）：放在第 4 個（前面是最常用的字詞）
     private func withRawZhuyin(_ list: [Candidate]) -> [Candidate] {
-        let raw = String(composer.keys.filter { $0 != "ˉ" && $0 != "*" && $0 != "~" && $0 != " " })
+        let raw = String(composer.keys.filter { $0 != "ˉ" && $0 != ZhuyinComposer.openBreak && $0 != "*" && $0 != "~" && $0 != " " })
         guard !raw.isEmpty, !list.contains(where: { $0.text == raw }) else { return list }
         let at = min(3, list.count)
         return Array(list.prefix(at)) + [Candidate(text: raw, span: composer.readings.count, kind: .raw)] + Array(list.dropFirst(at))

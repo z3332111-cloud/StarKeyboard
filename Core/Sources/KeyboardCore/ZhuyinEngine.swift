@@ -430,8 +430,23 @@ final class ZhuyinEngine {
     /// contextual：每個位置照「最後兩個字」留幾條走法，候選詞看接在前文後面像不像真的句子（PhraseIndex.contextBonus）；
     /// 關掉就是只看詞頻、每個位置只留最好的一條（測試用的對照）。錯字修正少的永遠優先。
     private func segmentation(of readings: [String], contextual: Bool) -> [(start: Int, text: String, score: Double)] {
+        segmentationResult(of: readings, contextual: contextual).parts
+    }
+
+    /// 整串注音當成一句話有多通順：猜錯幾個音、總分多少（越大越好）。
+    /// 給「黏在一起的兩個字要不要拆開」比較用（ㄕㄨ 是「書」還是「是＋無…」）
+    func sentenceFit(_ readings: [String], before context: String = "") -> (errors: Int, score: Double) {
+        queryLock.lock()
+        defer { queryLock.unlock() }
+        contextTail = Self.hanTail(context)
+        let r = segmentationResult(of: Self.settleSplits(readings), contextual: true)
+        return (r.errors, r.score)
+    }
+
+    private func segmentationResult(of readings: [String], contextual: Bool)
+        -> (parts: [(start: Int, text: String, score: Double)], errors: Int, score: Double) {
         let n = readings.count
-        guard n > 0 else { return [] }
+        guard n > 0 else { return ([], 0, 0) }
         struct State {
             var score: Double
             var errors: Int
@@ -491,8 +506,9 @@ final class ZhuyinEngine {
             }
             states[i] = next
         }
-        guard var key = states[n].min(by: { $0.value.errors != $1.value.errors ? $0.value.errors < $1.value.errors : $0.value.score > $1.value.score })?.key
-        else { return [] }
+        guard let bestEnd = states[n].min(by: { $0.value.errors != $1.value.errors ? $0.value.errors < $1.value.errors : $0.value.score > $1.value.score })
+        else { return ([], n, -Double.infinity) }
+        var key = bestEnd.key
         var parts: [(start: Int, text: String, score: Double)] = []
         var i = n
         while i > 0, let st = states[i][key] {
@@ -501,7 +517,7 @@ final class ZhuyinEngine {
             i = st.start
             key = st.fromTail
         }
-        return parts.reversed()
+        return (parts.reversed(), bestEnd.value.errors, bestEnd.value.score)
     }
 
     /// 送出整句時要記住的每一段（讀音、字）。
@@ -1009,7 +1025,7 @@ final class ZhuyinEngine {
     }
 
     /// 使用者選了某個詞：之後這個詞會排更前面
-    func learn(readings: [String], text: String) {
+    func learn(readings: [String], text: String, chosen: Bool = false) {
         queryLock.lock()
         defer { queryLock.unlock() }
         // 簡拼拆開選到的詞（ㄎㄞ*~ 選了「可愛」、單獨的 ㄨㄢ* 選了「晚安」）記成拆開的讀音（ㄎ*-ㄞ*）；
@@ -1026,7 +1042,7 @@ final class ZhuyinEngine {
             return [r.hasSuffix("~") ? String(r.dropLast()) : r]
         }
         guard !used.isEmpty, used.count == text.count, used.count <= Self.maxPhraseLength else { return }
-        userModel.record(reading: used.joined(separator: "-"), phrase: text)
+        userModel.record(reading: used.joined(separator: "-"), phrase: text, chosen: chosen)
         contextCache.removeAll()
         cache.removeAll()
         fuzzyCache.removeAll()
@@ -1103,10 +1119,20 @@ final class UserPhraseModel {
         var clock: Int
         /// 使用者移除的詞（舊檔沒有這欄）
         var blocked: [String]?
+        /// 使用者自己點選的詞（「讀音\t字」；舊檔沒有這欄）
+        var chosen: [String]?
     }
 
-    /// 學習紀錄上限。超過就丟掉選得少、又比較久沒選的。
-    static let entryCap = 2000
+    /// 學習紀錄上限。超過就先丟掉「自動記下、沒自己點過」的，再丟選得少、又比較久沒選的。
+    /// 以前是 2000：每次送出整句都會自動記，聊天多的人幾天就滿，自己點選過的詞也被擠掉（「記不住打過的詞」）
+    static let entryCap = 6000
+
+    /// 這個紀錄的上限（測試可以調小）
+    var entryLimit = UserPhraseModel.entryCap
+
+    /// 自己點選過的詞（讀音和字）：清理時最後才丟
+    private var chosen: Set<String> = []
+    private static func chosenKey(_ reading: String, _ phrase: String) -> String { reading + "\t" + phrase }
 
     private var counts: [String: [String: Int]] = [:]
     private var recency: [String: [String: Int]] = [:]
@@ -1130,6 +1156,7 @@ final class UserPhraseModel {
                 recency = snap.recency
                 clock = snap.clock
                 blocked = Set(snap.blocked ?? [])
+                chosen = Set(snap.chosen ?? [])
             } else if let saved = try? JSONDecoder().decode([String: [String: Int]].self, from: data) {
                 counts = saved
             }
@@ -1253,8 +1280,9 @@ final class UserPhraseModel {
         return abbr == reading ? nil : abbr
     }
 
-    func record(reading: String, phrase: String) {
+    func record(reading: String, phrase: String, chosen picked: Bool = false) {
         guard !reading.isEmpty, !phrase.isEmpty else { return }
+        if picked { chosen.insert(Self.chosenKey(reading, phrase)) }
         prefCache.removeAll()
         learnedCache = nil
         index(reading)
@@ -1267,6 +1295,7 @@ final class UserPhraseModel {
             let count = counts[reading]![phrase]!
             counts[abbr, default: [:]][phrase] = max(counts[abbr]?[phrase] ?? 0, count)
             recency[abbr, default: [:]][phrase] = clock
+            if picked { chosen.insert(Self.chosenKey(abbr, phrase)) }
         }
         trim()
         save()
@@ -1279,12 +1308,20 @@ final class UserPhraseModel {
                 entries.append((reading, phrase, count, recency[reading]?[phrase] ?? 0))
             }
         }
-        guard entries.count > Self.entryCap else { return }
+        guard entries.count > entryLimit else { return }
+        let chosen = self.chosen
+        func picked(_ e: (reading: String, phrase: String, count: Int, when: Int)) -> Bool {
+            chosen.contains(Self.chosenKey(e.reading, e.phrase))
+        }
         entries.sort { a, b in
+            let pa = picked(a), pb = picked(b)
+            if pa != pb { return !pa }
             if a.count != b.count { return a.count < b.count }
             return a.when < b.when
         }
-        for item in entries.prefix(entries.count - Self.entryCap) {
+        // 一次清到上限的 95%：不用每記一個字就整理一次（每次整理要排序幾千筆，會讓選字慢一下）
+        for item in entries.prefix(entries.count - entryLimit * 95 / 100) {
+            self.chosen.remove(Self.chosenKey(item.reading, item.phrase))
             counts[item.reading]?[item.phrase] = nil
             recency[item.reading]?[item.phrase] = nil
             if counts[item.reading]?.isEmpty != false {
@@ -1320,6 +1357,7 @@ final class UserPhraseModel {
     private func forget(_ phrase: String) {
         prefCache.removeAll()
         learnedCache = nil
+        chosen = chosen.filter { !$0.hasSuffix("\t" + phrase) }
         for reading in Array(counts.keys) where counts[reading]?[phrase] != nil {
             counts[reading]?[phrase] = nil
             recency[reading]?[phrase] = nil
@@ -1333,6 +1371,7 @@ final class UserPhraseModel {
     func reset() {
         counts = [:]
         recency = [:]
+        chosen = []
         clock = 0
         readingBuckets.removeAll()
         wildcardBuckets.removeAll()
@@ -1365,7 +1404,8 @@ final class UserPhraseModel {
 
     private func save() {
         guard let url = fileURL else { return }
-        let snapshot = Snapshot(counts: counts, recency: recency, clock: clock, blocked: blocked.isEmpty ? nil : blocked.sorted())
+        let snapshot = Snapshot(counts: counts, recency: recency, clock: clock, blocked: blocked.isEmpty ? nil : blocked.sorted(),
+                                chosen: chosen.isEmpty ? nil : chosen.sorted())
         let write = { [weak self] in
             var problem: String?
             do { try JSONFile.write(snapshot, to: url) } catch { problem = error.localizedDescription }

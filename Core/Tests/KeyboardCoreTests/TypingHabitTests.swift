@@ -159,6 +159,39 @@ final class TypingHabitTests: XCTestCase {
         XCTAssertFalse(PlaceNames.isPlace("晚安"))
     }
 
+    /// 使用者回報：沒打聲調時「是」＋「無」黏成 ㄕㄨ（書），成語打完整還是出不來，變成亂拼的字
+    func testGluedSyllablesSplitWhenTheSentenceNeedsIt() throws {
+        let e = try engine()
+        XCTAssertEqual(session(e, "ㄓㄣㄉㄜㄕㄨㄎㄜㄋㄞㄏㄜ").candidates.first?.text, "真的是無可奈何")
+        XCTAssertEqual(session(e, "ㄐㄧㄥㄉㄧㄓㄨㄚ").candidates.first?.text, "井底之蛙")
+        XCTAssertEqual(session(e, "ㄓㄣㄉㄜㄕㄞㄅㄨㄕㄕㄡ").candidates.first?.text, "真的是愛不釋手")
+        XCTAssertEqual(session(e, "ㄓㄜㄕㄨㄛㄉㄜ").candidates.first?.text, "這是我的")
+    }
+
+    /// 真的是一個字的（書、說、刷牙、輸入）不能被拆開
+    func testGluedSyllablesStayTogetherForRealWords() throws {
+        let e = try engine()
+        for (keys, word) in [("ㄕㄨ", "書"), ("ㄕㄨㄛ", "說"), ("ㄕㄨㄚㄧㄚ", "刷牙"), ("ㄕㄨㄖㄨ", "輸入"),
+                             ("ㄎㄢㄕㄨ", "看書"), ("ㄕㄨㄣㄅㄧㄢ", "順便"), ("ㄕㄜㄏㄨㄟ", "社會")] {
+            XCTAssertEqual(session(e, keys).candidates.first?.text, word, keys)
+        }
+    }
+
+    /// 拆開的地方記在按鍵清單裡：重新照按鍵打一次（游標編輯）還是拆開的，畫面上看不到記號
+    func testGluedSplitSurvivesReplay() {
+        var c = ZhuyinComposer()
+        for k in "ㄕ·ㄨㄎㄜ" { if k == ZhuyinComposer.openBreak { c.breakOpen() } else { c.input(k) } }
+        XCTAssertEqual(c.readings.map(ZhuyinEngine.display), ["ㄕ", "ㄨ", "ㄎㄜ"])
+        var again = ZhuyinComposer()
+        again.replay(c.keys)
+        XCTAssertEqual(again.readings, c.readings)
+        XCTAssertFalse(ZhuyinComposer.display(c.keys[...]).contains(ZhuyinComposer.openBreak))
+        // 刪到拆開的地方再打，接回去
+        c.backspace(); c.backspace(); c.backspace()
+        c.input("ㄨ")
+        XCTAssertEqual(c.readings, ["ㄕㄨ*"])
+    }
+
     static func dictionaryURL() -> URL? {
         if let env = ProcessInfo.processInfo.environment["TYPING_DICTIONARY"] {
             let url = URL(fileURLWithPath: env)

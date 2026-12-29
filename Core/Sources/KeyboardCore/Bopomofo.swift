@@ -73,6 +73,11 @@ struct Syllable: Equatable {
     var maySplit = false
     /// 打這個字的時候，前一個字是簡拼（只打了一個注音）
     var afterAbbreviation = false
+    /// 和前一個字是被拆開的（ㄕㄨ 拆成 ㄕ｜ㄨ：「是無」不是「書」）
+    var breakBefore = false
+
+    /// 只有一個注音就能自己成一個字的聲母（知、吃、詩、日、資、此、思）
+    static let selfSounding: Set<Character> = Set("ㄓㄔㄕㄖㄗㄘㄙ")
 
     /// 再打這一類的符號時，算是開始打下一個字（例如已經有韻母又打韻母、已經有音又打聲母）
     func startsNew(with kind: BopomofoKind) -> Bool {
@@ -110,6 +115,7 @@ struct Syllable: Equatable {
         else if medial != nil { medial = nil }
         else { initial = nil }
         maySplit = false
+        if isEmpty { breakBefore = false }
     }
 }
 
@@ -125,6 +131,8 @@ struct ZhuyinComposer {
     var validSyllables: Set<String>?
     /// 剛被空白鍵（一聲）收起來的音節和時間：下一個注音其實接得上的話，當成空白是不小心碰到的
     private var spaceClosed: (index: Int, time: Double?)?
+    /// 下一個注音要開始新的字（被拆開的地方），不要接回前一個字
+    private var pendingBreak = false
     /// 空白之後多快接著打注音，算是不小心碰到空白（秒）
     static let accidentalSpaceWindow = 0.35
 
@@ -172,9 +180,11 @@ struct ZhuyinComposer {
         if kind == .tone {
             return putTone(c)
         }
+        let forcedBreak = pendingBreak
+        pendingBreak = false
         // 刪掉剛打錯的那個注音之後（ㄒ＋ㄝ 拼不起來，ㄝ 被當成下一個字；刪掉 ㄝ 再打 ㄩ）：
         // 前一個字是被自動收起來的（沒聲調），接得上就接回去，ㄒㄩㄝ 才是「學」，不是「小月」
-        if current.isEmpty, kind != .initial, pendingTone == nil, let last = syllables.last,
+        if !forcedBreak, current.isEmpty, kind != .initial, pendingTone == nil, let last = syllables.last,
            last.open, last.tone == nil, !last.startsNew(with: kind) {
             var merged = last
             merged.put(c)
@@ -184,7 +194,7 @@ struct ZhuyinComposer {
             }
         }
         // 不能單獨念的音（ㄒ、ㄐ）後面跟著聲調：那個聲調是按錯的，接下來的 ㄩㄝ 還是同一個字
-        if current.isEmpty, kind != .initial, pendingTone == nil, let full = validSyllables, let last = syllables.last,
+        if !forcedBreak, current.isEmpty, kind != .initial, pendingTone == nil, let full = validSyllables, let last = syllables.last,
            last.tone != nil {
             var bare = last
             bare.tone = nil
@@ -197,7 +207,7 @@ struct ZhuyinComposer {
             }
         }
         // 快速打字時拇指順便碰到空白鍵（ㄩ 就在空白鍵正上方）：ㄐ＋空白＋ㄩㄝ 還是「覺」，不是「居約」
-        if current.isEmpty, kind != .initial, pendingTone == nil, let sc = closedBySpace, sc.index == syllables.count - 1 {
+        if !forcedBreak, current.isEmpty, kind != .initial, pendingTone == nil, let sc = closedBySpace, sc.index == syllables.count - 1 {
             let last = syllables[sc.index]
             var merged = last
             merged.put(c)
@@ -215,8 +225,59 @@ struct ZhuyinComposer {
             current.maySplit = current.isSingleSymbol
             current.afterAbbreviation = current.maySplit && syllables.last.map { $0.open && $0.isBareLead } == true
         }
+        if forcedBreak && current.isEmpty { current.breakBefore = true }
         current.put(c)
         return true
+    }
+
+    // MARK: 黏在一起的兩個字（ㄕ＋ㄨ 變成 ㄕㄨ）
+
+    /// 拆開兩個字的記號（只在按鍵清單裡，使用者看不到也打不出來）
+    static let openBreak: Character = "·"
+
+    /// 在這裡切開：正在打的字先收起來（沒聲調、還是開著的），下一個注音開始新的字
+    mutating func breakOpen() {
+        guard current.hasSound, current.tone == nil, pendingTone == nil else { return }
+        finishSyllable(open: true)
+        pendingBreak = true
+    }
+
+    /// 沒打聲調時，「是」（ㄕ）後面接「無」（ㄨ）會被黏成一個字 ㄕㄨ（書）。
+    /// 回傳這種「也可能是兩個字」的音節是第幾個（照 readings 的順序）：開頭是能自己成字的聲母，後面接的也能自己開頭
+    var gluedIndices: [Int] {
+        var all = syllables
+        if current.hasSound { all.append(current) }
+        return all.indices.filter { i in
+            let s = all[i]
+            guard let first = s.initial, Syllable.selfSounding.contains(first), s.medial != nil || s.rhyme != nil else { return false }
+            if validSyllables.map({ !$0.contains(String(first)) }) ?? false { return false }
+            var rest = s
+            rest.initial = nil
+            rest.tone = nil
+            return validPrefixes?.contains(rest.reading) ?? true
+        }
+    }
+
+    /// 照順序列出按鍵，指定的音節在聲母後面切開（用來試「拆開」好不好）
+    func keys(splitting split: Set<Int>) -> [Character] {
+        var out: [Character] = []
+        var all = syllables
+        if current.hasSound || !current.isEmpty { all.append(current) }
+        for (i, s) in all.enumerated() {
+            if s.breakBefore { out.append(Self.openBreak) }
+            if split.contains(i), let first = s.initial {
+                var rest = s
+                rest.initial = nil
+                out.append(first)
+                out.append(Self.openBreak)
+                out += Array(rest.reading)
+            } else {
+                out += Array(s.reading)
+            }
+            if i < syllables.count && !s.open && s.tone == nil { out.append(Self.firstTone) }
+        }
+        if let tone = pendingTone { out.append(tone) }
+        return out
     }
 
     /// 加上這個符號還是某個字的開頭嗎（例如 ㄘ＋ㄧ 不是，ㄘ 要自己算一個字）
@@ -316,6 +377,8 @@ struct ZhuyinComposer {
             pendingTone = nil
         }
         syllables.removeFirst(min(count, syllables.count))
+        // 剩下的第一個字前面不用再切
+        if !syllables.isEmpty { syllables[0].breakBefore = false } else { current.breakBefore = false }
     }
 
     // MARK: 游標在注音中間修改（像 iPhone 內建注音：打錯一個不用整串刪掉）
@@ -327,9 +390,11 @@ struct ZhuyinComposer {
     var keys: [Character] {
         var out: [Character] = []
         for s in syllables {
+            if s.breakBefore { out.append(Self.openBreak) }
             out += Array(s.reading)
             if !s.open && s.tone == nil { out.append(Self.firstTone) }
         }
+        if current.breakBefore && !current.isEmpty { out.append(Self.openBreak) }
         out += Array(current.reading)
         if let tone = pendingTone { out.append(tone) }
         return out
@@ -337,7 +402,7 @@ struct ZhuyinComposer {
 
     /// 給人看的按鍵清單：一聲顯示成空格
     static func display(_ keys: ArraySlice<Character>) -> String {
-        String(keys.map { $0 == firstTone ? " " : $0 })
+        String(keys.compactMap { $0 == firstTone ? " " : $0 == openBreak ? nil : $0 })
     }
 
     /// 改過按鍵清單之後，從頭重新打一次
@@ -348,7 +413,7 @@ struct ZhuyinComposer {
         validPrefixes = prefixes
         validSyllables = full
         for k in keys {
-            if k == Self.firstTone { confirmSyllable() } else { input(k) }
+            if k == Self.firstTone { confirmSyllable() } else if k == Self.openBreak { breakOpen() } else { input(k) }
         }
     }
 
@@ -356,6 +421,7 @@ struct ZhuyinComposer {
         syllables = []
         current = Syllable()
         pendingTone = nil
+        pendingBreak = false
     }
 
     private mutating func finishSyllable(open: Bool = false) {

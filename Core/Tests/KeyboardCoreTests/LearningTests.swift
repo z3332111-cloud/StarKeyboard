@@ -38,6 +38,19 @@ final class LearningTests: XCTestCase {
         session(e, keys, context: context).candidates.first?.text ?? ""
     }
 
+    /// 使用者回報「記不住打過的詞」：每次送出整句都會自動記，紀錄滿了以後，自己點選過的詞也被擠掉。
+    /// 現在自己點的最後才丟
+    func testChosenWordsSurviveWhenLearningIsFull() {
+        let m = UserPhraseModel(fileURL: nil)
+        m.entryLimit = 40
+        m.record(reading: "ㄒㄧㄚˋ-ㄒㄧㄚˋ", phrase: "夏夏", chosen: true)
+        for i in 0..<200 {
+            m.record(reading: "ㄅㄚ-ㄅㄚ\(i)", phrase: "自動\(i)")
+        }
+        XCTAssertTrue(m.hasExact(reading: "ㄒㄧㄚˋ-ㄒㄧㄚˋ", phrase: "夏夏"))
+        XCTAssertFalse(m.hasExact(reading: "ㄅㄚ-ㄅㄚ0", phrase: "自動0"))
+    }
+
     func testNameLearnedAfterTwoTimes() throws {
         let e = try engine()
         for (keys, label) in [("ㄒㄧㄚˋㄒㄧㄚˋ", "有聲調"), ("ㄒㄧㄚㄒㄧㄚ", "沒聲調")] {

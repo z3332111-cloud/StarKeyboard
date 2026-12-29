@@ -60,11 +60,44 @@ final class ZhuyinSession {
             candidates = []
             return
         }
+        resolveGlued(engine, context: context)
         candidates = engine.candidates(for: composer.readings, before: context).compactMap { candidate in
             let text = PhoneticText.commit(candidate.text)
             guard !text.isEmpty else { return nil }
             return Candidate(text: text, span: candidate.span, kind: candidate.kind, reading: candidate.reading)
         }
+    }
+
+    /// 拆開兩個字要多好才拆（log10 分數；大約要通順 10 倍以上）。
+    /// 太小的話「看書」會變成「看是無」，太大的話「真的是無可奈何」還是「真的書可奈何」
+    static let gluedSplitCost = 1.0
+    /// 一次最多試幾個黏在一起的字
+    static let gluedLimit = 4
+
+    /// 沒打聲調時，「是」＋「無」的注音會黏成一個字 ㄕㄨ（書）。每次更新候選前，
+    /// 照「使用者真的按的鍵」重新看：哪些黏在一起的字拆開之後整句明顯比較通順，就拆開
+    /// （「真的是無可奈何」「井底之蛙」「是啊」）；不通順就照原本的（「看書」）。
+    private func resolveGlued(_ engine: ZhuyinEngine, context: String) {
+        guard cursor == nil else { return }
+        let hasBreaks = composer.keys.contains(ZhuyinComposer.openBreak)
+        guard hasBreaks || !composer.gluedIndices.isEmpty else { return }
+        var base = composer
+        base.replay(composer.keys.filter { $0 != ZhuyinComposer.openBreak })
+        var chosen = Set<Int>()
+        var best = engine.sentenceFit(base.readings, before: context)
+        for g in base.gluedIndices.prefix(Self.gluedLimit) {
+            var trial = chosen
+            trial.insert(g)
+            var c = base
+            c.replay(base.keys(splitting: trial))
+            let fit = engine.sentenceFit(c.readings, before: context)
+            if fit.errors < best.errors || (fit.errors == best.errors && fit.score > best.score + Self.gluedSplitCost) {
+                chosen = trial
+                best = fit
+            }
+        }
+        let target = base.keys(splitting: chosen)
+        if target != composer.keys { composer.replay(target) }
     }
 
     /// 注音鍵。回傳這次要送進文章的字（通常是空的；緩衝區太長時是前面那段中文）。
@@ -158,7 +191,7 @@ final class ZhuyinSession {
         if let prev = lastWord, lastContext.hasSuffix(prev.text), prev.offTop || offTop,
            prev.text.count + text.count <= 3, min(prev.text.count, text.count) == 1 {
             let joined = (prev.readings + readings, prev.text + text)
-            engine?.learn(readings: joined.0, text: joined.1)
+            engine?.learn(readings: joined.0, text: joined.1, chosen: true)
             lastWord = (joined.0, joined.1, true)
         } else {
             lastWord = (readings, text, offTop)
@@ -220,7 +253,7 @@ final class ZhuyinSession {
         }
         if !learn { explicitOnly = false }
         if c.kind != .literal && c.kind != .raw && !text.isEmpty {
-            if learn || c.kind == .phrase || sentenceOK { engine?.learn(readings: used, text: text) }
+            if learn || c.kind == .phrase || sentenceOK { engine?.learn(readings: used, text: text, chosen: learn) }
             // 一個一個字選出來的詞：先記著，整串打完再把整個詞記起來（下次直接出現）
             picks.append((used, text))
         } else {
@@ -233,7 +266,7 @@ final class ZhuyinSession {
             let all = picks.flatMap { $0.readings }
             let word = picks.map { $0.text }.joined()
             if picks.count > 1 {
-                engine?.learn(readings: all, text: word)
+                engine?.learn(readings: all, text: word, chosen: explicitOnly)
             }
             if explicitOnly && !picks.isEmpty && all.count == word.count {
                 joinWithPrevious(readings: all, text: word)
