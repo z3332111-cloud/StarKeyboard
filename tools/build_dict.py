@@ -32,6 +32,7 @@ SLANG_SCORE = float(os.environ.get("SLANG_SCORE", "-5.0"))
 SLANG_PHRASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slang_phrases.txt")
 PEOPLE_NAMES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "people_names.txt")
 PEOPLE_SCORE = -6.5
+OBSCURE_SCORE = -7.0
 PROPER_NOUNS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proper_nouns.txt")
 
 INITIALS = {
@@ -182,6 +183,17 @@ def main(src, dst, opencc):
     db.execute("CREATE INDEX idx_plain ON phrases(plain, score DESC)")
     db.execute("CREATE INDEX idx_abbr ON phrases(abbr, score DESC)")
     db.execute("CREATE INDEX idx_phrase ON phrases(phrase)")
+    # 冷僻詞表（兩個字以上、每個讀音的分數都在 -7.0 以下）：沒完整打出注音時不列，完整注音照常。
+    # 只存表、不整張讀進鍵盤記憶體（三萬多筆），鍵盤要判斷時用主鍵查
+    phrase_best = {}
+    for (reading, phrase), score in best.items():
+        if len(phrase) >= 2 and score > phrase_best.get(phrase, -99):
+            phrase_best[phrase] = score
+    obscure = sorted(p for p, sc in phrase_best.items() if sc < OBSCURE_SCORE)
+    db.execute("CREATE TABLE obscure(phrase TEXT PRIMARY KEY) WITHOUT ROWID")
+    db.executemany("INSERT INTO obscure(phrase) VALUES (?)", [(p,) for p in obscure])
+    print("冷僻詞 %d 筆" % len(obscure))
+
     # 機關、地名表：只打聲母時沒選過的排在一般詞後面（不降分，完整打注音照常）
     proper = set()
     if os.path.exists(PROPER_NOUNS):

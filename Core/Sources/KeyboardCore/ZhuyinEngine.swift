@@ -676,14 +676,14 @@ final class ZhuyinEngine {
                 if k == n { exact.append(item) } else { shorter.append(item) }
             }
         }
-        // 簡拼（ㄏㄍㄩ）時沒打過的人名不列：使用者回報「常常出現公眾人物人名」。完整打注音還是找得到，打過一次就會記住
-        // （ㄐㄐㄧㄨ → 賈靜雯 這種只打一部分的也算）
-        func nameGuess(_ item: Ranked) -> Bool {
-            readings.prefix(item.span).contains(where: Self.isShortcut) &&
-                unwantedName(item.text, reading: Self.learnKey(readings.prefix(item.span)))
+        // 沒完整打出注音（只打聲母、或是把一個音拆成兩個字）時，人名、機關、地名、冷僻詞都不列。
+        // 使用者：這些平常不會用簡拼打，要用的時候會打完整注音（聲調可打可不打）。選過一次就會出來
+        func partialGuess(_ item: Ranked) -> Bool {
+            let partial = item.text.count > item.span || readings.prefix(item.span).contains(where: { Self.isBareInitial($0, in: readings) })
+            return partial && hiddenUntilTyped(item.text, reading: Self.learnKey(readings.prefix(item.span)))
         }
-        exact.removeAll(where: nameGuess)
-        shorter.removeAll(where: nameGuess)
+        exact.removeAll(where: partialGuess)
+        shorter.removeAll(where: partialGuess)
         exact = sorted(exact, readings: readings, initials: initials)
         shorter = sorted(shorter, readings: readings, initials: initials)
         if n == 1 { exact = promoteContext(exact, readings: readings, context: context) }
@@ -723,6 +723,20 @@ final class ZhuyinEngine {
         } else if n > 1 {
             sentence = composedSentence(readings)
             guessedSentence = initials && n >= Self.guessedSentenceLength
+        }
+        // 整句是斷詞湊出來的、又有只打聲母的音：句子裡有沒完整打出來的人名、機關、地名、冷僻詞，就不列這個句子
+        // （ㄌㄈㄩ 會湊出「立法院」）
+        if !sentence.isEmpty, n > 1, readings.contains(where: { Self.isBareInitial($0, in: readings) }),
+           !exact.contains(where: { $0.text == sentence }) {
+            let parts = segmentation(of: readings, contextual: true)
+            for (i, part) in parts.enumerated() where part.text.count >= 2 {
+                let end = i + 1 < parts.count ? parts[i + 1].start : readings.count
+                guard part.start < end, end <= readings.count else { continue }
+                if hiddenUntilTyped(part.text, reading: Self.learnKey(readings[part.start..<end])) {
+                    sentence = ""
+                    break
+                }
+            }
         }
         var out: [Candidate] = []
         var listed = Set<String>()
@@ -795,11 +809,15 @@ final class ZhuyinEngine {
         return out.filter { !$0.text.isEmpty && !PhoneticText.containsPhonetic($0.text) }
     }
 
-    /// 只打了聲母（ㄐ）或是簡拼拆開的音（ㄎㄞ~ → 可愛）：不是完整打出來的字
-    static func isShortcut(_ reading: String) -> Bool {
-        if reading.contains("~") { return true }
-        let core = (reading.split(separator: "|").first ?? "").filter { $0 != "*" && !Bopomofo.tones.contains($0) }
-        return core.count == 1 && Bopomofo.initials.contains(core.first!)
+    /// 只打了聲母（ㄐ）：不是完整打出來的字。
+    /// ㄓㄔㄕㄖㄗㄘㄙ 自己就是一個字（之、吃、是）：打了聲調、或是前後有完整打的音（ㄊㄞㄅㄟㄕ → 台北市）就算完整；
+    /// 整串都只打聲母（ㄓㄧㄩ）才當成簡拼
+    static func isBareInitial(_ reading: String, in readings: [String]) -> Bool {
+        let head = reading.split(separator: "|").first ?? ""
+        if head.contains(where: { Bopomofo.tones.contains($0) }) { return false }
+        let core = head.filter { $0 != "*" && $0 != "~" }
+        guard core.count == 1, let c = core.first, Bopomofo.initials.contains(c) else { return false }
+        return !Syllable.selfSounding.contains(c) || isInitialsQuery(readings)
     }
 
     /// 這個讀音照打（不猜錯鍵）查得到這個詞：字典裡的詞，或是學過的
@@ -821,10 +839,12 @@ final class ZhuyinEngine {
     /// 字典有人名表（新字典才有）
     var knowsPeople: Bool { !index.people.isEmpty }
 
-    /// 人名、而且使用者沒選過（任何讀音都算）
-    private func unwantedName(_ text: String, reading: String) -> Bool {
-        index.people.contains(text) && userModel.preference(reading: reading, phrase: text).count == 0 &&
-            !userModel.hasLearned(phrase: text)
+    /// 沒完整打出注音時不列的詞：人名、機關、地名、冷僻詞（兩個字以上、分數在最低那幾級），而且使用者沒選過
+    /// 冷僻詞是字典打包時挑的（每個讀音的原始分數都在 -7.0 以下：老規矩、回饋性、可哀；常用成語都在 -6.7 以上）。
+    /// 不能用候選上的分數判斷：只打聲母時那個分數已經扣過（珍珠奶茶會被當成冷僻詞）
+    private func hiddenUntilTyped(_ text: String, reading: String) -> Bool {
+        let hidden = index.people.contains(text) || index.proper.contains(text) || (text.count >= 2 && index.isObscure(text))
+        return hidden && userModel.preference(reading: reading, phrase: text).count == 0 && !userModel.hasLearned(phrase: text)
     }
 
     /// 只打聲母時，幾個音以上硬湊的句子不放第一個
@@ -856,11 +876,6 @@ final class ZhuyinEngine {
             if pa.count != pb.count { return pa.count > pb.count }
             if pa.recency != pb.recency { return pa.recency > pb.recency }
             if initials {
-                // 只打聲母時，沒選過的機關、地名一律排在一般詞後面（使用者：這些平常不會用簡拼打，
-                // 要用的時候會打完整注音，有沒有聲調都可以）。完整注音不受影響，也不是刪掉
-                let properA = pa.count == 0 && index.proper.contains(a.text)
-                let properB = pb.count == 0 && index.proper.contains(b.text)
-                if properA != properB { return properB }
                 let rareA = pa.count == 0 && a.score < Self.initialsRareScore
                 let rareB = pb.count == 0 && b.score < Self.initialsRareScore
                 if rareA != rareB { return rareB }
@@ -981,7 +996,7 @@ final class ZhuyinEngine {
         }
         var extras: [Candidate] = []
         for item in pool {
-            if unwantedName(item.text, reading: item.reading) { continue }
+            if hiddenUntilTyped(item.text, reading: item.reading) { continue }
             let picked = userModel.preference(reading: item.reading, phrase: item.text).count
             if initials && picked == 0 && item.score < Self.initialsRareScore { continue }
             guard seen.insert(item.text).inserted else { continue }

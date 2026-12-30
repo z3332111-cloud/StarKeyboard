@@ -45,6 +45,22 @@ final class PhraseIndex {
     /// 機關、地名（一千多筆）。只打聲母時沒選過的排在一般詞後面
     let proper: Set<String>
 
+    private var obscureCache: [String: Bool] = [:]
+
+    /// 冷僻詞（字典裡最低那幾級，三萬多筆，不整張放記憶體）：用主鍵查，查過的記著
+    func isObscure(_ phrase: String) -> Bool {
+        lock.lock()
+        if let known = obscureCache[phrase] { lock.unlock(); return known }
+        lock.unlock()
+        var found = false
+        db.run("SELECT 1 FROM obscure WHERE phrase = ?1", [.text(phrase)]) { _ in found = true }
+        lock.lock()
+        if obscureCache.count >= 2000 { obscureCache.removeAll() }
+        obscureCache[phrase] = found
+        lock.unlock()
+        return found
+    }
+
     // 暫存上限：超過就整個清掉重來，記憶體不會一直長
     private static let maxRows = 6000
     private static let maxLookups = 800
@@ -177,6 +193,7 @@ final class PhraseIndex {
         rowCache.removeAll()
         lookupCache.removeAll()
         ngramCache.removeAll()
+        obscureCache.removeAll()
     }
 
     // MARK: 實際去 SQLite 查

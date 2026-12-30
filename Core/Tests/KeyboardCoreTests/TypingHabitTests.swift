@@ -210,11 +210,16 @@ final class TypingHabitTests: XCTestCase {
     func testSplitReadingDoesNotPushInstitutionsAhead() throws {
         let e = try engine()
         for (keys, want, odd) in [("ㄍㄢㄐ", "感覺", "國安局"), ("ㄍㄢㄐ", "感覺", "公安局"), ("ㄍㄢㄏ", "乾旱", "國安會"),
-                                  ("ㄍㄞㄐ", "改進", "古埃及"), ("ㄍㄣㄐ", "根據", "感恩節")] {
+                                  ("ㄍㄞㄐ", "改進", "古埃及")] {
             let list = session(e, keys).candidates.map { $0.text }
             XCTAssertEqual(list.first, want, keys)
-            XCTAssertFalse(list.prefix(10).contains(odd), "\(keys) 前 10 個不該有 \(odd)")
+            // 機關、地名沒完整打出注音就不列
+            XCTAssertFalse(list.contains(odd), "\(keys) 不該有 \(odd)")
         }
+        // 一般的詞（感恩節）拆音拼出來的：排在照打的音拼出來的詞後面
+        let gen = session(e, "ㄍㄣㄐ").candidates.map { $0.text }
+        XCTAssertEqual(gen.first, "根據")
+        XCTAssertFalse(gen.prefix(5).contains("感恩節"))
         // 完整注音照樣第一個（有沒有聲調都一樣）
         XCTAssertEqual(session(e, "ㄍㄨㄛˊㄢㄐㄩˊ").candidates.first?.text, "國安局")
         XCTAssertEqual(session(e, "ㄍㄨㄛㄢㄐㄩ").candidates.first?.text, "國安局")
@@ -223,15 +228,26 @@ final class TypingHabitTests: XCTestCase {
         XCTAssertEqual(session(e, "ㄨㄢㄢ").candidates.first?.text, "晚安")
     }
 
-    /// 使用者：機關、地名平常不會用簡拼打，要用的時候會打完整注音
-    func testInstitutionsAndPlacesWaitBehindOrdinaryWordsForInitials() throws {
-        let e = try engine()
+    /// 使用者：機關、地名、冷僻詞平常不會用簡拼打，要用的時候會打完整注音（聲調可打可不打）。
+    /// 沒完整打出注音就不列；完整注音、或是選過一次，就會出來
+    func testInstitutionsPlacesAndObscureWordsNeedFullReading() throws {
+        let m = UserPhraseModel(fileURL: nil)
+        guard let url = Self.dictionaryURL(), let db = SQLiteDB(path: url.path) else { throw XCTSkip("沒有 zhuyin.sqlite") }
+        let e = ZhuyinEngine(db: db, userModel: m)
         try XCTSkipIf(!e.isNameOrPlace("立法院"), "舊字典沒有機關地名表")
-        XCTAssertEqual(session(e, "ㄌㄈㄩ").candidates.first?.text, "理髮院")
-        XCTAssertNotEqual(session(e, "ㄨㄐㄅ").candidates.first?.text, "外交部")
-        XCTAssertEqual(session(e, "ㄌㄧˋㄈㄚˇㄩㄢˋ").candidates.first?.text, "立法院")
-        XCTAssertEqual(session(e, "ㄌㄧㄈㄚㄩㄢ").candidates.first?.text, "立法院")
-        XCTAssertEqual(session(e, "ㄊㄞㄅㄟㄕ").candidates.first?.text, "台北市")
+        func list(_ keys: String) -> [String] { session(e, keys).candidates.map { $0.text } }
+        XCTAssertFalse(list("ㄌㄈㄩ").contains("立法院"))
+        XCTAssertFalse(list("ㄨㄐㄅ").contains("外交部"))
+        XCTAssertFalse(list("ㄌㄍㄐ").contains("老規矩"), "冷僻詞")
+        XCTAssertFalse(list("ㄐㄔㄐ").contains("警察局"))
+        // 完整注音（有沒有聲調都一樣）
+        XCTAssertEqual(list("ㄌㄧˋㄈㄚˇㄩㄢˋ").first, "立法院")
+        XCTAssertEqual(list("ㄌㄧㄈㄚㄩㄢ").first, "立法院")
+        XCTAssertEqual(list("ㄊㄞㄅㄟㄕ").first, "台北市")
+        XCTAssertEqual(list("ㄌㄠㄍㄨㄟㄐㄩ").first, "老規矩")
+        // 選過一次，簡拼就會出來
+        e.learn(readings: ["ㄌㄧˋ", "ㄈㄚˇ", "ㄩㄢˋ"], text: "立法院", chosen: true)
+        XCTAssertEqual(list("ㄌㄈㄩ").first, "立法院")
     }
 
     /// 亂按聲母時硬湊的句子（去冰孔子）不放第一個，也不記
