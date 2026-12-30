@@ -38,6 +38,16 @@ final class LearningTierTests: XCTestCase {
         XCTAssertEqual(session(e, "ㄐㄕ").candidates.first?.text, "教師")
     }
 
+    /// Dot 實測：完整注音選過國安局，再打 ㄍㄢㄐ（ㄍㄢ 要拆成 ㄍ＋ㄢ）只排第二。選過的要第一個
+    func testPickedSplitWordComesFirstForInitials() throws {
+        let m = UserPhraseModel(fileURL: nil)
+        let e = try engine(m)
+        let s = session(e, "ㄍㄨㄛˊㄢㄐㄩˊ")
+        guard let i = s.candidates.firstIndex(where: { $0.text == "國安局" }) else { return XCTFail("沒有國安局") }
+        _ = s.pick(i, learn: true)
+        XCTAssertEqual(session(e, "ㄍㄢㄐ").candidates.first?.text, "國安局")
+    }
+
     /// 自己按送出接受的，排在自動記的前面、自己點選的後面
     func testAcceptedSitsBetweenPickedAndAuto() {
         let m = UserPhraseModel(fileURL: nil)

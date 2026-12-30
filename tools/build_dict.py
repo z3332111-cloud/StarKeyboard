@@ -32,7 +32,7 @@ SLANG_SCORE = float(os.environ.get("SLANG_SCORE", "-5.0"))
 SLANG_PHRASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slang_phrases.txt")
 PEOPLE_NAMES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "people_names.txt")
 PEOPLE_SCORE = -6.5
-OBSCURE_SCORE = -7.0
+OBSCURE_SCORE = -7.1
 PROPER_NOUNS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proper_nouns.txt")
 
 INITIALS = {
@@ -183,7 +183,7 @@ def main(src, dst, opencc):
     db.execute("CREATE INDEX idx_plain ON phrases(plain, score DESC)")
     db.execute("CREATE INDEX idx_abbr ON phrases(abbr, score DESC)")
     db.execute("CREATE INDEX idx_phrase ON phrases(phrase)")
-    # 冷僻詞表（兩個字以上、每個讀音的分數都在 -7.0 以下）：沒完整打出注音時不列，完整注音照常。
+    # 冷僻詞表（兩個字以上、每個讀音的分數都在 -7.1 以下；-7.04 那一級有理髮院、老規矩這類日常詞，不算）：沒完整打出注音時不列，完整注音照常。
     # 只存表、不整張讀進鍵盤記憶體（三萬多筆），鍵盤要判斷時用主鍵查
     phrase_best = {}
     for (reading, phrase), score in best.items():

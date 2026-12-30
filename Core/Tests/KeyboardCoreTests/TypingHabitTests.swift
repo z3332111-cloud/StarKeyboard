@@ -216,10 +216,14 @@ final class TypingHabitTests: XCTestCase {
             // 機關、地名沒完整打出注音就不列
             XCTAssertFalse(list.contains(odd), "\(keys) 不該有 \(odd)")
         }
-        // 一般的詞（感恩節）拆音拼出來的：排在照打的音拼出來的詞後面
+        // 一般的詞（感恩節）拆音拼出來的：拿掉拆音加分，照原本多常用插進照打的詞裡，不是全部丟到最後
         let gen = session(e, "ㄍㄣㄐ").candidates.map { $0.text }
         XCTAssertEqual(gen.first, "根據")
-        XCTAssertFalse(gen.prefix(5).contains("感恩節"))
+        XCTAssertEqual(Array(gen.prefix(3)), ["根據", "跟進", "根基"], "前三個照打的詞不被拆音詞擠掉")
+        XCTAssertTrue(gen.prefix(10).contains("感恩節"), "\(gen.prefix(10))")
+        // Dot 實測：洗衣店（ㄒㄧㄉ）、吃晚餐（ㄔㄨㄘ）以前被排到第 84、25 名
+        XCTAssertTrue(session(e, "ㄒㄧㄉ").candidates.prefix(10).contains { $0.text == "洗衣店" })
+        XCTAssertTrue(session(e, "ㄔㄨㄘ").candidates.prefix(10).contains { $0.text == "吃晚餐" })
         // 完整注音照樣第一個（有沒有聲調都一樣）
         XCTAssertEqual(session(e, "ㄍㄨㄛˊㄢㄐㄩˊ").candidates.first?.text, "國安局")
         XCTAssertEqual(session(e, "ㄍㄨㄛㄢㄐㄩ").candidates.first?.text, "國安局")
@@ -238,7 +242,10 @@ final class TypingHabitTests: XCTestCase {
         func list(_ keys: String) -> [String] { session(e, keys).candidates.map { $0.text } }
         XCTAssertFalse(list("ㄌㄈㄩ").contains("立法院"))
         XCTAssertFalse(list("ㄨㄐㄅ").contains("外交部"))
-        XCTAssertFalse(list("ㄌㄍㄐ").contains("老規矩"), "冷僻詞")
+        // 理髮院、老規矩是語料最少那一級（-7.04），但是日常會用：不算冷僻（Dot 實測回報）
+        XCTAssertTrue(list("ㄌㄈㄩ").prefix(5).contains("理髮院"))
+        XCTAssertTrue(list("ㄌㄍㄐ").prefix(10).contains("老規矩"))
+        XCTAssertFalse(list("ㄉㄕㄏ").contains("淡水河"), "台灣地名開頭的河")
         XCTAssertFalse(list("ㄐㄔㄐ").contains("警察局"))
         XCTAssertFalse(list("ㄓㄧㄩ").contains("眾議員"))
         // 完整注音（有沒有聲調都一樣）

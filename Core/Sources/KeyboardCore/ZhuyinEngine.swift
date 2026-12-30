@@ -686,21 +686,32 @@ final class ZhuyinEngine {
         exact = sorted(exact, readings: readings, initials: initials)
         shorter = sorted(shorter, readings: readings, initials: initials)
         if n == 1 { exact = promoteContext(exact, readings: readings, context: context) }
-        // 拆音（ㄍㄢㄐ 的 ㄍㄢ 拆成 ㄍ＋ㄢ → 國安局）只在照打的音拼不出常用詞時才往前排：
-        // 照打的音就有「感覺、乾淨、趕緊」時，沒選過的拆音長詞排在這些詞後面、單字前面（還找得到，不是刪掉）
-        // 比的是拆音詞「沒加拆音分」的原本分數：你好可愛（聊天常用句）比照打拼出來的詞常用，照樣排前面。
-        // 只打一個音（ㄎㄞ → 可愛）後面另外處理
-        var splitLate: [Ranked] = []
+        // 拆音（ㄍㄢㄐ 的 ㄍㄢ 拆成 ㄍ＋ㄢ → 感恩節）只在照打的音拼不出常用詞時才加分往前排。
+        // 照打的音就有「感覺、乾淨、趕緊」時，沒選過的拆音長詞讓前三個照打的詞先排
+        // （洗衣店、吃晚餐常用，不能丟到二、三十名後面；但也不能一整排都是拆音詞）。
+        // 你好可愛（聊天常用句）原本就比照打拼出來的詞常用，照樣排前面。只打一個音（ㄎㄞ → 可愛）後面另外處理
         if n > 1, readings.contains(where: { $0.contains("~") }),
            let fit = exact.filter({ $0.corrections == 0 && $0.text.count == n && $0.score > Self.naturalFitScore })
             .map(\.score).max() {
             let late = exact.filter {
-                $0.text.count > $0.span && $0.score - Self.splitBonus < fit && !userPicked($0, readings: readings)
+                $0.corrections == 0 && $0.text.count > $0.span && $0.score - Self.splitBonus < fit && !userPicked($0, readings: readings)
             }
             if !late.isEmpty {
                 let lateTexts = Set(late.map { $0.text })
                 exact.removeAll { lateTexts.contains($0.text) && $0.text.count > $0.span }
-                splitLate = late
+                // 前三個照打的詞（學過的再往前）一定先排；拆音詞照加分後的分數插在後面，
+                // 但最多 splitLateKept 個這樣插，其他的拿掉拆音加分、照原本多常用排（不會一整排都是拆音詞）
+                let learnedLead = exact.prefix { userPicked($0, readings: readings) }.count
+                var floor = min(learnedLead + Self.splitLateSlot, exact.count)
+                for (k, item) in late.sorted(by: { $0.score > $1.score }).enumerated() {
+                    let score = k < Self.splitLateKept ? item.score : item.score - Self.splitBonus
+                    let byScore = exact.firstIndex { other in
+                        other.corrections > 0 || (!userPicked(other, readings: readings) && other.score < score)
+                    } ?? exact.count
+                    let at = max(floor, byScore)
+                    exact.insert(item, at: at)
+                    floor = at + 1
+                }
             }
         }
 
@@ -714,7 +725,9 @@ final class ZhuyinEngine {
         if learnedCover == nil, let c = repeatedChar(readings[...]) {
             // 整串都是同一個音（ㄏㄏㄏㄏ）：哈哈哈哈，不是剛好同聲母的成語（恍恍惚惚）
             sentence = String(repeating: c, count: n)
-        } else if let cover = exact.first(where: { $0.corrections == 0 && $0.text.count == n }) {
+        } else if let cover = exact.first(where: { $0.corrections == 0 &&
+                    ($0.text.count == n || ($0.span == n && preference(of: $0, readings: readings).count > 0)) }) {
+            // 選過的拆音詞（完整注音選過國安局，再打 ㄍㄢㄐ）也算整串的詞
             sentence = cover.text
         } else if n > 1, !allTyped, let fixed = exact.first(where: { $0.corrections == 1 && $0.text.count == n }) {
             // 打出來的音拼不成詞，但改掉一個按到旁邊的鍵就是一個詞（ㄋㄜˇㄞˋ → 可愛）：比單字硬湊的句子可靠
@@ -745,7 +758,7 @@ final class ZhuyinEngine {
         }
         // 第二個開始先放自己選過的字詞（單字、雙字詞），完整符合的詞（成語）還是第一個
         func picked(_ item: Ranked) -> Bool {
-            item.corrections == 0 && userModel.preference(reading: Self.learnKey(readings.prefix(item.span)), phrase: item.text).count > 0
+            item.corrections == 0 && preference(of: item, readings: readings).count > 0
         }
         // 只打一個音節時，學過的字本來就排最前面
         if n > 1 {
@@ -762,12 +775,12 @@ final class ZhuyinEngine {
         // 使用者回報展開一大片「怪怪的東西」：只留整串都對得上的幾個，只對到前半段的猜錯詞不列
         let typedWord = allTyped && exact.contains { $0.corrections == 0 && $0.text.count == n }
         let ordered = allTyped
-            ? exact.filter { $0.corrections == 0 } + splitLate + shorter.filter { $0.corrections == 0 } +
+            ? exact.filter { $0.corrections == 0 } + shorter.filter { $0.corrections == 0 } +
               (typedWord ? Array(exact.filter { $0.corrections > 0 }.prefix(Self.typoGuessLimit))
                          : exact.filter { $0.corrections > 0 } + shorter.filter { $0.corrections > 0 && $0.text.count == $0.span }
                                                                     .prefix(Self.typoGuessLimit * 2))
             : exact + shorter
-        for item in (allTyped ? ordered : ordered + splitLate) where listed.insert(item.text).inserted {
+        for item in ordered where listed.insert(item.text).inserted {
             out.append(Candidate(text: item.text, span: item.span, kind: .phrase))
         }
         // 硬湊的句子放第二個：第一個是對得上的詞（空白先送出那個詞，剩下的再選），想要整句也還在旁邊
@@ -831,8 +844,27 @@ final class ZhuyinEngine {
 
     /// 使用者照這段讀音選過這個詞（任何讀音選過也算）
     private func userPicked(_ item: Ranked, readings: [String]) -> Bool {
-        userModel.preference(reading: Self.learnKey(readings.prefix(item.span)), phrase: item.text).count > 0 ||
-            userModel.hasLearned(phrase: item.text)
+        preference(of: item, readings: readings).count > 0 || userModel.hasLearned(phrase: item.text)
+    }
+
+    /// 這個候選選過的情形。拆音拼出來的（ㄍㄢㄐ → 國安局）用拆開的讀音（ㄍ-ㄢ-ㄐ）查：
+    /// 用完整注音選過國安局，記下的簡拼是 ㄍ*-ㄢ*-ㄐ*，用沒拆的 ㄍㄢ*-ㄐ* 查不到
+    private func preference(of item: Ranked, readings: [String]) -> UserPhraseModel.Preference {
+        let typed = Array(readings.prefix(item.span))
+        let direct = userModel.preference(reading: Self.learnKey(typed), phrase: item.text)
+        guard direct.count == 0, item.text.count > item.span else { return direct }
+        var extra = item.text.count - item.span
+        var parts: [String] = []
+        for r in typed {
+            if extra > 0, let split = Self.splitAbbreviation(r), split.count > 1 {
+                parts += split
+                extra -= split.count - 1
+            } else {
+                parts.append(r.hasSuffix("~") ? String(r.dropLast()) : r)
+            }
+        }
+        guard extra == 0, parts.count == item.text.count else { return direct }
+        return userModel.preference(reading: Self.learnKey(parts), phrase: item.text)
     }
 
     /// 字典有人名表（新字典才有）
@@ -851,6 +883,10 @@ final class ZhuyinEngine {
 
     /// 照打的音拼出來的詞，分數高過這裡就算「一般會用的詞」（乾旱 -6.4、感覺 -3.5；罕用詞多在 -7.5 以下）
     static let naturalFitScore = -7.0
+    /// 拆音長詞前面一定先排幾個照打的詞（學過的不算）
+    static let splitLateSlot = 3
+    /// 拆音長詞最多幾個照加分後的分數排，其他的照原本多常用排
+    static let splitLateKept = 4
 
     /// 音都打對時，最多列幾個「猜按錯鍵」的詞
     static let typoGuessLimit = 3
@@ -860,10 +896,8 @@ final class ZhuyinEngine {
 
     private func sorted(_ items: [Ranked], readings: [String], initials: Bool) -> [Ranked] {
         items.sorted { a, b in
-            let keyA = Self.learnKey(readings.prefix(a.span))
-            let keyB = Self.learnKey(readings.prefix(b.span))
-            let pa = userModel.preference(reading: keyA, phrase: a.text)
-            let pb = userModel.preference(reading: keyB, phrase: b.text)
+            let pa = preference(of: a, readings: readings)
+            let pb = preference(of: b, readings: readings)
             // 帶 ~ 的音節本來就可能是兩個字（ㄎㄞ → 可愛），這種拆法要照分數排，不能當成「比較長的預測」。
             if !readings.contains(where: { $0.contains("~") }) {
                 let fitA = a.text.count == a.span
