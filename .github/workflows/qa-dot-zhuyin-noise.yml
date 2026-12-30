@@ -93,7 +93,7 @@ jobs:
           if [ "$QA_VARIANT" = patched ]; then PACKAGE_ROOT=patch-source/Core; fi
           swift test --package-path "$PACKAGE_ROOT" --filter DotCrossReviewTests 2>&1 | tee "$RUNNER_TEMP/qa-cross-review.log"
           test -s "$QA_EXTRA_PATH"
-          grep -E '^QA_EXTRA[[:space:]]+(learn-zhuyin|learn-pinyin|sentence|summary)' "$QA_EXTRA_PATH"
+          grep -E '^QA_EXTRA[[:space:]]+(learn-zhuyin|learn-pinyin|sentence|performance|summary)' "$QA_EXTRA_PATH"
       - name: Run independent learning safety regression on the patched engine
         if: matrix.variant == 'patched' && success()
         run: |

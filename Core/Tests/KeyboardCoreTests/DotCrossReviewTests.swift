@@ -85,7 +85,7 @@ final class DotCrossReviewTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at:dir) }
             let file = dir.appendingPathComponent("learned-pinyin.json")
             let model = UserPhraseModel(fileURL:file)
-            let eng = ZhuyinEngine(index:index,userModel:model)
+            let eng = ZhuyinEngine(index:index,userModel:model,column:"plain")
             let py = PinyinEngine(engine:eng,table:pyTable)
             let before = rank(py.candidates(for:abbreviation),word)
             let fullRank = rank(py.candidates(for:full),word)
@@ -94,10 +94,41 @@ final class DotCrossReviewTests: XCTestCase {
                 model.flushPendingWrites()
             }
             let after = rank(py.candidates(for:abbreviation),word)
-            let reloaded = PinyinEngine(engine:ZhuyinEngine(index:index,userModel:UserPhraseModel(fileURL:file)),table:pyTable)
+            let reloaded = PinyinEngine(engine:ZhuyinEngine(index:index,userModel:UserPhraseModel(fileURL:file),column:"plain"),table:pyTable)
             emit(["QA_EXTRA","learn-pinyin",word,full,abbreviation,String(before),String(fullRank),String(after),String(rank(reloaded.candidates(for:abbreviation),word))])
         }
 
+        // Engine-only timing on synthetic, fixed typing patterns (not physical iPhone UI latency).
+        let perfKeys = ["ㄍㄢㄐ","ㄏㄎㄒ","ㄋㄏ","ㄏㄏㄏㄏ","ㄨㄛㄓㄉ","ㄨㄛㄏㄎㄒ","ㄨㄛㄑㄇㄉㄌ","ㄑㄅㄎㄗ","ㄉㄏㄏㄙ","ㄓㄜㄕㄨㄛㄉㄜ","ㄎㄜㄞ","ㄇㄠㄇㄧ","ㄕㄨㄛ","ㄕㄇ","ㄓㄉ","ㄗㄐ","ㄍㄞㄐ","ㄏㄣㄢㄐㄧㄥ","ㄊㄅㄕ","ㄌㄈㄩ","ㄐㄧㄣㄊㄧㄢㄕㄨㄎㄜㄋㄞㄏㄜ"]
+        let prefixes=e.syllablePrefixes(), syllables=e.completeSyllables()
+        let inputs=perfKeys.map { keys -> [String] in
+            var c=ZhuyinComposer()
+            c.validPrefixes=prefixes
+            c.validSyllables=syllables
+            for ch in keys { c.input(ch) }
+            return c.readings
+        }
+        let pe=ZhuyinEngine(index:index,userModel:UserPhraseModel(fileURL:nil))
+        func measure(_ inputs:[[String]], cold:Bool, repeats:Int) -> [Double] {
+            var times:[Double]=[]
+            for _ in 0..<repeats {
+                for reading in inputs {
+                    if cold { pe.trimCaches() }
+                    let start=DispatchTime.now().uptimeNanoseconds
+                    _=pe.candidates(for:reading, before:"今天")
+                    let end=DispatchTime.now().uptimeNanoseconds
+                    times.append(Double(end-start)/1_000_000)
+                }
+            }
+            return times.sorted()
+        }
+        func report(_ label:String,_ times:[Double]) {
+            func p(_ q:Double)->String { String(format:"%.3f",times[Int(Double(times.count-1)*q)]) }
+            emit(["QA_EXTRA","performance",label,"n=\(times.count)","p50_ms=\(p(0.5))","p95_ms=\(p(0.95))","p99_ms=\(p(0.99))","max_ms=\(p(1.0))"])
+        }
+        report("cold",measure(inputs,cold:true,repeats:3))
+        _=measure(inputs,cold:false,repeats:1)
+        report("warm",measure(inputs,cold:false,repeats:12))
         XCTAssertGreaterThan(known,75)
         emit(["QA_EXTRA","summary","known=\(known)","rows=\(out.count)"])
         let output = try XCTUnwrap(ProcessInfo.processInfo.environment["QA_EXTRA_PATH"])
