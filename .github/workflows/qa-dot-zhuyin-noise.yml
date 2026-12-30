@@ -20,7 +20,7 @@ jobs:
       - name: Check out the tested fix for its updated dictionary
         uses: actions/checkout@v4
         with:
-          ref: bcc562ca2b39afac18d5f41b9ec57fbcc8974772
+          ref: 85669aad77c43ee0f7c7041c28a2a7e396644dc2
           path: patch-source
       - name: Build production dictionaries from the same upstream inputs
         run: |
@@ -56,7 +56,7 @@ jobs:
         if: matrix.variant == 'patched'
         uses: actions/checkout@v4
         with:
-          ref: bcc562ca2b39afac18d5f41b9ec57fbcc8974772
+          ref: 85669aad77c43ee0f7c7041c28a2a7e396644dc2
           path: patch-source
       - name: Select Xcode used in existing CI
         run: |
@@ -100,6 +100,23 @@ jobs:
           set -o pipefail
           export TYPING_DICTIONARY="$RUNNER_TEMP/qa-dictionaries/patched.sqlite"
           swift test --package-path patch-source/Core --filter Learning 2>&1 | tee "$RUNNER_TEMP/qa-learning.log"
+      - name: Check out pre-cache engine for same-runner comparison
+        if: matrix.variant == 'patched' && success()
+        uses: actions/checkout@v4
+        with:
+          ref: bcc562ca2b39afac18d5f41b9ec57fbcc8974772
+          path: pre-cache-source
+      - name: Paired pre-cache measurement on same Mac and identical dictionary
+        if: matrix.variant == 'patched' && success()
+        run: |
+          set -o pipefail
+          cp Core/Tests/KeyboardCoreTests/DotCandidateNoiseAuditTests.swift Core/Tests/KeyboardCoreTests/DotCrossReviewTests.swift pre-cache-source/Core/Tests/KeyboardCoreTests/
+          export TYPING_DICTIONARY="$RUNNER_TEMP/qa-dictionaries/patched.sqlite"
+          export QA_EXTRA_PATH="$RUNNER_TEMP/qa-cross-review-pre-cache.tsv"
+          swift test --package-path pre-cache-source/Core --filter DotCrossReviewTests 2>&1 | tee "$RUNNER_TEMP/qa-cross-review-pre-cache.log"
+          grep -E '^QA_EXTRA[[:space:]]+performance' "$QA_EXTRA_PATH"
+          diff -u <(grep -v '^QA_EXTRA[[:space:]]*performance' "$QA_EXTRA_PATH") <(grep -v '^QA_EXTRA[[:space:]]*performance' "$RUNNER_TEMP/qa-cross-review.tsv") > "$RUNNER_TEMP/qa-cache-output.diff" || true
+          if [ -s "$RUNNER_TEMP/qa-cache-output.diff" ]; then cat "$RUNNER_TEMP/qa-cache-output.diff"; else echo "QA_CACHE_OUTPUT_IDENTICAL"; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -110,5 +127,8 @@ jobs:
             ${{ runner.temp }}/qa-learning.log
             ${{ runner.temp }}/qa-cross-review.log
             ${{ runner.temp }}/qa-cross-review.tsv
+            ${{ runner.temp }}/qa-cross-review-pre-cache.tsv
+            ${{ runner.temp }}/qa-cross-review-pre-cache.log
+            ${{ runner.temp }}/qa-cache-output.diff
           retention-days: 14
           if-no-files-found: warn
