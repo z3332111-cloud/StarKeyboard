@@ -20,6 +20,41 @@ final class TypingHabitTests: XCTestCase {
         return s
     }
 
+    /// ↵ 完整路徑：自己挑過的詞，存檔、鍵盤重新開始後再打一次，按 ↵ 送出的就是它，而且和候選第一個一樣
+    func testReturnKeySendsThePickedWordAfterReopening() throws {
+        guard let dict = Self.dictionaryURL() else { throw XCTSkip("沒有 zhuyin.sqlite") }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("learned.json")
+        func open() throws -> ZhuyinEngine {
+            ZhuyinEngine(db: try XCTUnwrap(SQLiteDB(path: dict.path)), userModel: UserPhraseModel(fileURL: file))
+        }
+        let typed = ["ㄨㄛㄏㄎㄒ", "ㄐㄊㄨㄢ", "ㄕˋㄕˋ", "ㄒㄧㄤㄧㄠ", "ㄏㄎㄞ", "ㄓㄉㄠ", "ㄇㄊㄧㄢ", "ㄋㄏㄠ"]
+        var picked: [String: String] = [:]
+        let first = try open()
+        for keys in typed {
+            let s = session(first, keys)
+            let full = s.composer.readings.count
+            // 不是第一個、整段的候選
+            guard let i = s.candidates.indices.dropFirst().first(where: { s.candidates[$0].span == full && s.candidates[$0].text.count == full }) else { continue }
+            picked[keys] = s.candidates[i].text
+            _ = s.pick(i, learn: true)
+        }
+        XCTAssertGreaterThanOrEqual(picked.count, 6, "\(picked)")
+        let again = try open()
+        for (keys, want) in picked.sorted(by: { $0.key < $1.key }) {
+            let s = session(again, keys)
+            let shown = s.candidates.first?.text
+            XCTAssertEqual(s.commitAll(), want, keys)
+            XCTAssertEqual(shown, want, keys)
+        }
+        // 按 ↵ 不會把它的等級弄低：再開一次還是第一個
+        let third = try open()
+        for (keys, want) in picked { XCTAssertEqual(session(third, keys).candidates.first?.text, want, keys) }
+        print("RETURN picked: \(picked)")
+    }
+
     /// 單獨打的韻母（ㄢ）是完整的字「安」，前面的 ㄨㄢ 不能被當成兩個字的簡拼
     func testBareRhymeIsAWholeSyllable() throws {
         let e = try engine()
