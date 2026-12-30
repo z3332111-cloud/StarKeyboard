@@ -1944,7 +1944,7 @@ final class KeyboardViewController: UIInputViewController {
                 self?.feedback()
                 self?.output(s)
             }
-            p.onCopySticker = { [weak self] url in self?.copySticker(url) }
+            p.onCopySticker = { [weak self] url, size in self?.copySticker(url, size: size) }
             p.onAdd = { [weak self, weak p] option in
                 self?.stickerFolderForAdd = p?.currentFolder
                 self?.addEmoticon(option)
@@ -2544,13 +2544,14 @@ final class KeyboardViewController: UIInputViewController {
         refreshTopBar()
     }
 
-    private func copySticker(_ url: URL) {
+    private func copySticker(_ url: URL, size: Int? = nil) {
         guard hasFullAccess else {
             toast("要先開啟「允許完整取用」")
             return
         }
         // 照設定的大小重新縮一次（以前直接拿格子裡的小縮圖，貼出去會糊），用 PNG 保留透明背景
-        let side = StickerTools.sizes[settings.stickerSize].side
+        let pick = min(max(size ?? settings.stickerSize, 0), StickerTools.sizes.count - 1)
+        let side = StickerTools.sizes[pick].side
         // Discord 用：複製成 GIF（只放 GIF，App 才不會挑到 PNG 又壓成白底 JPG）；GIF 做不出來就照常用 PNG
         if settings.stickerGif, let gif = StickerTools.gifForSending(url: url, side: side) {
             UIPasteboard.general.setItems([["com.compuserve.gif": gif]])
@@ -2562,7 +2563,7 @@ final class KeyboardViewController: UIInputViewController {
             UIPasteboard.general.setItems([["public.png": png]])
         }
         settings.lastPasteboardChange = UIPasteboard.general.changeCount
-        toast("已複製貼圖！在輸入框長按「貼上」")
+        toast(size == nil ? "已複製貼圖！在輸入框長按「貼上」" : "已複製\(StickerTools.sizes[pick].title)張貼圖！在輸入框長按「貼上」")
     }
 
     // MARK: - 主題與背景

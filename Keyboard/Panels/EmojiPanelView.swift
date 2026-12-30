@@ -28,8 +28,8 @@ final class EmojiPanelView: UIView {
     }
 
     var onInsert: ((String) -> Void)?
-    /// 點了貼圖：交出貼圖的檔案，照設定的大小複製
-    var onCopySticker: ((URL) -> Void)?
+    /// 點了貼圖：交出貼圖的檔案和這次的大小（nil＝照設定的大小）
+    var onCopySticker: ((URL, Int?) -> Void)?
     var onAdd: ((AddOption) -> Void)?
     var onBack: (() -> Void)?
     var onBackspace: (() -> Void)?
@@ -104,8 +104,13 @@ final class EmojiPanelView: UIView {
             }
         }
         grid.onDelete = { [weak self] i in self?.delete(i) }
-        grid.onLongPress = { [weak self] _ in
+        grid.onLongPress = { [weak self] i in
             guard let self = self else { return }
+            // 長按貼圖：這次要貼小、中、大（不改平常的設定），或是進入整理
+            if self.kind == .stickers, !self.grid.isEditingItems, i < self.refs.count, case .sticker(let r) = self.refs[i] {
+                self.stickerSizeSheet(r)
+                return
+            }
             switch self.tabs[self.current].content {
             case .mine, .folder: self.grid.isEditingItems.toggle()
             default: return
@@ -196,6 +201,20 @@ final class EmojiPanelView: UIView {
     }
 
     /// 整理模式點了貼圖：刪掉，或移到某個分類
+    private func stickerSizeSheet(_ ref: StickerRef) {
+        let usual = KeyboardSettings.shared.stickerSize
+        var options: [(String, (() -> Void)?)] = [("這次要貼多大？（不會改到平常的設定）", nil)]
+        for (i, size) in StickerTools.sizes.enumerated() {
+            options.append(("\(size.title)張\(i == usual ? "（平常）" : "")", { [weak self] in
+                guard let self = self, let url = self.store.stickerURL(ref) else { return }
+                self.onCopySticker?(url, i)
+            }))
+        }
+        options.append(("✏️ 整理貼圖（刪除、移到分類）", { [weak self] in self?.grid.isEditingItems = true }))
+        options.append(("取消", nil))
+        showSheet(options)
+    }
+
     private func stickerActions(_ ref: StickerRef) {
         var options: [(String, (() -> Void)?)] = []
         for name in store.stickerFolders where name != ref.category {
@@ -345,7 +364,7 @@ final class EmojiPanelView: UIView {
             onInsert?(s)
             store.pushRecent(s, kind: kind.rawValue)
         case .sticker(let r):
-            if let url = store.stickerURL(r) { onCopySticker?(url) }
+            if let url = store.stickerURL(r) { onCopySticker?(url, nil) }
         case .add:
             addMenu.isHidden = false
         }

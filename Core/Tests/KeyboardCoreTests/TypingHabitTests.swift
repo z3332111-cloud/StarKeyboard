@@ -240,6 +240,7 @@ final class TypingHabitTests: XCTestCase {
         XCTAssertFalse(list("ㄨㄐㄅ").contains("外交部"))
         XCTAssertFalse(list("ㄌㄍㄐ").contains("老規矩"), "冷僻詞")
         XCTAssertFalse(list("ㄐㄔㄐ").contains("警察局"))
+        XCTAssertFalse(list("ㄓㄧㄩ").contains("眾議員"))
         // 完整注音（有沒有聲調都一樣）
         XCTAssertEqual(list("ㄌㄧˋㄈㄚˇㄩㄢˋ").first, "立法院")
         XCTAssertEqual(list("ㄌㄧㄈㄚㄩㄢ").first, "立法院")
