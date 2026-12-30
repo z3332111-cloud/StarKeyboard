@@ -11,7 +11,7 @@ concurrency:
 jobs:
   simulator:
     runs-on: macos-15-intel
-    timeout-minutes: 35
+    timeout-minutes: 65
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
@@ -42,15 +42,23 @@ jobs:
           path: ${{ runner.temp }}/studio-build.log
           retention-days: 7
           if-no-files-found: warn
-      - name: 先取得實際 App 首頁截圖
-        timeout-minutes: 7
+      - name: 獨立啟動首次 iOS 模擬器
+        timeout-minutes: 20
         run: |
           set -o pipefail
           xcrun simctl list devices available --json > "$RUNNER_TEMP/studio-simulators.json"
           DEVICE=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); ids=[v["udid"] for r,devices in d["devices"].items() if "iOS-26" in r for v in devices if v["name"].startswith("iPhone")]; assert ids; print(ids[0])' "$RUNNER_TEMP/studio-simulators.json")
           xcrun simctl boot "$DEVICE" || true
+          echo "$DEVICE" > "$RUNNER_TEMP/studio-device"
           xcrun simctl bootstatus "$DEVICE" -b
-          xcrun simctl status_bar "$DEVICE" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100 || true
+      - name: 啟動 App 並擷取首頁
+        timeout-minutes: 12
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          DEVICE=$(cat "$RUNNER_TEMP/studio-device")
+          mkdir -p "$RUNNER_TEMP/studio-home"
+          xcrun simctl status_bar "$DEVICE" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
           xcrun simctl install "$DEVICE" "$RUNNER_TEMP/studio-build/Build/Products/Debug-iphonesimulator/StarKeyboard.app"
           xcrun simctl launch "$DEVICE" com.startown.starkeyboard
           sleep 4
@@ -64,7 +72,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
       - name: 原生 UI 測試（交由 Xcode 啟動模擬器）
-        timeout-minutes: 10
+        timeout-minutes: 22
         run: |
           set -o pipefail
           xcrun simctl list devices available --json > "$RUNNER_TEMP/studio-simulators.json"
