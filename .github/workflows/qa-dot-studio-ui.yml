@@ -11,20 +11,25 @@ concurrency:
 jobs:
   simulator:
     runs-on: macos-15-intel
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
       - uses: actions/checkout@v4
       - name: 選擇 Xcode 26.3
-        timeout-minutes: 4
+        timeout-minutes: 3
         run: |
           sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
           xcodebuild -version
-          command -v xcodegen || brew install xcodegen
-          xcodegen generate
+          curl --fail --location --retry 2 --max-time 90 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+          echo "4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-dist"
+          XCODEGEN="$RUNNER_TEMP/xcodegen-dist/xcodegen/bin/xcodegen"
+          file "$XCODEGEN"
+          "$XCODEGEN" --version
+          "$XCODEGEN" generate
       - name: 先獨立編譯原生 App 與 UI 測試
-        timeout-minutes: 10
+        timeout-minutes: 14
         run: |
           set -o pipefail
           xcodebuild build-for-testing -project StarKeyboard.xcodeproj -scheme StarKeyboardStudioUI \
@@ -37,8 +42,29 @@ jobs:
           path: ${{ runner.temp }}/studio-build.log
           retention-days: 7
           if-no-files-found: warn
+      - name: 先取得實際 App 首頁截圖
+        timeout-minutes: 7
+        run: |
+          set -o pipefail
+          xcrun simctl list devices available --json > "$RUNNER_TEMP/studio-simulators.json"
+          DEVICE=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); ids=[v["udid"] for r,devices in d["devices"].items() if "iOS-26" in r for v in devices if v["name"].startswith("iPhone")]; assert ids; print(ids[0])' "$RUNNER_TEMP/studio-simulators.json")
+          xcrun simctl boot "$DEVICE" || true
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl status_bar "$DEVICE" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100 || true
+          xcrun simctl install "$DEVICE" "$RUNNER_TEMP/studio-build/Build/Products/Debug-iphonesimulator/StarKeyboard.app"
+          xcrun simctl launch "$DEVICE" com.startown.starkeyboard
+          sleep 4
+          mkdir -p "$RUNNER_TEMP/studio-home"
+          xcrun simctl io "$DEVICE" screenshot "$RUNNER_TEMP/studio-home/00-native-home.png"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-studio-home
+          path: ${{ runner.temp }}/studio-home
+          retention-days: 7
+          if-no-files-found: warn
       - name: 原生 UI 測試（交由 Xcode 啟動模擬器）
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: |
           set -o pipefail
           xcrun simctl list devices available --json > "$RUNNER_TEMP/studio-simulators.json"
