@@ -437,6 +437,7 @@ final class KeyboardViewController: UIInputViewController {
         // App 的主題、字體、聲音分頁選好的：先套用；沒有新的就把鍵盤現在的樣子告訴 App。
         // App 選的主題／字體還在下載（或上次沒下載完）時不要回報：不然會把鍵盤「還沒換」的舊主題傳回去，App 又被換回舊的
         if !checkAppPick() && !resumePendingPick() { appPickCount = AppPick.publish(from: "keyboard") }
+        pollBackup()
         liveLookTimer?.invalidate()
         var tick = 0
         liveLookTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
@@ -444,6 +445,7 @@ final class KeyboardViewController: UIInputViewController {
             // 問剪貼簿要跨程序，會讓按鍵慢一拍：正在打字（1.5 秒內按過鍵）就先不問
             guard CACurrentMediaTime() - self.lastKeyTime > 1.5 else { return }
             tick += 1
+            self.pollBackup()
             // App 的主題分頁不用那麼即時：大約 2 秒看一次就好
             if tick % 5 == 0 { self.checkAppPick() }
             let count = LiveLook.changeCount
@@ -585,6 +587,137 @@ final class KeyboardViewController: UIInputViewController {
         return Self.pendingTheme != nil || Self.pendingFont != nil
     }
 
+    // MARK: - 全部備份（App 的「備份與搬家」）
+
+    /// 整個鍵盤共用一個：傳到一半換了畫面也接得上
+    private static var backupSide: BackupKeyboardSide?
+    private var backupTimer: Timer?
+    private static var backupDirectory: URL { Storage.directory.appendingPathComponent("backup-transfer", isDirectory: true) }
+
+    /// App 有沒有要備份或還原；正在傳的時候看快一點
+    private func pollBackup() {
+        let side: BackupKeyboardSide
+        if let s = Self.backupSide { side = s } else {
+            try? FileManager.default.removeItem(at: Self.backupDirectory)   // 上次傳到一半留下來的
+            side = BackupKeyboardSide(inbox: PasteboardBoard.fromApp, outbox: PasteboardBoard.fromKeyboard, directory: Self.backupDirectory)
+            Self.backupSide = side
+        }
+        side.host = self
+        side.poll()
+        guard side.isBusy else {
+            backupTimer?.invalidate()
+            backupTimer = nil
+            return
+        }
+        guard backupTimer == nil else { return }
+        CrashTrail.mark("開始傳備份")
+        backupTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in self?.pollBackup() }
+    }
+
+    /// 字典可能還在載入：等它好了再做（最多 20 秒）
+    private func whenEnginesReady(tries: Int = 66, _ body: @escaping (ZhuyinEngine?, ZhuyinEngine?) -> Void) {
+        if let z = engine, let p = pinyinEngine?.engine { body(z, p); return }
+        guard tries > 0 else { body(nil, nil); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.whenEnginesReady(tries: tries - 1, body) }
+    }
+
+    private func collectBackup(_ zhuyin: ZhuyinEngine, _ pinyin: ZhuyinEngine, clipboard: Bool) throws -> BackupContents {
+        var c = BackupContents()
+        let z = try zhuyin.backupLearning(), p = try pinyin.backupLearning()
+        c.add("learned.json", z.data)
+        c.add("learned-pinyin.json", p.data)
+        c.summary["words"] = z.words + p.words
+        if clipboard {
+            try c.addStored("clipboard.json")
+            c.summary["clips"] = clipStore.items.count
+        }
+        try c.addStored("shortcuts.json")
+        c.summary["shortcuts"] = shortcutStore.items.count
+        try c.addStored("emoticons.json")
+        c.summary["emoticons"] = emoStore.custom.count + emoStore.customSymbols.count
+        c.summary["stickers"] = emoStore.stickers.filter { ref in
+            emoStore.stickerURL(ref).map { c.add("stickers/" + ref.file, file: $0) } ?? false
+        }.count
+        let photos = settings.photos.filter {
+            c.add("photos/" + $0.file, file: KeyboardSettings.photoDirectory.appendingPathComponent($0.file))
+        }
+        c.add("photos.json", try JSONEncoder().encode(photos))
+        c.summary["photos"] = photos.count
+        let fonts = UserFonts.all.filter { item in
+            UserFonts.url(item.id).map { c.add(UserFonts.backupName(item), file: $0) } ?? false
+        }
+        c.add("fonts.json", try JSONEncoder().encode(fonts))
+        c.summary["fonts"] = fonts.count
+        for f in SpaceArt.backupFiles { c.add(f.name, file: f.url) }
+        c.add("settings.json", try BackupSettings.collect())
+        return c
+    }
+
+    /// 把拿出來的備份一樣一樣合併。某一樣有問題就跳過、最後說是哪一樣，其他的照樣合併
+    private func mergeBackup(_ dir: URL, _ zhuyin: ZhuyinEngine, _ pinyin: ZhuyinEngine) throws -> [String: Int] {
+        var result: [String: Int] = [:]
+        var problems: [String] = []
+        func part(_ title: String, _ file: String, _ body: (Data) throws -> Void) {
+            let url = dir.appendingPathComponent(file)
+            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            do { try body(Data(contentsOf: url)) } catch { problems.append(title) }
+        }
+        part("選字記憶", "learned.json") { result["words", default: 0] += try zhuyin.mergeLearning($0) }
+        part("拼音選字記憶", "learned-pinyin.json") { result["words", default: 0] += try pinyin.mergeLearning($0) }
+        var look: [String: Any] = [:]
+        part("設定", "settings.json") { look = try BackupSettings.decode($0) }
+        // 剪貼簿上限先照備份的（比較大才換），不然放不下
+        if let limit = look["clipLimit"] as? Int, limit > settings.clipLimit {
+            settings.clipLimit = limit
+            clipStore.limit = limit
+        }
+        look["clipLimit"] = nil
+        part("剪貼簿", "clipboard.json") {
+            let r = try clipStore.mergeBackup($0)
+            result["clips"] = r.added
+            result["skippedClips"] = r.skipped
+        }
+        part("快捷片語", "shortcuts.json") { result["shortcuts"] = try shortcutStore.mergeBackup($0) }
+        part("表符和貼圖", "emoticons.json") {
+            let r = try emoStore.mergeBackup($0, files: dir.appendingPathComponent("stickers"))
+            result["emoticons"] = r.emoticons
+            result["stickers"] = r.stickers
+        }
+        part("背景照片", "photos.json") {
+            let list = try JSONDecoder().decode([KeyboardSettings.BgPhoto].self, from: $0)
+            result["photos"] = try settings.restorePhotos(list, index: look["photoIndex"] as? Int ?? 0, from: dir.appendingPathComponent("photos"))
+        }
+        look["photoIndex"] = nil
+        part("自己的字體", "fonts.json") {
+            result["fonts"] = try UserFonts.restore(try JSONDecoder().decode([UserFonts.Item].self, from: $0), from: dir)
+        }
+        do { try SpaceArt.restore(from: dir) } catch { problems.append("空白鍵圖案") }
+        restoreLook(look)
+        guard problems.isEmpty else {
+            throw BackupFailure.message("這幾樣沒有還原：\(problems.joined(separator: "、"))。其他的都合併好了，可以再試一次。")
+        }
+        return result
+    }
+
+    /// 外觀和輸入設定換成備份裡的。主題、字體鍵盤裡還沒有就去下載（和 App 選了新主題一樣）
+    private func restoreLook(_ look: [String: Any]) {
+        guard !look.isEmpty else { return }
+        var picked: [String: Any] = [:]
+        for (key, value) in look {
+            if AppPick.keys.contains(key) { picked[key] = value } else { UserDefaults.standard.set(value, forKey: key) }
+        }
+        if let font = picked["fontID"] as? String, font.hasPrefix("user:") {
+            picked["fontID"] = nil
+            if UserFonts.url(font) != nil { settings.fontID = font }
+        }
+        applyAppPick(picked)
+        // 告訴 App 現在的樣子，不然下次打開 App 又會把舊的大小、主題傳回來
+        if hasFullAccess {
+            liveLookCount = currentLook.publish(from: "keyboard")
+            if Self.pendingTheme == nil && Self.pendingFont == nil { appPickCount = AppPick.publish(from: "keyboard") }
+        }
+    }
+
     private func applyLiveLook(_ l: LiveLook) {
         settings.heightScale = CGFloat(l.heightScale)
         settings.fontScale = CGFloat(l.fontScale)
@@ -644,6 +777,8 @@ final class KeyboardViewController: UIInputViewController {
         clipboardTimer = nil
         liveLookTimer?.invalidate()
         liveLookTimer = nil
+        backupTimer?.invalidate()
+        backupTimer = nil
         // 在鍵盤裡調過的大小也告訴 App
         if hasFullAccess { currentLook.publish(from: "keyboard") }
         for model in learningModels { model.flushPendingWrites() }
@@ -689,6 +824,7 @@ final class KeyboardViewController: UIInputViewController {
             if s.viewIsShowing { reason = "有畫面正在顯示" }
             if s.stickerBatchRunning { reason = "正在加貼圖" }
         }
+        if Self.backupSide?.isBusy == true { reason = "正在傳備份" }
         if let reason {
             CrashTrail.mark("記憶體 \(Int(mb))MB 偏高，但\(reason)，先不重新開始")
             return
@@ -3396,6 +3532,52 @@ enum DeleteChunk {
             n += 1
         }
         return max(n, 1)
+    }
+}
+
+/// App 要備份、還原時做事的人
+extension KeyboardViewController: BackupHost {
+    func makeBackup(to url: URL, clipboard: Bool, done: @escaping (Result<[String: Int], Error>) -> Void) {
+        toast("正在整理備份，先不要離開")
+        whenEnginesReady { zhuyin, pinyin in
+            guard let zhuyin, let pinyin else { done(.failure(BackupFailure.message("鍵盤的字典還沒載入好，請再試一次。"))); return }
+            let contents: BackupContents
+            do { contents = try self.collectBackup(zhuyin, pinyin, clipboard: clipboard) } catch { done(.failure(error)); return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = Result { () -> [String: Int] in
+                    try BackupArchive.write(contents.items, summary: contents.summary, app: ReleaseChecker.currentVersion, to: url)
+                    return contents.summary
+                }
+                DispatchQueue.main.async { done(result) }
+            }
+        }
+    }
+
+    func applyBackup(_ url: URL, done: @escaping (Result<[String: Int], Error>) -> Void) {
+        toast("正在還原備份，先不要離開")
+        let dir = Self.backupDirectory.appendingPathComponent("contents", isDirectory: true)
+        whenEnginesReady { zhuyin, pinyin in
+            guard let zhuyin, let pinyin else { done(.failure(BackupFailure.message("鍵盤的字典還沒載入好，請再試一次。"))); return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                try? FileManager.default.removeItem(at: dir)
+                // 整份檢查過、全部拿出來了，才開始動現在的資料
+                let ready = Result {
+                    let reader = try BackupArchive.Reader(url)
+                    try reader.verify()
+                    try reader.extractAll(to: dir)
+                }
+                DispatchQueue.main.async {
+                    let result = Result { () -> [String: Int] in
+                        try ready.get()
+                        return try self.mergeBackup(dir, zhuyin, pinyin)
+                    }
+                    try? FileManager.default.removeItem(at: dir)
+                    if case .success = result { self.toast("備份還原好了") }
+                    CrashTrail.mark("還原備份")
+                    done(result)
+                }
+            }
+        }
     }
 }
 

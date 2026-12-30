@@ -1220,6 +1220,22 @@ enum SpaceArt {
         cache = nil
     }
 
+    /// 全部備份：圖檔（沒有就是空的）
+    static var backupFiles: [(name: String, url: URL)] {
+        [("space.png", png), ("space.gif", gif)].filter { FileManager.default.fileExists(atPath: $0.1.path) }
+    }
+
+    /// 備份裡有圖才換；沒有就留著現在的
+    static func restore(from directory: URL) throws {
+        for (name, target) in [("space.gif", gif), ("space.png", png)] {
+            let file = directory.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: file.path) else { continue }
+            clear()
+            try FileManager.default.moveItem(at: file, to: target)
+            return
+        }
+    }
+
     /// 讀圖（GIF 會變成會動的圖，每格縮小到 160 像素，記憶體才不會爆）
     static func image() -> UIImage? {
         let v = version
@@ -1301,6 +1317,27 @@ enum UserFonts {
     static func remove(_ id: String) {
         try? FileManager.default.removeItem(at: file(id))
         save(all.filter { $0.id != id })
+    }
+
+    /// 備份檔裡的名字（id 是 "user:" 加 UUID）
+    static func backupName(_ item: Item) -> String { "fonts/" + item.id.dropFirst(5) + ".font" }
+
+    /// 全部備份還原：沒有的才加，回傳多了幾個。不把整個字體檔讀進記憶體
+    static func restore(_ items: [Item], from directory: URL) throws -> Int {
+        var list = all
+        var added = 0
+        for item in items where item.id.hasPrefix("user:") && !list.contains(where: { $0.id == item.id }) {
+            let name = backupName(item)
+            let from = directory.appendingPathComponent(name)
+            guard BackupArchive.isSafe(name), let provider = CGDataProvider(url: from as CFURL), CGFont(provider) != nil else { continue }
+            let to = file(item.id)
+            try? FileManager.default.removeItem(at: to)
+            try FileManager.default.moveItem(at: from, to: to)
+            list.append(Item(id: item.id, name: String(item.name.prefix(12))))
+            added += 1
+        }
+        if added > 0 { save(list) }
+        return added
     }
 }
 
@@ -1437,6 +1474,24 @@ final class KeyboardSettings {
         let list = photos + [BgPhoto(file: name, fx: fx, fy: fy, zoom: 1)]
         photos = list
         photoIndex = list.count - 1
+    }
+
+    /// 全部備份還原：沒有的照片才加，回傳多了幾張
+    func restorePhotos(_ saved: [BgPhoto], index: Int, from directory: URL) throws -> Int {
+        let before = photos
+        var list = before
+        for p in saved where !p.file.contains("/") && BackupArchive.isSafe(p.file) && !list.contains(where: { $0.file == p.file }) {
+            let from = directory.appendingPathComponent(p.file)
+            guard FileManager.default.fileExists(atPath: from.path) else { continue }
+            let to = Self.photoDirectory.appendingPathComponent(p.file)
+            try? FileManager.default.removeItem(at: to)
+            try FileManager.default.moveItem(at: from, to: to)
+            list.append(p)
+        }
+        guard list.count > before.count else { return 0 }
+        photos = list
+        if before.isEmpty { photoIndex = min(max(index, 0), list.count - 1) }
+        return list.count - before.count
     }
 
     func removePhoto(at index: Int) {

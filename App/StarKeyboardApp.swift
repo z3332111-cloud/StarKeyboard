@@ -75,6 +75,14 @@ struct ContentView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
 
+                Section {
+                    NavigationLink(destination: BackupView()) {
+                        Label("備份與搬家", systemImage: "externaldrive")
+                    }
+                    Text("把記住的字、貼圖、剪貼簿、照片和設定存成一個檔案，換手機或重裝時匯入就回來。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
                 Section("版本") {
                     updateStatus
                     Button(updateState == "checking" ? "檢查中…" : "再檢查一次") { checkUpdate() }
