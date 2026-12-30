@@ -75,10 +75,11 @@ struct ContentView: View {
                     }
                     #if APP_STORE
                     Text("基本輸入不需要完整取用；剪貼簿自動記錄預設關閉，翻譯僅在本機進行。")
+                        .font(.footnote).foregroundStyle(.secondary)
                     #else
                     Text("剪貼簿與外部翻譯預設關閉。使用前請了解保存內容與連網風險。")
-                    #endif
                         .font(.footnote).foregroundStyle(.secondary)
+                    #endif
                 }
 
                 #if APP_STORE
