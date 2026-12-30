@@ -473,6 +473,12 @@ final class ZhuyinEngine {
             guard let old else { return true }
             return e < old.errors || (e == old.errors && s > old.score)
         }
+        /// 誰比較好：錯得少、分數高；都一樣時用 key 決定（每次都一樣，不看字典的順序）
+        func ranksFirst(_ a: (key: String, value: State), _ b: (key: String, value: State)) -> Bool {
+            if a.value.errors != b.value.errors { return a.value.errors < b.value.errors }
+            if a.value.score != b.value.score { return a.value.score > b.value.score }
+            return a.key < b.key
+        }
         var states = [[String: State]](repeating: [:], count: n + 1)
         states[0][contextual ? contextTail : ""] = State(score: 0, errors: 0, start: 0, fromTail: "", text: "", partScore: 0)
         for i in 1...n {
@@ -486,7 +492,8 @@ final class ZhuyinEngine {
                         ? Array(pool.prefix(6).filter { $0.corrections == floor })
                         : Array(pool.prefix(1))
                     let spanKey = Self.learnKey(readings[start..<i])
-                    for (tail, prev) in states[start] {
+                    // 照固定順序走（字典的順序每次開鍵盤都不一樣）：分數一樣時才不會這次「我好開心」、下次「我好可惜」
+                    for (tail, prev) in states[start].sorted(by: { $0.key < $1.key }) {
                         for opt in options {
                             // 自己選過的詞：前後文不能把它擠掉（給前後文能給的最高分），選字記憶才不會失靈
                             let learned = contextual && userModel.preference(reading: spanKey, phrase: opt.text).count > 0
@@ -503,7 +510,7 @@ final class ZhuyinEngine {
                         }
                     }
                 } else if k == 1 {
-                    for (tail, prev) in states[start] {
+                    for (tail, prev) in states[start].sorted(by: { $0.key < $1.key }) {
                         let s = prev.score + Self.unknownPenalty
                         let e = prev.errors + 1
                         // 查不到就留空，不要把注音或聲調送進文章。
@@ -514,14 +521,12 @@ final class ZhuyinEngine {
                 }
             }
             if next.count > Self.beamWidth {
-                let kept = next.sorted { $0.value.errors != $1.value.errors ? $0.value.errors < $1.value.errors : $0.value.score > $1.value.score }
-                    .prefix(Self.beamWidth)
+                let kept = next.sorted { ranksFirst($0, $1) }.prefix(Self.beamWidth)
                 next = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
             }
             states[i] = next
         }
-        guard let bestEnd = states[n].min(by: { $0.value.errors != $1.value.errors ? $0.value.errors < $1.value.errors : $0.value.score > $1.value.score })
-        else { return ([], n, -Double.infinity) }
+        guard let bestEnd = states[n].min(by: { ranksFirst($0, $1) }) else { return ([], n, -Double.infinity) }
         var key = bestEnd.key
         var parts: [(start: Int, text: String, score: Double)] = []
         var i = n
