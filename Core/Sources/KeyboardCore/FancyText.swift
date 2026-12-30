@@ -144,6 +144,18 @@ final class ShortcutStore {
         save()
     }
 
+    /// 全部備份還原：只加沒有的，回傳多了幾個
+    func mergeBackup(_ data: Data) throws -> Int {
+        guard let saved = try? JSONDecoder().decode([Item].self, from: data) else { throw BackupFailure.damaged }
+        var next = items
+        for item in saved where !item.code.isEmpty && !item.phrase.isEmpty && !next.contains(item) { next.append(item) }
+        let added = next.count - items.count
+        guard added > 0 else { return 0 }
+        if let url = fileURL { try JSONFile.write(next, to: url) }
+        items = next
+        return added
+    }
+
     /// 縮寫完全一樣的片語（英文不分大小寫）
     func matching(_ text: String) -> [String] {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)

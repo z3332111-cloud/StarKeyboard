@@ -1272,6 +1272,22 @@ final class ZhuyinEngine {
         return userModel.preference(reading: Self.learnKey(readings), phrase: text).count > 0
     }
 
+    /// 全部備份：選字記憶整份拿出來（和選字用同一把鎖）
+    func backupLearning() throws -> (data: Data, words: Int) {
+        queryLock.lock()
+        defer { queryLock.unlock() }
+        return (try userModel.backupData(), userModel.wordCount)
+    }
+
+    /// 把備份裡的選字記憶合併進來，回傳多了幾個字詞
+    func mergeLearning(_ data: Data) throws -> Int {
+        queryLock.lock()
+        defer { queryLock.unlock() }
+        let added = try userModel.mergeBackup(data)
+        clearQueryCaches()
+        return added
+    }
+
     private func clearQueryCaches() {
         segmentationMemo.removeAll()
         contextCache.removeAll()
@@ -1781,6 +1797,62 @@ final class UserPhraseModel {
         learnedCache = nil
     }
 
+    // MARK: 全部備份
+
+    private var snapshot: Snapshot {
+        Snapshot(counts: counts, recency: recency, clock: clock, blocked: blocked.isEmpty ? nil : blocked.sorted(),
+                 chosen: chosen.isEmpty ? nil : chosen.sorted(), accepted: accepted.isEmpty ? nil : accepted.sorted())
+    }
+
+    /// 記住了幾個字詞
+    var wordCount: Int { counts[Self.anyReading]?.count ?? 0 }
+
+    /// 整份選字記憶（和學習檔同樣的格式）。檔案還讀不到時不能備份：會備份到空的
+    func backupData() throws -> Data {
+        guard loadState != .unavailable else { throw BackupFailure.unreadable }
+        return try JSONEncoder().encode(snapshot)
+    }
+
+    /// 把備份合併進來，回傳多了幾個字詞。只加不減：次數、時間取大的，方式取高的，所以同一份匯入兩次結果一樣。
+    /// 現在移除的詞不會被備份叫回來；現在學過的詞也不會被備份裡的「移除」蓋掉
+    @discardableResult
+    func mergeBackup(_ data: Data) throws -> Int {
+        guard loadState != .unavailable else { throw BackupFailure.unreadable }
+        guard let snap = Self.decode(data) else { throw BackupFailure.damaged }
+        let before = wordCount
+        let learnedNow = Set(counts[Self.anyReading].map { Array($0.keys) } ?? [])
+        // 數字先夾在合理範圍，壞掉的檔案才不會讓之後的加法溢位
+        func sane(_ n: Int, _ top: Int) -> Int { min(max(n, 0), top) }
+        for (reading, phrases) in snap.counts where reading.count <= 400 {
+            for (phrase, raw) in phrases where !phrase.isEmpty && phrase.count <= 64 && !blocked.contains(phrase) {
+                let count = sane(raw, 1_000_000)
+                guard count > 0 else { continue }
+                counts[reading, default: [:]][phrase] = max(counts[reading]?[phrase] ?? 0, count)
+                guard !reading.isEmpty else { continue }
+                index(reading)
+                let when = sane(snap.recency[reading]?[phrase] ?? 0, 1_000_000_000)
+                recency[reading, default: [:]][phrase] = max(recency[reading]?[phrase] ?? 0, when)
+            }
+        }
+        for (keys, tier) in [(snap.accepted ?? [], Tier.accepted), (snap.chosen ?? [], Tier.picked)] {
+            for key in keys {
+                let parts = key.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+                guard parts.count == 2, counts[parts[0]]?[parts[1]] != nil else { continue }
+                raise(parts[0], parts[1], to: tier)
+            }
+        }
+        clock = max(clock, sane(snap.clock, 1_000_000_000))
+        for phrase in snap.blocked ?? [] where !phrase.isEmpty && !learnedNow.contains(phrase) {
+            blocked.insert(phrase)
+            forget(phrase)
+        }
+        prefCache.removeAll()
+        learnedCache = nil
+        trim()
+        save()
+        return max(0, wordCount - before)
+    }
+
     func flushPendingWrites() {
         if asynchronousWrites { saveQueue.sync {} }
     }
@@ -1805,8 +1877,7 @@ final class UserPhraseModel {
     private func save() {
         // 讀不到檔的時候絕對不寫：寫下去就是用「空的＋這幾個字」蓋掉整個詞庫
         guard let url = fileURL, loadState != .unavailable, !holdSaves else { return }
-        let snapshot = Snapshot(counts: counts, recency: recency, clock: clock, blocked: blocked.isEmpty ? nil : blocked.sorted(),
-                                chosen: chosen.isEmpty ? nil : chosen.sorted(), accepted: accepted.isEmpty ? nil : accepted.sorted())
+        let snapshot = self.snapshot
         guard asynchronousWrites else {
             writeSnapshot(snapshot, to: url)
             return

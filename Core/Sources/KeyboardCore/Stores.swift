@@ -120,6 +120,51 @@ final class ClipboardStore {
         return ImportResult(added: added.count, duplicates: duplicates, skipped: skipped)
     }
 
+    /// 全部備份還原：只加沒有的，不擠掉現有的紀錄；日期照備份的，釘選、分類兩邊都留。
+    /// 分類最多 50 個，放不下的那幾類改成釘選（不會跟著暫存被清掉）
+    func mergeBackup(_ data: Data) throws -> ImportResult {
+        let snap: Snapshot
+        if let s = try? JSONDecoder().decode(Snapshot.self, from: data) { snap = s }
+        else if let old = try? JSONDecoder().decode([ClipItem].self, from: data) { snap = Snapshot(items: old, categories: []) }
+        else { throw BackupFailure.damaged }
+        var names = categories
+        for name in snap.categories + snap.items.compactMap({ $0.category }) where !names.contains(name) {
+            if let more = try? ClipboardArchive.validateCategories(names + [name]) { names = more }
+        }
+        var merged = items
+        var place: [String: Int] = [:]
+        for (i, item) in merged.enumerated() where place[item.text] == nil { place[item.text] = i }
+        var ids = Set(merged.map { $0.id })
+        var added = 0, duplicates = 0, skipped = 0
+        var fresh: [ClipItem] = []
+        // 先看兩邊都有的（可能因此變成釘選、有分類，空出位子），再放新的
+        for var item in snap.items.sorted(by: { $0.date > $1.date }) {
+            guard !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            if item.text.count > Self.maxTextLength { item.text = String(item.text.prefix(Self.maxTextLength)) }
+            if let c = item.category, !names.contains(c) { item.category = nil; item.pinned = true }
+            guard let i = place[item.text] else { fresh.append(item); continue }
+            merged[i].pinned = merged[i].pinned || item.pinned
+            if merged[i].category == nil { merged[i].category = item.category }
+            duplicates += 1
+        }
+        var capacity = max(0, limit - merged.filter { !$0.pinned && $0.category == nil }.count)
+        for var item in fresh where place[item.text] == nil {
+            if !item.pinned && item.category == nil {
+                guard capacity > 0 else { skipped += 1; continue }
+                capacity -= 1
+            }
+            if !ids.insert(item.id).inserted { item.id = UUID(); ids.insert(item.id) }
+            place[item.text] = merged.count
+            merged.append(item)
+            added += 1
+        }
+        // 新的在前面
+        merged = merged.enumerated().sorted { $0.element.date != $1.element.date ? $0.element.date > $1.element.date : $0.offset < $1.offset }
+            .map { $0.element }
+        try commitFolders(merged, names)
+        return ImportResult(added: added, duplicates: duplicates, skipped: skipped)
+    }
+
     /// Folder changes are committed atomically with their contents. Deleting a folder never deletes text.
     func addCategory(_ raw: String) throws {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -384,6 +429,45 @@ final class EmoticonStore {
         if let url = stickerURL(ref) { try? FileManager.default.removeItem(at: url) }
         contents.stickers.removeAll { $0.id == ref.id }
         save()
+    }
+
+    /// 全部備份還原：表符、符號、分類、貼圖都只加沒有的。files 是備份裡放貼圖檔的資料夾；圖檔不見的那張跳過
+    func mergeBackup(_ data: Data, files: URL) throws -> (emoticons: Int, stickers: Int) {
+        guard let saved = try? JSONDecoder().decode(Contents.self, from: data) else { throw BackupFailure.damaged }
+        var next = contents
+        // 剛裝好、還沒動過（只有內建那幾個）：直接照備份的順序
+        let mine = next.custom == Self.defaultCustom ? [] : next.custom
+        next.custom = mine + saved.custom.filter { !mine.contains($0) }
+        let symbols = next.symbols ?? []
+        let moreSymbols = (saved.symbols ?? []).filter { !symbols.contains($0) }
+        if !moreSymbols.isEmpty { next.symbols = symbols + moreSymbols }
+        let folders = next.stickerFolders ?? []
+        let moreFolders = (saved.stickerFolders ?? []).filter { !folders.contains($0) }
+        if !moreFolders.isEmpty { next.stickerFolders = folders + moreFolders }
+        for (kind, list) in saved.recents {
+            let now = next.recents[kind] ?? []
+            next.recents[kind] = Array((now + list.filter { !now.contains($0) }).prefix(40))
+        }
+        var stickers = 0
+        if let dir = stickerDirectory {
+            let fm = FileManager.default
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let have = Set(next.stickers.map { $0.file })
+            for var ref in saved.stickers where !have.contains(ref.file) && !ref.file.contains("/") && BackupArchive.isSafe(ref.file) {
+                let from = files.appendingPathComponent(ref.file)
+                let to = dir.appendingPathComponent(ref.file)
+                guard fm.fileExists(atPath: from.path) else { continue }
+                if !fm.fileExists(atPath: to.path) { try fm.moveItem(at: from, to: to) }
+                if next.stickers.contains(where: { $0.id == ref.id }) { ref.id = UUID() }
+                if let c = ref.category, !(next.stickerFolders ?? []).contains(c) { ref.category = nil }
+                next.stickers.append(ref)
+                stickers += 1
+            }
+        }
+        let added = max(0, next.custom.count - contents.custom.count) + moreSymbols.count
+        if let url = directory?.appendingPathComponent("emoticons.json") { try JSONFile.write(next, to: url) }
+        contents = next
+        return (added, stickers)
     }
 
     func recents(_ kind: String) -> [String] {
