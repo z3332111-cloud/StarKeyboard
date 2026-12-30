@@ -37,8 +37,18 @@ jobs:
     needs: dictionary
     runs-on: macos-15-intel
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, patched]
     steps:
       - uses: actions/checkout@v4
+      - name: Check out independent fix commit for compare
+        if: matrix.variant == 'patched'
+        uses: actions/checkout@v4
+        with:
+          ref: f817f4ab0a193651d5f750198dcc2c44e73dd81d
+          path: patch-source
       - name: Select Xcode used in existing CI
         run: |
           sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
@@ -48,16 +58,25 @@ jobs:
           name: qa-dictionary
           path: Keyboard/Resources
       - name: Run fresh-model noise audit
+        env:
+          QA_VARIANT: ${{ matrix.variant }}
         run: |
           set -o pipefail
           export TYPING_DICTIONARY="$PWD/Keyboard/Resources/zhuyin.sqlite"
-          swift test --package-path Core --filter DotCandidateNoiseAuditTests 2>&1 | tee "$RUNNER_TEMP/qa-candidate-audit.log"
-          grep 'QA_' "$RUNNER_TEMP/qa-candidate-audit.log" > "$RUNNER_TEMP/qa-candidate-audit.tsv"
-          grep 'QA_SUMMARY' "$RUNNER_TEMP/qa-candidate-audit.tsv"
+          export QA_RESULT_PATH="$RUNNER_TEMP/qa-candidate-audit.tsv"
+          PACKAGE_ROOT=Core
+          if [ "$QA_VARIANT" = patched ]; then
+            cp Core/Tests/KeyboardCoreTests/DotCandidateNoiseAuditTests.swift patch-source/Core/Tests/KeyboardCoreTests/
+            PACKAGE_ROOT=patch-source/Core
+          fi
+          swift test --package-path "$PACKAGE_ROOT" --filter DotCandidateNoiseAuditTests 2>&1 | tee "$RUNNER_TEMP/qa-candidate-audit.log"
+          test -s "$QA_RESULT_PATH"
+          grep -E '^QA_(DICT|HIT|ASSOC|SUMMARY)' "$QA_RESULT_PATH"
+          grep -E '^QA_CASE[[:space:]]+(normal|positive)' "$QA_RESULT_PATH"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: qa-candidate-results
+          name: qa-candidate-results-${{ matrix.variant }}
           path: |
             ${{ runner.temp }}/qa-candidate-audit.log
             ${{ runner.temp }}/qa-candidate-audit.tsv

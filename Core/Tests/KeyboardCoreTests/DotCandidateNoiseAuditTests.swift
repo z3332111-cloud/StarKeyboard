@@ -22,7 +22,9 @@ final class DotCandidateNoiseAuditTests: XCTestCase {
         let prefixes = engine.syllablePrefixes()
         let full = engine.completeSyllables()
 
-        let watch = ["國安局", "公安局", "國台辦", "外交部", "國務院", "檢察院", "行政院",
+        var report: [String] = []
+        func emit(_ line: String) { report.append(line) }
+        let watch = ["國安局", "公安局", "國安會", "觀光局", "勞工局", "監察院", "中研院", "眾議院", "眾議員", "國台辦", "外交部", "國務院", "檢察院", "行政院",
                      "立法院", "警察局", "人民解放軍", "中共中央", "中央軍委", "統戰部", "中南海",
                      "韓國瑜", "賈靜雯"]
         var dictionary: [String: [(String, Double)]] = [:]
@@ -31,7 +33,7 @@ final class DotCandidateNoiseAuditTests: XCTestCase {
                 dictionary[word, default: []].append((SQLiteDB.text(stmt, 0), SQLiteDB.double(stmt, 1)))
             }
             let rows = dictionary[word, default: []].map { "\($0.0):\($0.1)" }.joined(separator: ",")
-            print("QA_DICT\t\(word)\t\(rows)")
+            emit("QA_DICT\t\(word)\t\(rows)")
         }
 
         var probes: [Probe] = [
@@ -58,7 +60,11 @@ final class DotCandidateNoiseAuditTests: XCTestCase {
             Probe("normal","ㄍㄨㄥㄩㄢ","公園"),
             Probe("normal","ㄍㄨㄛㄐㄧㄚ","國家"),
             Probe("normal","ㄍㄢㄐㄧㄥ","乾淨"),
-            Probe("normal","ㄍㄢㄐ",""),
+            Probe("normal","ㄍㄢㄐ","感覺"),
+            Probe("normal","ㄍㄢㄏ","乾旱"),
+            Probe("normal","ㄍㄢㄉ","感到"),
+            Probe("normal","ㄍㄞㄐ","改進"),
+            Probe("normal","ㄍㄣㄐ","根據"),
             Probe("normal","ㄍㄨㄛㄖㄢ","果然"),
             Probe("normal","ㄨㄢㄢ","晚安"),
             Probe("normal","ㄗㄠㄢ","早安"),
@@ -152,7 +158,8 @@ final class DotCandidateNoiseAuditTests: XCTestCase {
                 positiveMisses += 1
             }
             let top = candidates.prefix(10).map(\.text).joined(separator: "|")
-            print("QA_CASE\t\(p.group)\t\(p.keys)\t\(p.context)\t\(readings.joined(separator: " "))\t\(p.target)\t\(top)\t\(candidates.count)")
+            emit("QA_ALL\t\(p.group)\t\(p.keys)\t\(p.context)\t\(candidates.map(\.text).joined(separator: "|"))")
+            emit("QA_CASE\t\(p.group)\t\(p.keys)\t\(p.context)\t\(readings.joined(separator: " "))\t\(p.target)\t\(top)\t\(candidates.count)")
             if p.group == "positive" { continue }
             // Scan the entire expandable candidate list, not only the row visible by default.
             for (rank, candidate) in candidates.enumerated() {
@@ -162,16 +169,20 @@ final class DotCandidateNoiseAuditTests: XCTestCase {
                     if rank < 10 { flaggedTop10 += 1 }
                     if fit == "unmatched-or-fuzzy" || fit == "no-dictionary-entry" { unmatched += 1 }
                     if fit == "prefix-prediction" { prefixOnly += 1 }
-                    print("QA_HIT\t\(p.group)\t\(p.keys)\t\(p.context)\t\(readings.joined(separator: " "))\t\(rank+1)\t\(candidate.text)\t\(word)\t\(fit)\t\(candidate.span)\t\(candidate.kind)")
+                    emit("QA_HIT\t\(p.group)\t\(p.keys)\t\(p.context)\t\(readings.joined(separator: " "))\t\(rank+1)\t\(candidate.text)\t\(word)\t\(fit)\t\(candidate.span)\t\(candidate.kind)")
                 }
             }
         }
         // Separate contextual prediction (without typing) from phonetic candidate generation.
         for context in ["國","公安","國安","公","我剛剛","今天","晚安","很","跟","剛剛","這個"] {
             let result = engine.associations(after: context, limit: 30)
-            print("QA_ASSOC\t\(context)\t\(result.joined(separator:"|"))")
+            emit("QA_ASSOC\t\(context)\t\(result.joined(separator:"|"))")
         }
-        print("QA_SUMMARY\ttotal=\(total)\tgroups=\(groups.sorted{$0.key < $1.key}.map{"\($0.key):\($0.value)"}.joined(separator:","))\twatchHits=\(flagged)\ttop10Hits=\(flaggedTop10)\tunmatchedOrFuzzy=\(unmatched)\tprefixPredictions=\(prefixOnly)\tnormalFirst=\(normalFirst)/\(normalTotal)\tnormalTop10=\(normalTop10)/\(normalTotal)\tpositiveMisses=\(positiveMisses)")
+        emit("QA_SUMMARY\ttotal=\(total)\tgroups=\(groups.sorted{$0.key < $1.key}.map{"\($0.key):\($0.value)"}.joined(separator:","))\twatchHits=\(flagged)\ttop10Hits=\(flaggedTop10)\tunmatchedOrFuzzy=\(unmatched)\tprefixPredictions=\(prefixOnly)\tnormalFirst=\(normalFirst)/\(normalTotal)\tnormalTop10=\(normalTop10)/\(normalTotal)\tpositiveMisses=\(positiveMisses)")
+        let summary = try XCTUnwrap(report.last)
+        print(summary)
+        let output = try XCTUnwrap(ProcessInfo.processInfo.environment["QA_RESULT_PATH"], "QA result path must be configured")
+        try (report.joined(separator: "\n") + "\n").write(toFile: output, atomically: true, encoding: .utf8)
         XCTAssertGreaterThan(total, 200, "QA corpus must not be silently skipped")
         XCTAssertEqual(model.summary().count, 0, "Fresh-model audit should not modify learning")
     }
