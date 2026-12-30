@@ -283,8 +283,7 @@ final class ZhuyinEngine {
         list.sort { a, b in
             let pa = userModel.preference(reading: key, phrase: a.1.text)
             let pb = userModel.preference(reading: key, phrase: b.1.text)
-            if pa.count != pb.count { return pa.count > pb.count }
-            if pa.recency != pb.recency { return pa.recency > pb.recency }
+            if let first = UserPhraseModel.ranks(pa, before: pb) { return first }
             if a.1.score != b.1.score { return a.1.score > b.1.score }
             return a.0 < b.0
         }
@@ -873,8 +872,7 @@ final class ZhuyinEngine {
             }
             // 打對的音優先於聲調猜錯。學過的字只在同樣準的候選裡往前排。
             if a.corrections != b.corrections { return a.corrections < b.corrections }
-            if pa.count != pb.count { return pa.count > pb.count }
-            if pa.recency != pb.recency { return pa.recency > pb.recency }
+            if let first = UserPhraseModel.ranks(pa, before: pb) { return first }
             if initials {
                 let rareA = pa.count == 0 && a.score < Self.initialsRareScore
                 let rareB = pb.count == 0 && b.score < Self.initialsRareScore
@@ -989,8 +987,7 @@ final class ZhuyinEngine {
         pool.sort { a, b in
             let pa = userModel.preference(reading: a.reading, phrase: a.text)
             let pb = userModel.preference(reading: b.reading, phrase: b.text)
-            if pa.count != pb.count { return pa.count > pb.count }
-            if pa.recency != pb.recency { return pa.recency > pb.recency }
+            if let first = UserPhraseModel.ranks(pa, before: pb) { return first }
             if a.score != b.score { return a.score > b.score }
             return a.order < b.order
         }
@@ -1130,6 +1127,10 @@ final class ZhuyinEngine {
 
     /// 使用者選了某個詞：之後這個詞會排更前面
     func learn(readings: [String], text: String, chosen: Bool = false) {
+        learn(readings: readings, text: text, tier: chosen ? .picked : .auto)
+    }
+
+    func learn(readings: [String], text: String, tier: UserPhraseModel.Tier) {
         queryLock.lock()
         defer { queryLock.unlock() }
         // 簡拼拆開選到的詞（ㄎㄞ*~ 選了「可愛」、單獨的 ㄨㄢ* 選了「晚安」）記成拆開的讀音（ㄎ*-ㄞ*）；
@@ -1146,7 +1147,7 @@ final class ZhuyinEngine {
             return [r.hasSuffix("~") ? String(r.dropLast()) : r]
         }
         guard !used.isEmpty, used.count == text.count, used.count <= Self.maxPhraseLength else { return }
-        userModel.record(reading: used.joined(separator: "-"), phrase: text, chosen: chosen)
+        userModel.record(reading: used.joined(separator: "-"), phrase: text, tier: tier)
         contextCache.removeAll()
         cache.removeAll()
         fuzzyCache.removeAll()
@@ -1237,6 +1238,19 @@ final class UserPhraseModel {
     struct Preference {
         var count: Int
         var recency: Int
+        /// 怎麼學到的：自己點選 > 自己按送出接受 > 鍵盤自動記下
+        var tier: Tier = .auto
+    }
+
+    /// 學到的方式。排名先看這個，再看次數：自動記 10 次的詞，不會蓋過自己點選 2 次的詞
+    enum Tier: Int, Comparable {
+        /// 沒選字、整句送出時鍵盤自動斷詞記下的
+        case auto = 0
+        /// 前面自己點選了幾段、剩下的按送出（整個詞）
+        case accepted = 1
+        /// 自己在候選列點選的
+        case picked = 2
+        static func < (a: Tier, b: Tier) -> Bool { a.rawValue < b.rawValue }
     }
 
     private struct Snapshot: Codable {
@@ -1247,6 +1261,8 @@ final class UserPhraseModel {
         var blocked: [String]?
         /// 使用者自己點選的詞（「讀音\t字」；舊檔沒有這欄）
         var chosen: [String]?
+        /// 自己按送出接受的詞（「讀音\t字」；舊檔沒有這欄）
+        var accepted: [String]?
     }
 
     /// 學習紀錄上限。超過就先丟掉「自動記下、沒自己點過」的，再丟選得少、又比較久沒選的。
@@ -1258,6 +1274,8 @@ final class UserPhraseModel {
 
     /// 自己點選過的詞（讀音和字）：清理時最後才丟
     private var chosen: Set<String> = []
+    /// 自己按送出接受的詞（讀音和字）：清理時比自動記的晚丟
+    private var accepted: Set<String> = []
     private static func chosenKey(_ reading: String, _ phrase: String) -> String { reading + "\t" + phrase }
 
     private var counts: [String: [String: Int]] = [:]
@@ -1291,7 +1309,7 @@ final class UserPhraseModel {
 
     /// 讀不到檔那段時間做的事。讀得到以後照順序補到真正的詞庫上再存
     private enum PendingOp {
-        case record(String, String, Bool)
+        case record(String, String, Tier)
         case block(String)
         case unblock(String)
         case reset
@@ -1319,7 +1337,7 @@ final class UserPhraseModel {
         if let snap = try? JSONDecoder().decode(Snapshot.self, from: data) { return snap }
         // 最早的格式只有次數
         if let saved = try? JSONDecoder().decode([String: [String: Int]].self, from: data) {
-            return Snapshot(counts: saved, recency: [:], clock: 0, blocked: nil, chosen: nil)
+            return Snapshot(counts: saved, recency: [:], clock: 0, blocked: nil, chosen: nil, accepted: nil)
         }
         return nil
     }
@@ -1330,6 +1348,7 @@ final class UserPhraseModel {
         clock = snap.clock
         blocked = Set(snap.blocked ?? [])
         chosen = Set(snap.chosen ?? [])
+        accepted = Set(snap.accepted ?? [])
         readingBuckets.removeAll()
         wildcardBuckets.removeAll()
         readingParts.removeAll()
@@ -1400,7 +1419,7 @@ final class UserPhraseModel {
         holdSaves = true
         for op in ops {
             switch op {
-            case .record(let r, let p, let c): record(reading: r, phrase: p, chosen: c)
+            case .record(let r, let p, let t): record(reading: r, phrase: p, tier: t)
             case .block(let p): block(p)
             case .unblock(let p): unblock(p)
             case .reset: reset()
@@ -1428,6 +1447,20 @@ final class UserPhraseModel {
         String(parts.compactMap { $0.first })
     }
 
+    /// 讀音整個沒有紀錄了：索引一起拿掉。三個索引一定要一起拿（查的時候會直接用 readingParts[saved]!）
+    private func unindex(_ reading: String) {
+        guard !reading.isEmpty, let parts = readingParts.removeValue(forKey: reading) else { return }
+        let key = Self.bucket(parts)
+        readingBuckets[key]?.remove(reading)
+        if readingBuckets[key]?.isEmpty == true { readingBuckets[key] = nil }
+        wildcardBuckets[key]?.remove(reading)
+        if wildcardBuckets[key]?.isEmpty == true { wildcardBuckets[key] = nil }
+        prefCache.removeAll()
+    }
+
+    /// 索引裡有幾個讀音（測試用：清理之後不能一直長）
+    var indexedReadings: Int { readingParts.count }
+
     private func index(_ reading: String) {
         guard readingParts[reading] == nil else { return }
         let parts = reading.split(separator: "-")
@@ -1442,10 +1475,22 @@ final class UserPhraseModel {
 
     /// 同樣的打法選過：每次加 0.8（log10，大約變成 6 倍常用），最多算 5 次；
     /// 不管用什麼打法，這個字詞選過就再加一點（每次 0.4，最多 5 次）
+    /// 自己點選過的再加 0.8、自己按送出接受的加 0.4（整句斷詞時也偏向自己選的）
     func boost(reading: String, phrase: String) -> Double {
-        let same = min(Double(matchingCounts(for: reading)[phrase] ?? 0), 5) * 0.8
+        let pref = preferences(for: reading)[phrase]
+        let same = min(Double(pref?.count ?? 0), 5) * 0.8
         let any = min(Double(counts[Self.anyReading]?[phrase] ?? 0), 5) * 0.4
-        return same + any
+        let tier = pref?.tier == .picked ? 0.8 : pref?.tier == .accepted ? 0.4 : 0
+        return same + any + tier
+    }
+
+    /// 排序用：先比學到的方式，再比次數、最近一次。回傳 nil 是兩個一樣
+    static func ranks(_ a: Preference, before b: Preference) -> Bool? {
+        // 只有學過的詞才比方式（沒學過的都是 auto、次數 0）
+        if a.count > 0 && b.count > 0 && a.tier != b.tier { return a.tier > b.tier }
+        if a.count != b.count { return a.count > b.count }
+        if a.recency != b.recency { return a.recency > b.recency }
+        return nil
     }
 
     /// 剛好照這個讀音選過（不是用比對找到的）
@@ -1493,26 +1538,23 @@ final class UserPhraseModel {
         preference(reading: reading, phrase: phrase).count
     }
 
-    // 完整讀音和省略聲調／只打開頭的讀音也共用已選字詞；不混用不同的聲調。
-    private func matchingCounts(for reading: String) -> [String: Int] {
-        preferences(for: reading).mapValues { $0.count }
-    }
-
     private func preferences(for reading: String) -> [String: Preference] {
         if let cached = prefCache[reading] { return cached }
         let query = reading.split(separator: "-")
         var result: [String: Preference] = [:]
-        func merge(_ phrases: [String: Int], _ times: [String: Int]) {
-            for (phrase, count) in phrases {
+        func merge(_ saved: String) {
+            let times = recency[saved] ?? [:]
+            for (phrase, count) in counts[saved] ?? [:] {
                 let when = times[phrase] ?? 0
+                let tier = self.tier(saved, phrase)
                 if let old = result[phrase] {
-                    result[phrase] = Preference(count: max(old.count, count), recency: max(old.recency, when))
+                    result[phrase] = Preference(count: max(old.count, count), recency: max(old.recency, when), tier: max(old.tier, tier))
                 } else {
-                    result[phrase] = Preference(count: count, recency: when)
+                    result[phrase] = Preference(count: count, recency: when, tier: tier)
                 }
             }
         }
-        merge(counts[reading] ?? [:], recency[reading] ?? [:])
+        merge(reading)
         let key = Self.bucket(query)
         let possible = reading.contains("*") ? readingBuckets[key] : wildcardBuckets[key]
         for saved in possible ?? [] where saved != reading {
@@ -1523,7 +1565,7 @@ final class UserPhraseModel {
                 ZhuyinEngine.matchPenalty([want], [have]) != nil ||
                 ZhuyinEngine.matchPenalty([have], [want]) != nil
             }
-            if matches { merge(counts[saved] ?? [:], recency[saved] ?? [:]) }
+            if matches { merge(saved) }
         }
         if prefCache.count >= 512 { prefCache.removeAll() }
         prefCache[reading] = result
@@ -1543,9 +1585,30 @@ final class UserPhraseModel {
     }
 
     func record(reading: String, phrase: String, chosen picked: Bool = false) {
+        record(reading: reading, phrase: phrase, tier: picked ? .picked : .auto)
+    }
+
+    private func tier(_ reading: String, _ phrase: String) -> Tier {
+        let key = Self.chosenKey(reading, phrase)
+        if chosen.contains(key) { return .picked }
+        if accepted.contains(key) { return .accepted }
+        return .auto
+    }
+
+    /// 記下來的方式只會往上升（自己點選過，之後自動記到也還是「點選過」）
+    private func raise(_ reading: String, _ phrase: String, to tier: Tier) {
+        let key = Self.chosenKey(reading, phrase)
+        switch tier {
+        case .picked: chosen.insert(key); accepted.remove(key)
+        case .accepted: if !chosen.contains(key) { accepted.insert(key) }
+        case .auto: break
+        }
+    }
+
+    func record(reading: String, phrase: String, tier: Tier) {
         guard !reading.isEmpty, !phrase.isEmpty else { return }
-        remember(.record(reading, phrase, picked))
-        if picked { chosen.insert(Self.chosenKey(reading, phrase)) }
+        remember(.record(reading, phrase, tier))
+        raise(reading, phrase, to: tier)
         prefCache.removeAll()
         learnedCache = nil
         index(reading)
@@ -1558,7 +1621,7 @@ final class UserPhraseModel {
             let count = counts[reading]![phrase]!
             counts[abbr, default: [:]][phrase] = max(counts[abbr]?[phrase] ?? 0, count)
             recency[abbr, default: [:]][phrase] = clock
-            if picked { chosen.insert(Self.chosenKey(abbr, phrase)) }
+            raise(abbr, phrase, to: tier)
         }
         trim()
         save()
@@ -1572,26 +1635,28 @@ final class UserPhraseModel {
             }
         }
         guard entries.count > entryLimit else { return }
-        let chosen = self.chosen
-        func picked(_ e: (reading: String, phrase: String, count: Int, when: Int)) -> Bool {
-            chosen.contains(Self.chosenKey(e.reading, e.phrase))
-        }
+        func level(_ e: (reading: String, phrase: String, count: Int, when: Int)) -> Tier { tier(e.reading, e.phrase) }
         entries.sort { a, b in
-            let pa = picked(a), pb = picked(b)
-            if pa != pb { return !pa }
+            let la = level(a), lb = level(b)
+            if la != lb { return la < lb }
             if a.count != b.count { return a.count < b.count }
             return a.when < b.when
         }
         // 一次清到上限的 95%：不用每記一個字就整理一次（每次整理要排序幾千筆，會讓選字慢一下）
         for item in entries.prefix(entries.count - entryLimit * 95 / 100) {
-            self.chosen.remove(Self.chosenKey(item.reading, item.phrase))
+            let key = Self.chosenKey(item.reading, item.phrase)
+            chosen.remove(key)
+            accepted.remove(key)
             counts[item.reading]?[item.phrase] = nil
             recency[item.reading]?[item.phrase] = nil
             if counts[item.reading]?.isEmpty != false {
                 counts[item.reading] = nil
                 recency[item.reading] = nil
+                unindex(item.reading)
             }
         }
+        prefCache.removeAll()
+        learnedCache = nil
         var live = Set<String>()
         for (reading, phrases) in counts where !reading.isEmpty { live.formUnion(phrases.keys) }
         if var any = counts[Self.anyReading] {
@@ -1623,12 +1688,14 @@ final class UserPhraseModel {
         prefCache.removeAll()
         learnedCache = nil
         chosen = chosen.filter { !$0.hasSuffix("\t" + phrase) }
+        accepted = accepted.filter { !$0.hasSuffix("\t" + phrase) }
         for reading in Array(counts.keys) where counts[reading]?[phrase] != nil {
             counts[reading]?[phrase] = nil
             recency[reading]?[phrase] = nil
             if counts[reading]?.isEmpty == true {
                 counts[reading] = nil
                 recency[reading] = nil
+                unindex(reading)
             }
         }
     }
@@ -1639,6 +1706,7 @@ final class UserPhraseModel {
         counts = [:]
         recency = [:]
         chosen = []
+        accepted = []
         clock = 0
         readingBuckets.removeAll()
         wildcardBuckets.removeAll()
@@ -1679,23 +1747,39 @@ final class UserPhraseModel {
         // 讀不到檔的時候絕對不寫：寫下去就是用「空的＋這幾個字」蓋掉整個詞庫
         guard let url = fileURL, loadState != .unavailable, !holdSaves else { return }
         let snapshot = Snapshot(counts: counts, recency: recency, clock: clock, blocked: blocked.isEmpty ? nil : blocked.sorted(),
-                                chosen: chosen.isEmpty ? nil : chosen.sorted())
-        let write = { [weak self] in
-            var problem: String?
-            do { try JSONFile.write(snapshot, to: url) } catch { problem = "存不進去：" + error.localizedDescription }
-            guard let self else { return }
+                                chosen: chosen.isEmpty ? nil : chosen.sorted(), accepted: accepted.isEmpty ? nil : accepted.sorted())
+        guard asynchronousWrites else {
+            writeSnapshot(snapshot, to: url)
+            return
+        }
+        // 合併存檔：同一時間最多排一筆。還沒寫的那筆直接換成最新的，不會排一長串、也不會同時留好幾份在記憶體
+        problemLock.lock()
+        let alreadyQueued = queuedSnapshot != nil
+        queuedSnapshot = snapshot
+        problemLock.unlock()
+        guard !alreadyQueued else { return }
+        // 串行寫入不可亂序；鍵盤收起前會等最後一筆落盤。
+        // 不用 weak：鍵盤畫面放掉模型時，排著的這筆還是要寫完
+        saveQueue.async {
             self.problemLock.lock()
-            // 存檔失敗、讀不到檔的說明：存成功就拿掉。救回備份的說明留到這次鍵盤關掉
-            if problem != nil || self.saveProblem?.hasPrefix("存不進去") == true || self.saveProblem == Self.unavailableNote {
-                self.saveProblem = problem
-            }
+            let latest = self.queuedSnapshot
+            self.queuedSnapshot = nil
             self.problemLock.unlock()
+            if let latest { self.writeSnapshot(latest, to: url) }
         }
-        if asynchronousWrites {
-            // 串行寫入不可亂序；鍵盤收起前會等最後一筆落盤。
-            saveQueue.async(execute: write)
-        } else {
-            write()
+    }
+
+    /// 排著還沒寫的最新一份（problemLock 保護）
+    private var queuedSnapshot: Snapshot?
+
+    private func writeSnapshot(_ snapshot: Snapshot, to url: URL) {
+        var problem: String?
+        do { try JSONFile.write(snapshot, to: url) } catch { problem = "存不進去：" + error.localizedDescription }
+        problemLock.lock()
+        // 存檔失敗、讀不到檔的說明：存成功就拿掉。救回備份的說明留到這次鍵盤關掉
+        if problem != nil || saveProblem?.hasPrefix("存不進去") == true || saveProblem == Self.unavailableNote {
+            saveProblem = problem
         }
+        problemLock.unlock()
     }
 }

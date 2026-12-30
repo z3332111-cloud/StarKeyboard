@@ -164,12 +164,13 @@ final class ZhuyinSession {
         let text = committedSentence()
         if !readings.isEmpty, !text.isEmpty, !PhoneticText.containsPhonetic(text) {
             learnCommitted(readings: readings, text: text)
-            // 前面一個一個選過字、最後按空白送出剩下的：前面選的加上剩下的，整個詞記起來
+            // 前面一個一個選過字、最後按送出剩下的：前面選的加上剩下的，整個詞記成「自己接受的」
+            // （前面點的那幾段在點的時候已經記成「自己點選的」；單獨按送出、沒點過字的不算接受）
             if !picks.isEmpty, readings.count == text.count {
                 if picks.count > 1 {
-                    engine?.learn(readings: picks.flatMap { $0.readings }, text: picks.map { $0.text }.joined())
+                    engine?.learn(readings: picks.flatMap { $0.readings }, text: picks.map { $0.text }.joined(), tier: .accepted)
                 }
-                engine?.learn(readings: picks.flatMap { $0.readings } + readings, text: picks.map { $0.text }.joined() + text)
+                engine?.learn(readings: picks.flatMap { $0.readings } + readings, text: picks.map { $0.text }.joined() + text, tier: .accepted)
             }
         }
         composer.clear()
@@ -267,7 +268,8 @@ final class ZhuyinSession {
             let all = picks.flatMap { $0.readings }
             let word = picks.map { $0.text }.joined()
             if picks.count > 1 {
-                engine?.learn(readings: all, text: word, chosen: explicitOnly)
+                // 每一段都自己點的：整個詞算自己點選；有幾段是按空白接受第一個的：算自己接受
+                engine?.learn(readings: all, text: word, tier: explicitOnly ? .picked : .accepted)
             }
             if explicitOnly && !picks.isEmpty && all.count == word.count {
                 joinWithPrevious(readings: all, text: word)
