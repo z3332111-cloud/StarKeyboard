@@ -20,7 +20,7 @@ jobs:
       - name: Check out the tested fix for its updated dictionary
         uses: actions/checkout@v4
         with:
-          ref: fa06034181a40d182a1bf9ce51870758ae0ef9f5
+          ref: bcc562ca2b39afac18d5f41b9ec57fbcc8974772
           path: patch-source
       - name: Build production dictionaries from the same upstream inputs
         run: |
@@ -56,7 +56,7 @@ jobs:
         if: matrix.variant == 'patched'
         uses: actions/checkout@v4
         with:
-          ref: fa06034181a40d182a1bf9ce51870758ae0ef9f5
+          ref: bcc562ca2b39afac18d5f41b9ec57fbcc8974772
           path: patch-source
       - name: Select Xcode used in existing CI
         run: |
