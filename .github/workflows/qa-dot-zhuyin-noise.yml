@@ -75,13 +75,25 @@ jobs:
           export QA_RESULT_PATH="$RUNNER_TEMP/qa-candidate-audit.tsv"
           PACKAGE_ROOT=Core
           if [ "$QA_VARIANT" = patched ]; then
-            cp Core/Tests/KeyboardCoreTests/DotCandidateNoiseAuditTests.swift patch-source/Core/Tests/KeyboardCoreTests/
+            cp Core/Tests/KeyboardCoreTests/DotCandidateNoiseAuditTests.swift Core/Tests/KeyboardCoreTests/DotCrossReviewTests.swift patch-source/Core/Tests/KeyboardCoreTests/
             PACKAGE_ROOT=patch-source/Core
           fi
           swift test --package-path "$PACKAGE_ROOT" --filter DotCandidateNoiseAuditTests 2>&1 | tee "$RUNNER_TEMP/qa-candidate-audit.log"
           test -s "$QA_RESULT_PATH"
           grep -E '^QA_(DICT|HIT|ASSOC|SUMMARY)' "$QA_RESULT_PATH"
           grep -E '^QA_CASE[[:space:]]+(normal|positive)' "$QA_RESULT_PATH"
+      - name: Check everyday vocabulary false filtering, mixed typing, and learned-word persistence
+        env:
+          QA_VARIANT: ${{ matrix.variant }}
+        run: |
+          set -o pipefail
+          export TYPING_DICTIONARY="$RUNNER_TEMP/qa-dictionaries/$QA_VARIANT.sqlite"
+          export QA_EXTRA_PATH="$RUNNER_TEMP/qa-cross-review.tsv"
+          PACKAGE_ROOT=Core
+          if [ "$QA_VARIANT" = patched ]; then PACKAGE_ROOT=patch-source/Core; fi
+          swift test --package-path "$PACKAGE_ROOT" --filter DotCrossReviewTests 2>&1 | tee "$RUNNER_TEMP/qa-cross-review.log"
+          test -s "$QA_EXTRA_PATH"
+          grep -E '^QA_EXTRA[[:space:]]+(learn-zhuyin|learn-pinyin|sentence|summary)' "$QA_EXTRA_PATH"
       - name: Run independent learning safety regression on the patched engine
         if: matrix.variant == 'patched' && success()
         run: |
@@ -96,5 +108,7 @@ jobs:
             ${{ runner.temp }}/qa-candidate-audit.log
             ${{ runner.temp }}/qa-candidate-audit.tsv
             ${{ runner.temp }}/qa-learning.log
+            ${{ runner.temp }}/qa-cross-review.log
+            ${{ runner.temp }}/qa-cross-review.tsv
           retention-days: 14
           if-no-files-found: warn
