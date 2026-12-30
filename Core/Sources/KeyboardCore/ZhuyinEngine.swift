@@ -68,6 +68,7 @@ final class ZhuyinEngine {
             defer { queryLock.unlock() }
             guard newValue != fuzzyStorage else { return }
             fuzzyStorage = newValue
+            segmentationMemo.removeAll()
             fuzzyCache.removeAll()
             alternativeCache.removeAll()
         }
@@ -432,6 +433,10 @@ final class ZhuyinEngine {
         segmentationResult(of: readings, contextual: contextual).parts
     }
 
+    /// 同一次選字裡同樣的斷詞常常算兩次（湊整句、再檢查整句裡有沒有要藏的詞）：記住最近幾次的結果。
+    /// 斷詞看前文和學過的詞，所以前文跟著當 key，學到新詞時清掉
+    private var segmentationMemo: [String: (parts: [(start: Int, text: String, score: Double)], errors: Int, score: Double)] = [:]
+
     /// 整串注音當成一句話有多通順：猜錯幾個音、總分多少（越大越好）。
     /// 給「黏在一起的兩個字要不要拆開」比較用（ㄕㄨ 是「書」還是「是＋無…」）
     func sentenceFit(_ readings: [String], before context: String = "") -> (errors: Int, score: Double) {
@@ -443,6 +448,16 @@ final class ZhuyinEngine {
     }
 
     private func segmentationResult(of readings: [String], contextual: Bool)
+        -> (parts: [(start: Int, text: String, score: Double)], errors: Int, score: Double) {
+        let memoKey = (contextual ? "c" + contextTail : "-") + "|" + readings.joined(separator: "-")
+        if let known = segmentationMemo[memoKey] { return known }
+        let result = computeSegmentation(of: readings, contextual: contextual)
+        if segmentationMemo.count >= 16 { segmentationMemo.removeAll() }
+        segmentationMemo[memoKey] = result
+        return result
+    }
+
+    private func computeSegmentation(of readings: [String], contextual: Bool)
         -> (parts: [(start: Int, text: String, score: Double)], errors: Int, score: Double) {
         let n = readings.count
         guard n > 0 else { return ([], 0, 0) }
@@ -1182,6 +1197,7 @@ final class ZhuyinEngine {
         }
         guard !used.isEmpty, used.count == text.count, used.count <= Self.maxPhraseLength else { return }
         userModel.record(reading: used.joined(separator: "-"), phrase: text, tier: tier)
+        segmentationMemo.removeAll()
         contextCache.removeAll()
         cache.removeAll()
         fuzzyCache.removeAll()
@@ -1193,6 +1209,7 @@ final class ZhuyinEngine {
         queryLock.lock()
         defer { queryLock.unlock() }
         index.trimCaches()
+        segmentationMemo.removeAll()
         contextCache.removeAll()
         cache.removeAll()
         fuzzyCache.removeAll()
@@ -1208,6 +1225,7 @@ final class ZhuyinEngine {
         queryLock.lock()
         defer { queryLock.unlock() }
         guard userModel.retryLoadIfNeeded() else { return false }
+        segmentationMemo.removeAll()
         contextCache.removeAll()
         cache.removeAll()
         fuzzyCache.removeAll()
@@ -1250,6 +1268,7 @@ final class ZhuyinEngine {
     }
 
     private func clearQueryCaches() {
+        segmentationMemo.removeAll()
         contextCache.removeAll()
         cache.removeAll()
         fuzzyCache.removeAll()
@@ -1260,6 +1279,7 @@ final class ZhuyinEngine {
         queryLock.lock()
         defer { queryLock.unlock() }
         userModel.reset()
+        segmentationMemo.removeAll()
         contextCache.removeAll()
         cache.removeAll()
         fuzzyCache.removeAll()
