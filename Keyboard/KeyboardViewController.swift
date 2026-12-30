@@ -246,6 +246,10 @@ final class KeyboardViewController: UIInputViewController {
         clearFoxLaunchSoon()
         NotificationCenter.default.addObserver(self, selector: #selector(hostLeft), name: .NSExtensionHostDidEnterBackground, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(hostLeft), name: .NSExtensionHostWillResignActive, object: nil)
+        // 手機解鎖、學習檔讀得到了：補讀（鎖定中打開鍵盤時讀不到檔）
+        NotificationCenter.default.addObserver(self, selector: #selector(protectedDataBack),
+                                               name: Notification.Name("UIApplicationProtectedDataDidBecomeAvailable"), object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(protectedDataBack), name: .NSExtensionHostWillEnterForeground, object: nil)
     }
 
     /// 撐過 3 秒就不是當掉
@@ -359,6 +363,7 @@ final class KeyboardViewController: UIInputViewController {
         if CrashTrail.start() { crashedLastTime = true }
         viewIsShowing = true
         isLight = false
+        retryLearningLoad()
         CrashTrail.mark("主題 \(settings.themeID)、照片 \(settings.hasBackground ? "有" : "無")、空白鍵 \(settings.spaceStyle)、畫面 \(Self.alive) 個、字體 \(settings.fontID)")
         // iOS 留著的舊畫面：沒在顯示的全部放掉按鍵、照片、聲音（有些舊畫面沒收到「收起來」就被留著）
         var lightened = 0, others = 0, inWindow = 0
@@ -1392,15 +1397,40 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - 選字（注音、日文）
 
     private let candidateQueue = DispatchQueue(label: "star.zhuyin.candidates", qos: .userInteractive)
+    /// 背景算候選用的號碼牌：主執行緒換新一拍就作廢舊的；背景開始算之前先看一眼，過期的直接跳過（有鎖，跨執行緒安全）
+    private let candidateTicket = CandidateTicket()
+
+    /// 換新一拍：舊的背景計算全部作廢
+    private func nextCandidateGeneration() -> Int {
+        candidateGeneration = candidateTicket.issue()
+        return candidateGeneration
+    }
+
+    @objc private func protectedDataBack() { retryLearningLoad() }
+
+    /// 學習紀錄之前讀不到（手機鎖定中）：再讀一次，讀到就把這段時間學的補存。
+    /// 在候選佇列上做：和查候選排隊，不卡主執行緒
+    private func retryLearningLoad() {
+        let engines = [engine, pinyinEngineStore?.engine].compactMap { $0 }
+        guard !engines.isEmpty else { return }
+        candidateQueue.async {
+            for e in engines where e.learningLoadState == .unavailable {
+                let ok = e.reloadLearningIfNeeded()
+                DispatchQueue.main.async { CrashTrail.mark(ok ? "學習紀錄補讀成功" : "學習紀錄還是讀不到，先不存") }
+            }
+        }
+    }
 
     /// 按鍵當下只更新組字區。選字在背景算，下一個鍵會取消還沒用上的結果。
     private func scheduleCandidateRefresh() {
-        candidateGeneration += 1
-        let generation = candidateGeneration
+        let generation = nextCandidateGeneration()
         let readings = composer.readings
         let context = settings.associations ? (editorText ?? textDocumentProxy.documentContextBeforeInput ?? "") : ""
         let engine = self.engine
+        let ticket = candidateTicket
         candidateQueue.async { [weak self] in
+            // 已經有更新的一拍：這筆不用算了（快速打字時不會排一長串，按送出也不用等）
+            guard ticket.isCurrent(generation) else { return }
             let list = readings.isEmpty ? [] : (engine?.candidates(for: readings, before: context) ?? [])
             DispatchQueue.main.async {
                 guard let self = self, generation == self.candidateGeneration else { return }
@@ -1434,8 +1464,7 @@ final class KeyboardViewController: UIInputViewController {
 
     /// 空白、退格、換行要馬上看見新的候選，不能用上一拍的結果。
     private func updateCandidatesNow() {
-        candidateGeneration += 1
-        let generation = candidateGeneration
+        let generation = nextCandidateGeneration()
         guard pinyinBuffer.isEmpty, kanaBuffer.isEmpty, !composer.readings.isEmpty, engine != nil else {
             updateCandidates()
             return
@@ -1527,7 +1556,7 @@ final class KeyboardViewController: UIInputViewController {
         let c = candidates[i]
         guard c.kind == .phrase else { return }
         guard c.text.count >= 2 else { toast("單字不能移除，只能移除詞"); return }
-        candidateGeneration += 1
+        _ = nextCandidateGeneration()
         candidateQueue.sync {}
         engine.block(phrase: c.text)
         feedback()
@@ -1604,7 +1633,7 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         if composer.isComposing {
-            candidateGeneration += 1
+            _ = nextCandidateGeneration()
             candidateQueue.sync {}
             let text = zhuyin.pick(i, learn: learn)
             if !text.isEmpty { output(text) }
@@ -1709,7 +1738,7 @@ final class KeyboardViewController: UIInputViewController {
             text = Romaji.finalize(kanaBuffer)
             kanaBuffer = ""
         } else {
-            candidateGeneration += 1
+            _ = nextCandidateGeneration()
             candidateQueue.sync {}
             text = zhuyin.commitAll()
             candidates = []

@@ -283,18 +283,30 @@ final class ZhuyinSession {
     func insertSymbol(_ s: String) -> String { s }
 
     /// 使用者送出的句子。和斷詞結果一樣、或不超過詞長上限時，整段記下來；更長就分段記。
+    ///
+    /// 只記「真正送出的字」：斷詞只用來決定在哪裡切，切出來的字一律從送出的文字裡拿，
+    /// 而且那一段要是字典或學過的詞（照這個讀音、不用猜錯鍵）才記。對不上就跳過，不猜。
+    /// 以前送出的和斷詞不一樣時會記斷詞的結果：送出「哈哈哈哈」卻記成「恍恍惚惚」
     private func learnCommitted(readings: [String], text: String) {
         guard let engine, readings.count == text.count else { return }
-        let raw = engine.segmentSpans(readings).map { $0.text }.joined()
+        let spans = engine.segmentSpans(readings)
+        let raw = spans.map { $0.text }.joined()
         let same = PhoneticText.commit(raw) == text
         if same && readings.count <= ZhuyinEngine.maxPhraseLength {
             engine.learn(readings: readings, text: text)
             return
         }
-        for part in engine.segmentSpans(readings)
-        where part.readings.count == part.text.count && !part.text.isEmpty
-            && part.readings.count <= ZhuyinEngine.maxPhraseLength {
-            engine.learn(readings: part.readings, text: part.text)
+        // 切出來的音一定要剛好一個音一個字，才能照位置從送出的文字裡拿
+        let chars = Array(text)
+        guard spans.reduce(0, { $0 + $1.readings.count }) == chars.count else { return }
+        var at = 0
+        for part in spans {
+            let n = part.readings.count
+            defer { at += n }
+            guard n > 0, n <= ZhuyinEngine.maxPhraseLength else { continue }
+            let piece = String(chars[at..<at + n])
+            guard same || engine.knows(readings: part.readings, text: piece) else { continue }
+            engine.learn(readings: part.readings, text: piece)
         }
     }
 

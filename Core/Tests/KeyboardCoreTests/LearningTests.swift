@@ -51,6 +51,23 @@ final class LearningTests: XCTestCase {
         XCTAssertFalse(m.hasExact(reading: "ㄅㄚ-ㄅㄚ0", phrase: "自動0"))
     }
 
+    /// 送出的字和斷詞不一樣時，只能記送出的字（以前送出「哈哈哈哈」卻記成「恍恍惚惚」）
+    func testCommitLearnsOnlyWhatWasSent() throws {
+        let m = UserPhraseModel(fileURL: nil)
+        guard let url = TypingHabitTests.dictionaryURL(), let db = SQLiteDB(path: url.path) else {
+            throw XCTSkip("沒有 zhuyin.sqlite")
+        }
+        let e = ZhuyinEngine(db: db, userModel: m)
+        let s = session(e, "ㄏㄏㄏㄏ")
+        XCTAssertEqual(s.commitAll(), "哈哈哈哈")
+        XCTAssertFalse(m.summary(recent: 50).recent.contains("恍恍惚惚"))
+        XCTAssertFalse(m.hasLearned(phrase: "恍恍惚惚"))
+        // 一般的整句照樣記
+        let t = session(e, "ㄐㄧㄣㄊㄧㄢㄕㄨㄎㄜㄋㄞㄏㄜ")
+        XCTAssertEqual(t.commitAll(), "今天是無可奈何")
+        XCTAssertTrue(m.hasLearned(phrase: "無可奈何"))
+    }
+
     func testNameLearnedAfterTwoTimes() throws {
         let e = try engine()
         for (keys, label) in [("ㄒㄧㄚˋㄒㄧㄚˋ", "有聲調"), ("ㄒㄧㄚㄒㄧㄚ", "沒聲調")] {

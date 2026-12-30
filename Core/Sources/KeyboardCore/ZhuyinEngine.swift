@@ -778,6 +778,16 @@ final class ZhuyinEngine {
         return core.count == 1 && Bopomofo.initials.contains(core.first!)
     }
 
+    /// 這個讀音照打（不猜錯鍵）查得到這個詞：字典裡的詞，或是學過的
+    func knows(readings: [String], text: String) -> Bool {
+        guard !readings.isEmpty, !text.isEmpty else { return false }
+        queryLock.lock()
+        defer { queryLock.unlock() }
+        let settled = Self.settleSplits(readings)
+        if userModel.preference(reading: Self.learnKey(settled), phrase: text).count > 0 { return true }
+        return fuzzyPhrases(settled[...]).contains { $0.corrections == 0 && PhoneticText.commit($0.text) == text }
+    }
+
     /// 字典有人名表（新字典才有）
     var knowsPeople: Bool { !index.people.isEmpty }
 
@@ -1091,6 +1101,28 @@ final class ZhuyinEngine {
         cache.removeAll()
         fuzzyCache.removeAll()
         alternativeCache.removeAll()
+        lookupCache.removeAll()
+        predictionRows.removeAll()
+        userModel.trimCaches()
+    }
+
+    /// 學習檔之前讀不到（手機鎖定中）：再讀一次，讀到就把這段時間學的補存進去
+    @discardableResult
+    func reloadLearningIfNeeded() -> Bool {
+        queryLock.lock()
+        defer { queryLock.unlock() }
+        guard userModel.retryLoadIfNeeded() else { return false }
+        contextCache.removeAll()
+        cache.removeAll()
+        fuzzyCache.removeAll()
+        alternativeCache.removeAll()
+        return true
+    }
+
+    var learningLoadState: UserPhraseModel.LoadState {
+        queryLock.lock()
+        defer { queryLock.unlock() }
+        return userModel.loadState
     }
 
     /// 使用者不要的詞：不再出現在候選、句子和聯想裡，也忘掉選過的紀錄
@@ -1180,21 +1212,155 @@ final class UserPhraseModel {
     private let saveQueue = DispatchQueue(label: "keyboard.learning.save", qos: .utility)
     private let asynchronousWrites: Bool
 
+    /// 學習檔讀進來的情形
+    enum LoadState: Equatable {
+        /// 還沒有學習檔：從空的開始
+        case fresh
+        /// 正常讀進來
+        case loaded
+        /// 主檔壞了或不見了，從備份救回來（壞檔另外留著）
+        case restored
+        /// 主檔壞了、也沒有可用的備份：壞檔另外留著，從空的開始
+        case startedOverAfterDamage
+        /// 檔案在、但這時讀不到（手機鎖定中的檔案保護、暫時的錯誤）：**不能寫**，不然會用空的蓋掉整個詞庫
+        case unavailable
+    }
+
+    private(set) var loadState: LoadState = .fresh
+
+    /// 讀不到檔那段時間做的事。讀得到以後照順序補到真正的詞庫上再存
+    private enum PendingOp {
+        case record(String, String, Bool)
+        case block(String)
+        case unblock(String)
+        case reset
+    }
+    private var pendingOps: [PendingOp] = []
+    private static let pendingLimit = 2000
+    /// 補回去的時候先不要每一筆都存
+    private var holdSaves = false
+
     init(fileURL: URL?, asynchronousWrites: Bool = false) {
         self.asynchronousWrites = asynchronousWrites
         self.fileURL = fileURL
-        if let url = fileURL, let data = try? Data(contentsOf: url) {
-            if let snap = try? JSONDecoder().decode(Snapshot.self, from: data) {
-                counts = snap.counts
-                recency = snap.recency
-                clock = snap.clock
-                blocked = Set(snap.blocked ?? [])
-                chosen = Set(snap.chosen ?? [])
-            } else if let saved = try? JSONDecoder().decode([String: [String: Int]].self, from: data) {
-                counts = saved
+        if let url = fileURL { loadState = load(from: url) }
+        if loadState == .unavailable { note(Self.unavailableNote) }
+    }
+
+    static let unavailableNote = "學習紀錄暫時讀不到（手機可能在鎖定中），這段時間學的先記著，解鎖後會補存"
+
+    /// 上一份讀得到的學習檔（learned.json → learned.bak.json）
+    static func backupURL(for url: URL) -> URL {
+        url.deletingPathExtension().appendingPathExtension("bak.json")
+    }
+
+    private static func decode(_ data: Data) -> Snapshot? {
+        if let snap = try? JSONDecoder().decode(Snapshot.self, from: data) { return snap }
+        // 最早的格式只有次數
+        if let saved = try? JSONDecoder().decode([String: [String: Int]].self, from: data) {
+            return Snapshot(counts: saved, recency: [:], clock: 0, blocked: nil, chosen: nil)
+        }
+        return nil
+    }
+
+    private func apply(_ snap: Snapshot) {
+        counts = snap.counts
+        recency = snap.recency
+        clock = snap.clock
+        blocked = Set(snap.blocked ?? [])
+        chosen = Set(snap.chosen ?? [])
+        readingBuckets.removeAll()
+        wildcardBuckets.removeAll()
+        readingParts.removeAll()
+        prefCache.removeAll()
+        learnedCache = nil
+        for reading in counts.keys where !reading.isEmpty { index(reading) }
+    }
+
+    /// 讀學習檔。只有「檔案不存在」可以從空的開始；讀不到就鎖住寫入；壞檔先另外留著再看備份
+    private func load(from url: URL) -> LoadState {
+        let fm = FileManager.default
+        let backup = Self.backupURL(for: url)
+        guard fm.fileExists(atPath: url.path) else {
+            // 主檔不見但備份還在：用備份
+            if let data = try? Data(contentsOf: backup), let snap = Self.decode(data) {
+                apply(snap)
+                return .restored
+            }
+            return .fresh
+        }
+        guard let data = try? Data(contentsOf: url) else { return .unavailable }
+        if let snap = Self.decode(data) {
+            apply(snap)
+            // 讀得到的這份就是「上一份好的」：留一份備份（不覆寫成空的）
+            if !snap.counts.isEmpty || !(snap.blocked ?? []).isEmpty {
+                try? Self.writeProtected(data, to: backup)
+            }
+            return .loaded
+        }
+        // 解不開：壞檔改名留著（不刪），再試備份
+        let stamp = Int(Date().timeIntervalSince1970)
+        let damaged = url.deletingPathExtension().appendingPathExtension("damaged-\(stamp).json")
+        try? fm.moveItem(at: url, to: damaged)
+        if let data = try? Data(contentsOf: backup), let snap = Self.decode(data) {
+            apply(snap)
+            note("學習紀錄檔壞掉了，已經用備份救回來（壞的那份另外留著）")
+            return .restored
+        }
+        note("學習紀錄檔壞掉了，也沒有備份可以用，壞的那份另外留著")
+        return .startedOverAfterDamage
+    }
+
+    private static func writeProtected(_ data: Data, to url: URL) throws {
+        #if os(iOS)
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        #else
+        try data.write(to: url, options: .atomic)
+        #endif
+        // 和主檔一樣：學習紀錄只留在這支手機，不跟 iCloud 備份
+        var local = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? local.setResourceValues(values)
+    }
+
+    /// 之前讀不到檔（鎖定中）：再讀一次。讀到了就把這段時間學的照順序補上去、存一次。回傳有沒有讀到
+    @discardableResult
+    func retryLoadIfNeeded() -> Bool {
+        guard loadState == .unavailable, let url = fileURL else { return false }
+        let ops = pendingOps
+        let state = load(from: url)
+        guard state != .unavailable else {
+            // 還是讀不到：剛剛 load 沒有動到記憶體裡的資料（讀不到就直接回來了）
+            return false
+        }
+        loadState = state
+        pendingOps = []
+        holdSaves = true
+        for op in ops {
+            switch op {
+            case .record(let r, let p, let c): record(reading: r, phrase: p, chosen: c)
+            case .block(let p): block(p)
+            case .unblock(let p): unblock(p)
+            case .reset: reset()
             }
         }
-        for reading in counts.keys where !reading.isEmpty { index(reading) }
+        holdSaves = false
+        if state == .loaded || state == .restored { note(nil) }
+        save()
+        return true
+    }
+
+    private func remember(_ op: PendingOp) {
+        guard loadState == .unavailable else { return }
+        if pendingOps.count >= Self.pendingLimit { pendingOps.removeFirst() }
+        pendingOps.append(op)
+    }
+
+    private func note(_ problem: String?) {
+        problemLock.lock()
+        saveProblem = problem
+        problemLock.unlock()
     }
 
     private static func bucket(_ parts: [Substring]) -> String {
@@ -1317,6 +1483,7 @@ final class UserPhraseModel {
 
     func record(reading: String, phrase: String, chosen picked: Bool = false) {
         guard !reading.isEmpty, !phrase.isEmpty else { return }
+        remember(.record(reading, phrase, picked))
         if picked { chosen.insert(Self.chosenKey(reading, phrase)) }
         prefCache.removeAll()
         learnedCache = nil
@@ -1379,12 +1546,14 @@ final class UserPhraseModel {
     /// 移除不要的詞：記下來不再出現，選過的次數也一起忘掉
     func block(_ phrase: String) {
         guard !phrase.isEmpty else { return }
+        remember(.block(phrase))
         blocked.insert(phrase)
         forget(phrase)
         save()
     }
 
     func unblock(_ phrase: String) {
+        remember(.unblock(phrase))
         guard blocked.remove(phrase) != nil else { return }
         save()
     }
@@ -1404,6 +1573,8 @@ final class UserPhraseModel {
     }
 
     func reset() {
+        // 讀不到檔時：之前記著的都不要了，之後補存時先清空
+        pendingOps = loadState == .unavailable ? [.reset] : []
         counts = [:]
         recency = [:]
         chosen = []
@@ -1414,6 +1585,12 @@ final class UserPhraseModel {
         learnedCache = nil
         prefCache.removeAll()
         save()
+    }
+
+    /// 記憶體不夠時：丟掉算過的偏好（之後會重算），學習紀錄本身不動
+    func trimCaches() {
+        prefCache.removeAll()
+        learnedCache = nil
     }
 
     func flushPendingWrites() {
@@ -1438,15 +1615,19 @@ final class UserPhraseModel {
     }
 
     private func save() {
-        guard let url = fileURL else { return }
+        // 讀不到檔的時候絕對不寫：寫下去就是用「空的＋這幾個字」蓋掉整個詞庫
+        guard let url = fileURL, loadState != .unavailable, !holdSaves else { return }
         let snapshot = Snapshot(counts: counts, recency: recency, clock: clock, blocked: blocked.isEmpty ? nil : blocked.sorted(),
                                 chosen: chosen.isEmpty ? nil : chosen.sorted())
         let write = { [weak self] in
             var problem: String?
-            do { try JSONFile.write(snapshot, to: url) } catch { problem = error.localizedDescription }
+            do { try JSONFile.write(snapshot, to: url) } catch { problem = "存不進去：" + error.localizedDescription }
             guard let self else { return }
             self.problemLock.lock()
-            self.saveProblem = problem
+            // 存檔失敗、讀不到檔的說明：存成功就拿掉。救回備份的說明留到這次鍵盤關掉
+            if problem != nil || self.saveProblem?.hasPrefix("存不進去") == true || self.saveProblem == Self.unavailableNote {
+                self.saveProblem = problem
+            }
             self.problemLock.unlock()
         }
         if asynchronousWrites {
