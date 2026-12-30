@@ -158,8 +158,13 @@ final class LookStore: ObservableObject {
 
 enum PreviewLayouts {
     static var full: KeyboardLayout {
-        KeyLayouts.layout(.init(mode: .zhuyin, layer: .letters, shift: .off, needsGlobe: false,
-                                returnTitle: "換行", spaceTitle: "糯糯鍵盤", nextModeTitle: "中"))
+        let settings = KeyboardSettings.shared
+        return KeyLayouts.layout(.init(mode: .zhuyin, layer: .letters, shift: .off, needsGlobe: false,
+                                      returnTitle: "換行", spaceTitle: "糯糯鍵盤", nextModeTitle: "英",
+                                      zhuyinTenColumns: settings.zhuyinLayout == "ten",
+                                      zhuyinAligned: settings.zhuyinLayout == "aligned",
+                                      zhuyinIPhone: settings.zhuyinLayout == "iphone",
+                                      showEmojiKey: settings.showEmojiKey))
     }
 
     /// 卡片上的一排：123、六顆注音、換行
@@ -218,11 +223,17 @@ struct KeyboardPreview: UIViewRepresentable {
     var compact = false
 
     func makeUIView(context: Context) -> KeyboardPreviewHost {
-        KeyboardPreviewHost(style: style, layout: compact ? PreviewLayouts.row : PreviewLayouts.full)
+        KeyboardPreviewHost(style: previewStyle, layout: compact ? PreviewLayouts.row : PreviewLayouts.full)
     }
 
     func updateUIView(_ view: KeyboardPreviewHost, context: Context) {
-        view.apply(style)
+        view.apply(previewStyle)
+    }
+
+    private var previewStyle: KeyboardStyle {
+        var s = style
+        if compact { s.fontScale = min(s.fontScale, 0.65) }
+        return s
     }
 }
 
@@ -231,16 +242,29 @@ private struct CurrentPreview: View {
     @ObservedObject var store = LookStore.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("目前使用").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(store.settings.style().theme.name).font(.system(.headline, design: .serif))
+                }
+                Spacer()
+                Label("即時預覽", systemImage: "eye").font(.caption2.weight(.semibold))
+                    .foregroundStyle(NuonuoStudio.accent)
+            }
             KeyboardPreview(style: store.settings.style())
-                .frame(height: 230)
+                .frame(height: 196)
                 .id(store.revision)
-            Text("選好後切到糯糯鍵盤就會換好（鍵盤要開「允許完整取用」）。還沒下載的主題、字體、聲音，鍵盤會自己再下載一次。")
-                .font(.footnote)
+                .accessibilityHidden(true)
+            Text("選好後切回糯糯鍵盤即可套用。需開啟「允許完整取用」；尚未下載的資源會在鍵盤中下載。")
+                .font(.caption2)
                 .foregroundStyle(.secondary)
         }
+        .padding(13)
+        .background(NuonuoStudio.hero, in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(NuonuoStudio.line, lineWidth: 1))
         .padding(.horizontal, 16)
-        .padding(.top, 8)
+        .padding(.top, 4)
     }
 }
 
@@ -269,11 +293,11 @@ private struct Card<Content: View>: View {
             .padding(14)
             .background(
                 RoundedRectangle(cornerRadius: 20)
-                    .fill(selected ? Color.accentColor.opacity(0.12) : Color(UIColor.secondarySystemGroupedBackground))
+                    .fill(selected ? NuonuoStudio.hero : NuonuoStudio.card)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 20)
-                    .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 2)
+                    .strokeBorder(selected ? NuonuoStudio.accent : NuonuoStudio.line, lineWidth: selected ? 1.5 : 1)
             )
             .padding(.horizontal, 16)
     }
@@ -291,7 +315,7 @@ private struct SectionTitle: View {
     var text: String
     var body: some View {
         Text(text)
-            .font(.system(.headline, design: .rounded))
+            .font(.system(.headline, design: .default).weight(.semibold))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20)
             .padding(.top, 14)
@@ -321,6 +345,7 @@ private struct AlertText: Identifiable {
 
 struct ThemeGalleryView: View {
     @ObservedObject var store = LookStore.shared
+    @State private var category = 0
 
     private struct Item: Identifiable {
         let id: String, name: String, emoji: String, subtitle: String
@@ -332,7 +357,9 @@ struct ThemeGalleryView: View {
     }
 
     private var classic: [Item] {
-        KeyboardTheme.all.filter { $0.id != FoxLetterTheme.id && ThemeLook.named($0.id) == nil }
+        let themes = KeyboardTheme.all.filter { $0.id != FoxLetterTheme.id && ThemeLook.named($0.id) == nil }
+        let studio = themes.filter { $0.id.hasPrefix("studio-") }
+        return (studio + themes.filter { !$0.id.hasPrefix("studio-") })
             .map { Item(id: $0.id, name: $0.name, emoji: "", subtitle: "") }
             + [Item(id: "custom", name: "自訂配色", emoji: "🎨", subtitle: "在鍵盤的 ⚙ 調顏色")]
     }
@@ -341,68 +368,105 @@ struct ThemeGalleryView: View {
         NavigationView {
             ScrollView {
                 LazyVStack(spacing: 12) {
+                    NuonuoStudio.heading("主題圖鑑", subtitle: "把喜歡的顏色與故事放進日常")
                     CurrentPreview()
-                    SectionTitle(text: "插畫主題（要用時才下載）")
-                    ForEach(illustrated) { card($0) }
-                    SectionTitle(text: "經典配色")
-                    ForEach(classic) { card($0) }
+                    HStack(spacing: 7) {
+                        ForEach(Array(["全部", "日常配色", "插畫主題"].enumerated()), id: \.offset) { entry in
+                            Button { category = entry.offset } label: {
+                                Text(entry.element).font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .foregroundStyle(category == entry.offset ? NuonuoStudio.selectionInk : .primary)
+                                    .background(category == entry.offset ? NuonuoStudio.accent : NuonuoStudio.card, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(NuonuoStudio.line, lineWidth: 1))
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    if category != 1 {
+                        SectionTitle(text: "收藏・插畫主題")
+                        themeGrid(illustrated)
+                    }
+                    if category != 2 {
+                        SectionTitle(text: "日常配色")
+                        themeGrid(classic)
+                    }
                 }
                 .padding(.bottom, 24)
             }
-            .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
+            .background(NuonuoStudio.paper.ignoresSafeArea())
             .navigationTitle("主題")
         }
         .navigationViewStyle(.stack)
         .syncsWithKeyboard(store)
     }
 
+    private func themeGrid(_ items: [Item]) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible(minimum: 0), spacing: 10), GridItem(.flexible(minimum: 0), spacing: 10)], spacing: 10) {
+            ForEach(items) { card($0) }
+        }
+        .padding(.horizontal, 16)
+    }
+
     private func card(_ item: Item) -> some View {
         let selected = store.settings.themeID == item.id
         let needsDownload = !ThemePacks.isReady(item.id)
         let removable = !needsDownload && !selected && !ThemePacks.files(item.id).isEmpty && !store.downloading.contains(item.id)
-        return ZStack(alignment: .topTrailing) {
-            themeButton(item, selected: selected, needsDownload: needsDownload)
-            if removable {
-                RemoveButton { store.removeTheme(item.id) }
-                    .padding(.trailing, 30)
-                    .padding(.top, 14)
-            }
-        }
-    }
-
-    private func themeButton(_ item: Item, selected: Bool, needsDownload: Bool) -> some View {
-        Button {
-            store.chooseTheme(item.id)
-        } label: {
-            Card(selected: selected) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        if !item.emoji.isEmpty {
-                            Text(item.emoji).font(.title2)
+        return VStack(alignment: .leading, spacing: 5) {
+            Button {
+                store.chooseTheme(item.id)
+            } label: {
+                VStack(alignment: .leading, spacing: 7) {
+                    if let art = UIImage(named: "StudioCover-\(item.id)") {
+                        ZStack {
+                            LinearGradient(colors: [Color(KeyboardTheme.named(item.id).backgroundTop),
+                                                    Color(KeyboardTheme.named(item.id).backgroundBottom)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                            Image(uiImage: art).resizable().scaledToFit().padding(4)
                         }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name).font(.system(.headline, design: .rounded)).foregroundColor(.primary)
-                            if !item.subtitle.isEmpty {
-                                Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
+                        .frame(height: 104)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .accessibilityHidden(true)
+                    } else {
+                        KeyboardPreview(style: store.settings.style(themeID: item.id), compact: true)
+                            .frame(height: 57)
+                            .id("\(item.id)-\(store.revision)-\(needsDownload)")
+                            .opacity(needsDownload ? 0.72 : 1)
+                            .accessibilityHidden(true)
+                    }
+                    HStack(alignment: .top, spacing: 4) {
+                        Text(item.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         if store.downloading.contains(item.id) {
-                            ProgressView()
+                            ProgressView().scaleEffect(0.7)
                         } else if selected {
-                            SelectedMark()
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(NuonuoStudio.accent)
                         } else if needsDownload {
-                            Label("下載", systemImage: "arrow.down.circle").font(.footnote.bold())
+                            Image(systemName: "arrow.down.circle").foregroundStyle(NuonuoStudio.accent)
                         }
                     }
-                    KeyboardPreview(style: store.settings.style(themeID: item.id), compact: true)
-                        .frame(height: 58)
-                        .id("\(item.id)-\(store.revision)-\(needsDownload)")
-                        .opacity(needsDownload ? 0.75 : 1)
+                    Text(selected ? "使用中" : item.subtitle.isEmpty ? "日常配色" : item.subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, minHeight: 23, alignment: .topLeading)
                 }
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.name + (selected ? "，使用中" : needsDownload ? "，需要下載" : ""))
+            if removable {
+                RemoveButton { store.removeTheme(item.id) }
+            } else if needsDownload {
+                Label("下載後套用", systemImage: "arrow.down.to.line")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
         }
-        .buttonStyle(.plain)
+        .padding(10)
+        .background(selected ? NuonuoStudio.hero : NuonuoStudio.card, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(selected ? NuonuoStudio.accent : NuonuoStudio.line, lineWidth: selected ? 1.5 : 1))
     }
 }
 
@@ -418,6 +482,7 @@ struct KeyLookView: View {
         NavigationView {
             ScrollView {
                 VStack(spacing: 12) {
+                    NuonuoStudio.heading("按鍵設計", subtitle: "選擇你喜歡的造型、質感與手感")
                     CurrentPreview()
                     if ThemeLook.named(s.themeID)?.hasArt == false {
                         note("這個主題已配好造型和質感；換回其他主題就恢復你選的。")
@@ -467,7 +532,7 @@ struct KeyLookView: View {
                 }
                 .padding(.bottom, 24)
             }
-            .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
+            .background(NuonuoStudio.paper.ignoresSafeArea())
             .navigationTitle("按鍵")
         }
         .navigationViewStyle(.stack)
@@ -494,10 +559,10 @@ struct KeyLookView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .frame(maxWidth: .infinity, minHeight: 40)
-                        .foregroundColor(item.0 == selected ? .white : .primary)
+                        .foregroundColor(item.0 == selected ? NuonuoStudio.selectionInk : .primary)
                         .background(
                             RoundedRectangle(cornerRadius: 12)
-                                .fill(item.0 == selected ? Color.accentColor : Color(UIColor.secondarySystemGroupedBackground))
+                                .fill(item.0 == selected ? NuonuoStudio.accent : NuonuoStudio.card)
                         )
                 }
                 .buttonStyle(.plain)
@@ -541,6 +606,7 @@ struct FontGalleryView: View {
         NavigationView {
             ScrollView {
                 LazyVStack(spacing: 12) {
+                    NuonuoStudio.heading("字體收藏", subtitle: "用相同的文字，比較不同字形")
                     CurrentPreview()
                     fallbackCard
                     ForEach(KeyFont.allCases, id: \.rawValue) { card($0) }
@@ -550,7 +616,7 @@ struct FontGalleryView: View {
                 }
                 .padding(.bottom, 24)
             }
-            .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
+            .background(NuonuoStudio.paper.ignoresSafeArea())
             .navigationTitle("字體")
         }
         .navigationViewStyle(.stack)
@@ -657,6 +723,7 @@ struct SoundGalleryView: View {
         NavigationView {
             ScrollView {
                 LazyVStack(spacing: 12) {
+                    NuonuoStudio.heading("按鍵聲音", subtitle: "讓每個字都有自己的節奏")
                     Toggle("按鍵聲音", isOn: Binding(get: { store.settings.keySound }, set: {
                         store.settings.keySound = $0
                         store.commit()
@@ -671,7 +738,7 @@ struct SoundGalleryView: View {
                 }
                 .padding(.bottom, 24)
             }
-            .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
+            .background(NuonuoStudio.paper.ignoresSafeArea())
             .navigationTitle("聲音")
         }
         .navigationViewStyle(.stack)

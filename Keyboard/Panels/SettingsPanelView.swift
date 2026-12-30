@@ -77,7 +77,10 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         jumpButton.layer.cornerRadius = 10
         jumpButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 8)
         addSubview(jumpButton)
-        liveButton.setTitle("📏 邊看邊調大小", for: .normal)
+        liveButton.setTitle("即時調整", for: .normal)
+        liveButton.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
+        liveButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -4, bottom: 0, right: 4)
+        liveButton.accessibilityLabel = "邊看邊調大小"
         liveButton.titleLabel?.font = .rounded(14, .bold)
         liveButton.layer.cornerRadius = 10
         liveButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
@@ -120,6 +123,7 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         jumpButton.setTitleColor(style.theme.keyText, for: .normal)
         liveButton.backgroundColor = style.theme.specialKey
         liveButton.setTitleColor(style.theme.specialText, for: .normal)
+        liveButton.tintColor = style.theme.specialText
 
         add(header("主題、按鍵、字體"))
         add(note("主題、按鍵造型和質感、按下去的動作、特效、字體、按鍵聲音，都搬到「糯糯鍵盤」App 下面的分頁了：可以先預覽再換，選好回來鍵盤就換好（要開「允許完整取用」）。鍵盤裡少放這些，比較省記憶體、不容易閃退。"))
@@ -174,69 +178,6 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
             })]))
         }
 
-        add(header("空白鍵"))
-        if style.isIllustrated {
-            add(note("可繼續使用自己的空白鍵圖片／GIF或表符。使用圖片時會收起信封配件，保留中央圖案空間。"))
-        }
-        let spaceModes = [("theme", "主題符號"), ("image", "我的圖片"), ("emoji", "表符"), ("text", "只有字")]
-        add(choiceRow(spaceModes.map { $0.1 }, selected: spaceModes.firstIndex { $0.0 == settings.spaceStyle } ?? 0) { [weak self] i in
-            guard let self = self else { return }
-            if spaceModes[i].0 == "image" && !SpaceArt.hasImage {
-                self.onPasteSpaceImage?()
-            } else {
-                self.settings.spaceStyle = spaceModes[i].0
-                self.onChange?()
-            }
-            self.rebuild()
-        })
-        add(buttonRow([
-            ("🖼 貼上圖片／GIF", { [weak self] in self?.onPasteSpaceImage?() }),
-            ("😊 貼上表符", { [weak self] in self?.onPasteSpaceEmoji?() }),
-        ]))
-        add(note("先「拷貝」一張圖片、GIF、表情符號或顏文字，再按上面的按鈕，空白鍵就只放那個小圖。想幫照片去背：打開「糯糯鍵盤」App →「空白鍵圖案」挑照片，會自動去背並複製好。"))
-
-        add(header("注音被拆開了？"))
-        add(buttonRow([("📋 複製剛剛的打字紀錄", { [weak self] in self?.onCopyTypingLog?() })]))
-        add(note("打字時注音被拆開（例如「我覺得」變「我居約得」），先不要刪，直接打開 ⚙ 按這個，再貼給開發的人。紀錄是最近 80 次按鍵的注音、時間和選過的字。"))
-
-        add(header("鍵盤上方多出空隙？"))
-        add(switchRow("測試：把背景往上畫，蓋住灰邊", on: settings.coverTopGap) { [weak self] on in
-            self?.settings.coverTopGap = on
-            self?.onChange?()
-        })
-        add(note("灰邊是 iOS 系統多留的，不一定蓋得住。打開後灰邊還在，或是鍵盤上方蓋到畫面，就關掉。"))
-        add(buttonRow([("開始版面診斷", { [weak self] in self?.onStartLayoutDiagnostics?() })]))
-        add(buttonRow([
-            ("複製版面紀錄", { [weak self] in self?.onCopyLayoutDiagnostics?() }),
-            ("停止診斷", { [weak self] in self?.onStopLayoutDiagnostics?() }),
-        ]))
-        add(note("先在正常時開始，再切到其他 App 並返回。空隙出現後，先複製紀錄再關閉 App。只記錄尺寸、位置與顯示事件，不記錄打字內容；最近 160 筆保留在記憶體，鍵盤程序重啟後清除。複製需要允許完整取用。"))
-
-        add(header("我的字體"))
-        if let f = KeyFont(rawValue: settings.fontID), !f.bundled, FontPacks.isReady(f.rawValue) {
-            add(buttonRow([("移除「\(f.title)」（之後可以再下載）", { [weak self] in
-                guard let self = self else { return }
-                FontPacks.remove(f.rawValue)
-                self.settings.fontID = KeyFont.system.rawValue
-                self.onChange?()
-            })]))
-        }
-        if settings.fontID.hasPrefix("user:") {
-            add(buttonRow([
-                ("＋ 貼上我的字體", { [weak self] in self?.onPasteFont?() }),
-                ("刪掉這個字體", { [weak self] in
-                    guard let self = self else { return }
-                    UserFonts.remove(self.settings.fontID)
-                    self.settings.fontID = KeyFont.system.rawValue
-                    self.onChange?()
-                }),
-            ]))
-        } else {
-            add(buttonRow([("＋ 貼上我的字體（自己買的字體）", { [weak self] in self?.onPasteFont?() })]))
-        }
-        add(note("匯入自己的字體：打開「糯糯鍵盤」App 按「匯入我的字體」挑 .ttf／.otf 檔，再回來按上面的按鈕。也可以在「檔案」App 長按字體檔「拷貝」。"))
-        add(note("字體只改變鍵盤上看到的樣子；傳出去的字由對方的 App 決定。想讓別人也看到特別的字，用工具列的「𝒜 花式文字」。"))
-
         add(header("大小（邊拖邊看）"))
         // 一點就好的高度：加高後每排按鍵都變高，比較不容易按錯
         let presets: [CGFloat] = [1.0, 1.2, 1.4]
@@ -278,55 +219,6 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
                 self.rebuild()
             }),
         ]))
-
-        add(header("背景圖片"))
-        add(note("先在相簿把照片「拷貝」，再按下面的按鈕。也可以用「糯糯鍵盤」App 挑照片。"))
-        add(buttonRow([
-            ("＋ 從剪貼簿新增照片", { [weak self] in self?.onPasteBackground?() }),
-            ("全部拿掉", { [weak self] in self?.onClearBackground?() }),
-        ]))
-        if !settings.photos.isEmpty {
-            add(photoRow())
-        }
-        if settings.photos.count >= 2 {
-            let modes = [("fixed", "固定這張"), ("open", "每次打開換"), ("daily", "每天換")]
-            add(choiceRow(modes.map { $0.1 }, selected: modes.firstIndex { $0.0 == settings.photoRotation } ?? 0) { [weak self] i in
-                self?.settings.photoRotation = modes[i].0
-            })
-        }
-        if settings.hasBackground {
-            add(buttonRow([
-                ("調整照片位置和大小（拖拉、兩指縮放）", { [weak self] in self?.onAdjustPhoto?() }),
-            ]))
-        }
-        add(sliderRow("圖片淡化", value: Float(settings.backgroundFade), range: 0...0.9) { [weak self] v in
-            self?.settings.backgroundFade = CGFloat(v)
-            self?.onChange?()
-        })
-        add(sliderRow("按鍵透明度", value: Float(settings.keyAlpha), range: 0...1) { [weak self] v in
-            self?.settings.keyAlpha = CGFloat(v)
-            self?.onChange?()
-        })
-
-        add(header("快捷片語（打縮寫就跳出整段話）"))
-        add(buttonRow([("＋ 新增快捷片語", { [weak self] in self?.onAddShortcut?() })]))
-        if shortcuts.items.isEmpty {
-            add(note("例如縮寫「地址」→ 你家的完整地址。打注音只打開頭（ㄉㄓ）也可以，英文打 addr 之類也行。"))
-        }
-        for item in shortcuts.items {
-            add(shortcutRow(item))
-        }
-
-        add(header("上面那一排按鈕（不用的關掉，比較不擠）"))
-        for item in ToolbarItem.allCases where item != .settings {
-            add(switchRow(item.title, on: !settings.hiddenToolbarItems.contains(item)) { [weak self] on in
-                guard let self = self else { return }
-                var hidden = self.settings.hiddenToolbarItems
-                if on { hidden.remove(item) } else { hidden.insert(item) }
-                self.settings.hiddenToolbarItems = hidden
-                self.onChange?()
-            })
-        }
 
         add(header("輸入法（按「中／英」鍵輪流切換）"))
         for mode in InputMode.allCases {
@@ -409,8 +301,100 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         add(candidateColorGrid(.keyText))
         add(candidateColorMixer(.keyText))
 
-        add(header("翻譯"))
-        add(note("工具列的「譯」：先打要翻譯的話，選目標語言，按「翻譯」。iOS 26 以上且已下載語言時用 iPhone 內建翻譯，只有開啟「允許外部網路翻譯」後，才會在本機翻譯不可用時使用 MyMemory（原文會傳到該服務）。"))
+        add(header("上面那一排按鈕（不用的關掉，比較不擠）"))
+        for item in ToolbarItem.allCases where item != .settings {
+            add(switchRow(item.title, on: !settings.hiddenToolbarItems.contains(item)) { [weak self] on in
+                guard let self = self else { return }
+                var hidden = self.settings.hiddenToolbarItems
+                if on { hidden.remove(item) } else { hidden.insert(item) }
+                self.settings.hiddenToolbarItems = hidden
+                self.onChange?()
+            })
+        }
+
+        add(header("快捷片語（打縮寫就跳出整段話）"))
+        add(buttonRow([("＋ 新增快捷片語", { [weak self] in self?.onAddShortcut?() })]))
+        if shortcuts.items.isEmpty {
+            add(note("例如縮寫「地址」→ 你家的完整地址。打注音只打開頭（ㄉㄓ）也可以，英文打 addr 之類也行。"))
+        }
+        for item in shortcuts.items {
+            add(shortcutRow(item))
+        }
+
+        add(header("背景圖片"))
+        add(note("先在相簿把照片「拷貝」，再按下面的按鈕。也可以用「糯糯鍵盤」App 挑照片。"))
+        add(buttonRow([
+            ("＋ 從剪貼簿新增照片", { [weak self] in self?.onPasteBackground?() }),
+            ("全部拿掉", { [weak self] in self?.onClearBackground?() }),
+        ]))
+        if !settings.photos.isEmpty {
+            add(photoRow())
+        }
+        if settings.photos.count >= 2 {
+            let modes = [("fixed", "固定這張"), ("open", "每次打開換"), ("daily", "每天換")]
+            add(choiceRow(modes.map { $0.1 }, selected: modes.firstIndex { $0.0 == settings.photoRotation } ?? 0) { [weak self] i in
+                self?.settings.photoRotation = modes[i].0
+            })
+        }
+        if settings.hasBackground {
+            add(buttonRow([
+                ("調整照片位置和大小（拖拉、兩指縮放）", { [weak self] in self?.onAdjustPhoto?() }),
+            ]))
+        }
+        add(sliderRow("圖片淡化", value: Float(settings.backgroundFade), range: 0...0.9) { [weak self] v in
+            self?.settings.backgroundFade = CGFloat(v)
+            self?.onChange?()
+        })
+        add(sliderRow("按鍵透明度", value: Float(settings.keyAlpha), range: 0...1) { [weak self] v in
+            self?.settings.keyAlpha = CGFloat(v)
+            self?.onChange?()
+        })
+
+        add(header("空白鍵"))
+        if style.isIllustrated {
+            add(note("可繼續使用自己的空白鍵圖片／GIF或表符。使用圖片時會收起信封配件，保留中央圖案空間。"))
+        }
+        let spaceModes = [("theme", "主題符號"), ("image", "我的圖片"), ("emoji", "表符"), ("text", "只有字")]
+        add(choiceRow(spaceModes.map { $0.1 }, selected: spaceModes.firstIndex { $0.0 == settings.spaceStyle } ?? 0) { [weak self] i in
+            guard let self = self else { return }
+            if spaceModes[i].0 == "image" && !SpaceArt.hasImage {
+                self.onPasteSpaceImage?()
+            } else {
+                self.settings.spaceStyle = spaceModes[i].0
+                self.onChange?()
+            }
+            self.rebuild()
+        })
+        add(buttonRow([
+            ("🖼 貼上圖片／GIF", { [weak self] in self?.onPasteSpaceImage?() }),
+            ("😊 貼上表符", { [weak self] in self?.onPasteSpaceEmoji?() }),
+        ]))
+        add(note("先「拷貝」一張圖片、GIF、表情符號或顏文字，再按上面的按鈕，空白鍵就只放那個小圖。想幫照片去背：打開「糯糯鍵盤」App →「空白鍵圖案」挑照片，會自動去背並複製好。"))
+
+        add(header("我的字體"))
+        if let f = KeyFont(rawValue: settings.fontID), !f.bundled, FontPacks.isReady(f.rawValue) {
+            add(buttonRow([("移除「\(f.title)」（之後可以再下載）", { [weak self] in
+                guard let self = self else { return }
+                FontPacks.remove(f.rawValue)
+                self.settings.fontID = KeyFont.system.rawValue
+                self.onChange?()
+            })]))
+        }
+        if settings.fontID.hasPrefix("user:") {
+            add(buttonRow([
+                ("＋ 貼上我的字體", { [weak self] in self?.onPasteFont?() }),
+                ("刪掉這個字體", { [weak self] in
+                    guard let self = self else { return }
+                    UserFonts.remove(self.settings.fontID)
+                    self.settings.fontID = KeyFont.system.rawValue
+                    self.onChange?()
+                }),
+            ]))
+        } else {
+            add(buttonRow([("＋ 貼上我的字體（自己買的字體）", { [weak self] in self?.onPasteFont?() })]))
+        }
+        add(note("匯入自己的字體：打開「糯糯鍵盤」App 按「匯入我的字體」挑 .ttf／.otf 檔，再回來按上面的按鈕。也可以在「檔案」App 長按字體檔「拷貝」。"))
+        add(note("字體只改變鍵盤上看到的樣子；傳出去的字由對方的 App 決定。想讓別人也看到特別的字，用工具列的「𝒜 花式文字」。"))
 
         add(header("聲音與震動"))
         add(switchRow("按鍵聲音", on: settings.keySound) { [weak self] on in
@@ -420,6 +404,9 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         add(switchRow("按鍵震動", on: settings.haptics) { [weak self] on in
             self?.settings.haptics = on
         })
+
+        add(header("翻譯"))
+        add(note("工具列的「譯」：先打要翻譯的話，選目標語言，按「翻譯」。iOS 26 以上且已下載語言時用 iPhone 內建翻譯，只有開啟「允許外部網路翻譯」後，才會在本機翻譯不可用時使用 MyMemory（原文會傳到該服務）。"))
 
         add(header("隱私與安全"))
         add(switchRow("自動記錄剪貼簿", on: settings.clipboardHistoryEnabled) { [weak self] on in
@@ -442,6 +429,23 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         add(note("打字時長按不要的詞就能移除，之後不會再出現；按上面的「找回移除的詞」可以全部找回來。"))
         add(buttonRow([("📋 複製當掉紀錄（給開發的人）", { [weak self] in self?.onCopyCrashReport?() })]))
         add(note("鍵盤突然跳回原本的鍵盤時，按這個再貼給開發的人。只記鍵盤做了什麼和用了多少記憶體，不記你打的字。"))
+        add(header("注音被拆開了？"))
+        add(buttonRow([("📋 複製剛剛的打字紀錄", { [weak self] in self?.onCopyTypingLog?() })]))
+        add(note("打字時注音被拆開（例如「我覺得」變「我居約得」），先不要刪，直接打開 ⚙ 按這個，再貼給開發的人。紀錄是最近 80 次按鍵的注音、時間和選過的字。"))
+
+        add(header("鍵盤上方多出空隙？"))
+        add(switchRow("測試：把背景往上畫，蓋住灰邊", on: settings.coverTopGap) { [weak self] on in
+            self?.settings.coverTopGap = on
+            self?.onChange?()
+        })
+        add(note("灰邊是 iOS 系統多留的，不一定蓋得住。打開後灰邊還在，或是鍵盤上方蓋到畫面，就關掉。"))
+        add(buttonRow([("開始版面診斷", { [weak self] in self?.onStartLayoutDiagnostics?() })]))
+        add(buttonRow([
+            ("複製版面紀錄", { [weak self] in self?.onCopyLayoutDiagnostics?() }),
+            ("停止診斷", { [weak self] in self?.onStopLayoutDiagnostics?() }),
+        ]))
+        add(note("先在正常時開始，再切到其他 App 並返回。空隙出現後，先複製紀錄再關閉 App。只記錄尺寸、位置與顯示事件，不記錄打字內容；最近 160 筆保留在記憶體，鍵盤程序重啟後清除。複製需要允許完整取用。"))
+
         if !hasFullAccess {
             add(note("⚠️ 還沒開啟「允許完整取用」：剪貼簿、聲音、震動、貼圖、背景圖片都需要它。\n設定 › 一般 › 鍵盤 › 鍵盤 › 糯糯鍵盤 › 允許完整取用"))
         }
@@ -494,8 +498,10 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         b.titleLabel?.numberOfLines = 0
         b.setTitle((isOpen ? "▾  " : "▸  ") + text, for: .normal)
         b.setTitleColor(textColor.withAlphaComponent(0.9), for: .normal)
-        b.backgroundColor = style.theme.key.withAlphaComponent(isOpen ? 0.35 : 0.55)
+        b.backgroundColor = style.theme.key.withAlphaComponent(isOpen ? 0.45 : 0.70)
         b.layer.cornerRadius = 12
+        b.layer.borderWidth = 0.5
+        b.layer.borderColor = style.theme.shadow.withAlphaComponent(0.40).cgColor
         b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
         b.accessibilityTraits = .header
         b.accessibilityValue = isOpen ? "已展開" : "已收起"
@@ -526,7 +532,8 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
     private func updateJumpTitle() {
         let y = scroll.contentOffset.y - stack.frame.minY + 12
         let cur = sections.last { $0.view.frame.minY <= y } ?? sections.first
-        jumpButton.setTitle("📑 跳到：\(cur?.name ?? "主題") ▾", for: .normal)
+        jumpButton.setTitle("\(cur?.name ?? "主題")  ▾", for: .normal)
+        jumpButton.accessibilityLabel = "跳到設定段落，目前：\(cur?.name ?? "主題")"
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {

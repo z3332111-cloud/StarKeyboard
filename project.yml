@@ -87,7 +87,27 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.startown.starkeyboard.theme-tests
+  StarKeyboardStudioUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: StudioUITests
+    dependencies:
+      - target: StarKeyboard
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.startown.starkeyboard.studio-ui-tests
+        TEST_TARGET_NAME: StarKeyboard
 schemes:
+  StarKeyboardStudioUI:
+    build:
+      targets:
+        StarKeyboard: all
+        StarKeyboardStudioUITests: [test]
+    test:
+      targets:
+        - StarKeyboardStudioUITests
   StarKeyboardThemeTests:
     build:
       targets:

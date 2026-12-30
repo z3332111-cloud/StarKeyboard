@@ -123,6 +123,9 @@ final class TopBarView: UIView {
             case .dismiss: b.setImage(Self.icon("keyboard.chevron.compact.down"), for: .normal)
             }
             b.titleLabel?.font = .rounded(15, .semibold)
+            b.titleLabel?.adjustsFontSizeToFitWidth = true
+            b.titleLabel?.minimumScaleFactor = 0.6
+            if item != .voice && item != .stickers { b.accessibilityLabel = item.title }
             b.addAction(UIAction { [weak self] _ in self?.onToolbar?(item) }, for: .touchUpInside)
             toolbar.addArrangedSubview(b)
             toolbarButtons.append(b)
@@ -259,8 +262,9 @@ final class TopBarView: UIView {
                 b.backgroundColor = pill.fill.withAlphaComponent(style.usesNativeGlassBar ? 0.85 : 1)
                 b.setTitleColor(pill.text, for: .normal)
                 b.layer.shadowColor = style.theme.shadow.cgColor
-                b.layer.shadowOpacity = (style.usesNativeGlassBar || style.isFoxLetter) ? 0.12 : 0.6
-                b.layer.shadowRadius = 2
+                let studio = style.theme.id.hasPrefix("studio-")
+                b.layer.shadowOpacity = (style.usesNativeGlassBar || style.isFoxLetter || studio) ? 0.12 : 0.6
+                b.layer.shadowRadius = studio ? 1 : 2
                 b.layer.shadowOffset = CGSize(width: 0, height: 1.5)
             } else {
                 b.setTitleColor(style.theme.keyText, for: .normal)
@@ -321,9 +325,11 @@ final class TopBarView: UIView {
                 // 膠囊：上下留一點空，左右也留一點才不會跟下一個字黏在一起
                 let pill = CGRect(x: x, y: 1, width: bw, height: max(20, ch - 2))
                 b.frame = pill
-                b.layer.cornerRadius = pill.height / 2
+                let studio = style.theme.id.hasPrefix("studio-")
+                let radius = studio ? min(9, pill.height / 2) : pill.height / 2
+                b.layer.cornerRadius = radius
                 // 給陰影現成的形狀，iPhone 才不用每一幀從按鈕內容重算陰影（打字時會卡）
-                b.layer.shadowPath = UIBezierPath(roundedRect: b.bounds, cornerRadius: pill.height / 2).cgPath
+                b.layer.shadowPath = UIBezierPath(roundedRect: b.bounds, cornerRadius: radius).cgPath
                 x += bw + 4
             } else {
                 b.frame = CGRect(x: x, y: 0, width: bw, height: ch)
@@ -413,7 +419,7 @@ final class TopBarView: UIView {
         editorExtra.tintColor = tint
         editorSource.tintColor = tint
         editorSave.tintColor = t.isDark ? t.accent : t.specialText
-        separator.backgroundColor = t.shadow.withAlphaComponent(0.4)
+        separator.backgroundColor = t.shadow.withAlphaComponent((t.id.hasPrefix("studio-")) ? 0.22 : 0.4)
         if case .candidates = content { show(content) }
     }
 
