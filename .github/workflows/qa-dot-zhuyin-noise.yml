@@ -1,0 +1,65 @@
+name: QA Zhuyin candidate noise (isolated)
+
+on:
+  push:
+    branches: [qa/dot-zhuyin-input-20261230]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-dot-zhuyin-input
+  cancel-in-progress: true
+
+jobs:
+  dictionary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build production dictionary with existing repository recipe
+        run: |
+          git clone --depth 1 https://github.com/openvanilla/McBopomofo.git "$RUNNER_TEMP/McBopomofo"
+          make -C "$RUNNER_TEMP/McBopomofo/Source/Data" data.txt
+          for f in TSCharacters TSPhrases; do curl -sSfL -o "$RUNNER_TEMP/$f.txt" "https://raw.githubusercontent.com/BYVoid/OpenCC/master/data/dictionary/$f.txt"; done
+          curl -sSfL -o "$RUNNER_TEMP/Unihan.zip" https://www.unicode.org/Public/UCD/latest/ucd/Unihan.zip
+          unzip -q -o "$RUNNER_TEMP/Unihan.zip" Unihan_IRGSources.txt -d "$RUNNER_TEMP"
+          export UNIHAN="$RUNNER_TEMP/Unihan_IRGSources.txt"
+          python3 tools/build_dict.py "$RUNNER_TEMP/McBopomofo/Source/Data/data.txt" Keyboard/Resources/zhuyin.sqlite "$RUNNER_TEMP/TSCharacters.txt" "$RUNNER_TEMP/TSPhrases.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qa-dictionary
+          path: Keyboard/Resources/zhuyin.sqlite
+          if-no-files-found: error
+          retention-days: 3
+
+  candidate-audit:
+    needs: dictionary
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode used in existing CI
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          swift --version
+      - uses: actions/download-artifact@v4
+        with:
+          name: qa-dictionary
+          path: Keyboard/Resources
+      - name: Run fresh-model noise audit
+        run: |
+          set -o pipefail
+          export TYPING_DICTIONARY="$PWD/Keyboard/Resources/zhuyin.sqlite"
+          swift test --package-path Core --filter DotCandidateNoiseAuditTests 2>&1 | tee "$RUNNER_TEMP/qa-candidate-audit.log"
+          grep 'QA_' "$RUNNER_TEMP/qa-candidate-audit.log" > "$RUNNER_TEMP/qa-candidate-audit.tsv"
+          grep 'QA_SUMMARY' "$RUNNER_TEMP/qa-candidate-audit.tsv"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-candidate-results
+          path: |
+            ${{ runner.temp }}/qa-candidate-audit.log
+            ${{ runner.temp }}/qa-candidate-audit.tsv
+          retention-days: 14
+          if-no-files-found: warn
