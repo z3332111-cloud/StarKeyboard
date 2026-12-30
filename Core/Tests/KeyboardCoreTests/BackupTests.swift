@@ -252,6 +252,27 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(p.host.made, made)
     }
 
+    /// 還在整理就取消、馬上再按一次：不能兩份同時寫同一個檔案，第一份做完也不能算成第二份的
+    func testCancelWhileWorkingThenStartAgain() throws {
+        let p = pair(bytes(3_000))
+        p.host.hold = true
+        p.app.startExport(clipboard: true, now: start)
+        p.kb.poll(now: start + 0.1); p.app.tick(now: start + 0.1)
+        XCTAssertEqual(p.host.made, 1)
+        p.app.cancel()
+        p.kb.poll(now: start + 0.2)
+        p.app.startExport(clipboard: true, now: start + 0.3)
+        for i in 0..<20 { let t = start + 0.4 + Double(i) * 0.1; p.kb.poll(now: t); p.app.tick(now: t) }
+        XCTAssertEqual(p.host.made, 1, "第一份還沒做完，第二份要等")
+        XCTAssertTrue(p.kb.isBusy)
+        p.host.hold = false
+        p.host.pending?()
+        _ = run(p, from: start + 3)
+        XCTAssertEqual(p.host.made, 2)
+        guard case .exported(let url, _) = p.app.state else { return XCTFail("\(p.app.state)") }
+        XCTAssertNoThrow(try BackupArchive.Reader(url).verify())
+    }
+
     func testKeyboardFailureReachesApp() throws {
         let p = pair()
         p.host.failure = BackupFailure.unreadable

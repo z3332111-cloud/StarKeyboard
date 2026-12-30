@@ -266,6 +266,11 @@ protocol BackupBoard: AnyObject {
 }
 
 enum BackupLink {
+    static func size(of url: URL) throws -> Int {
+        guard let n = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber else { throw BackupFailure.unreadable }
+        return n.intValue
+    }
+
     /// 一塊 1MB：鍵盤一次只拿一塊在手上
     static var chunkSize = 1024 * 1024
     static let staleAfter = 30.0
@@ -302,7 +307,7 @@ final class BackupKeyboardSide {
     private enum State {
         case idle
         case building
-        case sending(size: Int, crc: UInt32, summary: [String: Int])
+        case sending(size: Int, summary: [String: Int])
         case receiving(next: Int)
         case applying
         /// 做完或失敗了：App 再問就再回答一次
@@ -312,6 +317,8 @@ final class BackupKeyboardSide {
     private var session = ""
     private var seen = -1
     private var lastContact = 0.0
+    /// 背景正在寫或讀暫存檔。App 中途取消也要等它做完，才能開始下一份（不然兩份會寫同一個檔案）
+    private var working = false
 
     init(inbox: BackupBoard, outbox: BackupBoard, directory: URL) {
         self.inbox = inbox
@@ -321,6 +328,7 @@ final class BackupKeyboardSide {
 
     /// 正在傳：鍵盤看快一點、也不要自己重新開始
     var isBusy: Bool {
+        if working { return true }
         switch state {
         case .idle, .finished: return false
         default: return true
@@ -375,52 +383,53 @@ final class BackupKeyboardSide {
         if m.session == session {
             switch state {
             case .building: reply(.working)
-            case .sending(let size, let crc, let summary): send(m.index, size: size, crc: crc, summary: summary)
+            case .sending(let size, let summary): send(m.index, size: size, summary: summary)
             case .finished(let last): outbox.write(last, data: nil)
             default: fail(BackupFailure.interrupted)
             }
             return
         }
-        // 上一份還在寫檔：等它好，不要兩份寫同一個檔案
-        switch state {
-        case .building, .applying: return
-        default: break
-        }
+        guard !working else { return }
         session = m.session
         // 問到一半才接上（鍵盤中途重新開始過）：前面的塊已經不見了
         guard m.index == 0 else { fail(BackupFailure.interrupted); return }
         guard let host else { fail(BackupFailure.interrupted); return }
         state = .building
+        working = true
         reply(.working)
-        let file = self.file
+        let mine = session
         host.makeBackup(to: file, clipboard: m.clipboard ?? true) { [weak self] result in
-            guard let self else { return }
+            guard let self, self.finishWork(mine) else { return }
             do {
                 let summary = try result.get()
-                let sum = try BackupArchive.checksum(of: file)
-                self.state = .sending(size: sum.size, crc: sum.crc, summary: summary)
-                self.send(0, size: sum.size, crc: sum.crc, summary: summary)
+                let size = try BackupLink.size(of: self.file)
+                self.state = .sending(size: size, summary: summary)
+                self.send(0, size: size, summary: summary)
             } catch { self.fail(error) }
         }
     }
 
-    private func send(_ index: Int, size: Int, crc: UInt32, summary: [String: Int]) {
+    /// 背景的事做完了；App 已經取消的話，把暫存檔丟掉
+    private func finishWork(_ mine: String) -> Bool {
+        working = false
+        guard session == mine else { try? FileManager.default.removeItem(at: file); return false }
+        return true
+    }
+
+    private func send(_ index: Int, size: Int, summary: [String: Int]) {
         let total = BackupLink.chunks(size)
         guard index >= 0, index < total else { fail(BackupFailure.interrupted); return }
         pooled {
             do {
                 let data = try BackupLink.read(file, chunk: index)
-                reply(.chunk, index: index, total: total, size: size, crc: crc, summary: summary, data: data)
+                reply(.chunk, index: index, total: total, size: size, crc: CRC32.update(0, data), summary: summary, data: data)
             } catch { fail(error) }
         }
     }
 
     private func receive(_ m: BackupMessage, _ data: Data?) {
         if m.session != session {
-            switch state {
-            case .building, .applying: return
-            default: break
-            }
+            guard !working else { return }
             session = m.session
             guard m.index == 0 else { fail(BackupFailure.interrupted); return }
             guard m.size > 0, m.size <= BackupArchive.maxTotal + BackupArchive.maxManifest + 12 else { fail(BackupFailure.badSize); return }
@@ -433,29 +442,29 @@ final class BackupKeyboardSide {
                 if m.index == next - 1 { reply(.ack, index: m.index) } else { fail(BackupFailure.interrupted) }
                 return
             }
+            guard CRC32.update(0, data) == m.crc else { fail(BackupFailure.damaged); return }
             do { try BackupLink.append(data, to: file) } catch { fail(error); return }
             guard next + 1 == m.total else {
                 state = .receiving(next: next + 1)
                 reply(.ack, index: next)
                 return
             }
-            apply(size: m.size, crc: m.crc)
+            apply(size: m.size)
         case .applying: reply(.working)
         case .finished(let last): outbox.write(last, data: nil)
         default: fail(BackupFailure.interrupted)
         }
     }
 
-    private func apply(size: Int, crc: UInt32) {
-        do {
-            let sum = try BackupArchive.checksum(of: file)
-            guard sum.size == size, sum.crc == crc else { throw BackupFailure.damaged }
-        } catch { fail(error); return }
+    private func apply(size: Int) {
+        guard (try? BackupLink.size(of: file)) == size else { fail(BackupFailure.damaged); return }
         guard let host else { fail(BackupFailure.interrupted); return }
         state = .applying
+        working = true
         reply(.working)
+        let mine = session
         host.applyBackup(file) { [weak self] result in
-            guard let self else { return }
+            guard let self, self.finishWork(mine) else { return }
             do { self.reply(.applied, summary: try result.get()) } catch { self.fail(error) }
         }
     }
@@ -515,9 +524,9 @@ final class BackupAppSide {
     func startImport(_ url: URL, now: Double = Date().timeIntervalSince1970) {
         cancel()
         do {
-            let sum = try BackupArchive.checksum(of: url)
+            let size = try BackupLink.size(of: url)
             source = url
-            begin(BackupMessage(session: UUID().uuidString, op: .import, total: BackupLink.chunks(sum.size), size: sum.size, crc: sum.crc), now)
+            begin(BackupMessage(session: UUID().uuidString, op: .import, total: BackupLink.chunks(size), size: size), now)
         } catch { state = .failed(BackupFailure.unreadable.errorDescription!) }
     }
 
@@ -554,6 +563,7 @@ final class BackupAppSide {
             if m.op == .import, let source {
                 guard let d = try? BackupLink.read(source, chunk: m.index) else { stop(BackupFailure.unreadable); return }
                 data = d
+                m.crc = CRC32.update(0, d)
             }
             outbox.write(m, data: data)
         }
@@ -601,6 +611,8 @@ final class BackupAppSide {
         case .chunk where m.op == .export:
             // 重複收到同一塊：不理
             guard a.index == m.index, let target, let data else { return }
+            // 傳壞了：當作沒收到，等一下會再要一次
+            guard CRC32.update(0, data) == a.crc else { return }
             do { try BackupLink.append(data, to: target) } catch { stop(.message("手機空間不夠，沒辦法存備份。")); return }
             guard a.index + 1 == a.total else {
                 m.index += 1
@@ -611,8 +623,7 @@ final class BackupAppSide {
             }
             // 全部收完：整份檢查過才算好
             do {
-                let sum = try BackupArchive.checksum(of: target)
-                guard sum.size == a.size, sum.crc == a.crc else { throw BackupFailure.damaged }
+                guard try BackupLink.size(of: target) == a.size else { throw BackupFailure.damaged }
                 try BackupArchive.Reader(target).verify()
             } catch { stop(.message("備份沒有完整收到，請再試一次。")); return }
             finish()
