@@ -195,9 +195,11 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         ]))
         add(note("先「拷貝」一張圖片、GIF、表情符號或顏文字，再按上面的按鈕，空白鍵就只放那個小圖。想幫照片去背：打開「糯糯鍵盤」App →「空白鍵圖案」挑照片，會自動去背並複製好。"))
 
+        #if !APP_STORE
         add(header("注音被拆開了？"))
         add(buttonRow([("📋 複製剛剛的打字紀錄", { [weak self] in self?.onCopyTypingLog?() })]))
         add(note("打字時注音被拆開（例如「我覺得」變「我居約得」），先不要刪，直接打開 ⚙ 按這個，再貼給開發的人。紀錄是最近 80 次按鍵的注音、時間和選過的字。"))
+        #endif
 
         add(header("鍵盤上方多出空隙？"))
         add(switchRow("測試：把背景往上畫，蓋住灰邊", on: settings.coverTopGap) { [weak self] on in
@@ -410,7 +412,11 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         add(candidateColorMixer(.keyText))
 
         add(header("翻譯"))
+        #if APP_STORE
+        add(note("工具列的「譯」：選擇目標語言後按翻譯。iOS 26 以上且已有對應語言包時使用本機翻譯；不會把打字內容傳給外部翻譯服務。"))
+        #else
         add(note("工具列的「譯」：先打要翻譯的話，選目標語言，按「翻譯」。iOS 26 以上且已下載語言時用 iPhone 內建翻譯，只有開啟「允許外部網路翻譯」後，才會在本機翻譯不可用時使用 MyMemory（原文會傳到該服務）。"))
+        #endif
 
         add(header("聲音與震動"))
         add(switchRow("按鍵聲音", on: settings.keySound) { [weak self] on in
@@ -426,10 +432,12 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
             self?.settings.clipboardHistoryEnabled = on
         })
         add(note("預設關閉。開啟後會儲存複製的文字；會略過敏感標記，但無法辨識所有密碼。可在剪貼簿逐筆刪除舊資料。"))
+        #if !APP_STORE
         add(switchRow("允許外部網路翻譯", on: settings.allowOnlineTranslation) { [weak self] on in
             self?.settings.allowOnlineTranslation = on
         })
         add(note("預設關閉。開啟後，本機翻譯失敗時會將最多 450 字送到 MyMemory；文字在網址參數中，服務商可能保留紀錄。請勿翻譯密碼或私密資料。完整說明見糯糯鍵盤 App 的「隱私與安全」。"))
+        #endif
         add(header("未分類暫存上限（釘選另存）"))
         add(clipLimitRow())
 
@@ -445,10 +453,12 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         if !hasFullAccess {
             add(note("⚠️ 還沒開啟「允許完整取用」：剪貼簿、聲音、震動、貼圖、背景圖片都需要它。\n設定 › 一般 › 鍵盤 › 鍵盤 › 糯糯鍵盤 › 允許完整取用"))
         }
+        #if !APP_STORE
         let current = ReleaseChecker.currentBuild
         if settings.latestBuild > current {
             add(note("🎉 有新版：打開「糯糯鍵盤」App 看更新內容和下載方法"))
         }
+        #endif
         add(note("糯糯鍵盤 v\(ReleaseChecker.currentVersion) ・ 注音字典來自小麥注音（MIT 授權）・ 機械軸錄音來自 kbsim（Thomas Lai，MIT 授權）"))
 
         jumpButton.menu = UIMenu(title: "跳到…", children: sections.map { s in

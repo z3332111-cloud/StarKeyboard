@@ -10,12 +10,15 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1"
     DEVELOPMENT_TEAM: ""
+    SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) APP_STORE"
 targets:
   StarKeyboard:
     type: application
     platform: iOS
     sources:
       - path: App
+      - path: Privacy/PrivacyInfo.xcprivacy
+        buildPhase: resources
       # App 的主題、按鍵、字體分頁用鍵盤同一套程式畫預覽
       - path: Keyboard
         excludes:
@@ -47,6 +50,8 @@ targets:
     type: app-extension
     platform: iOS
     sources:
+      - path: Privacy/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: Keyboard
         excludes:
           - Resources/FoxLetter/**

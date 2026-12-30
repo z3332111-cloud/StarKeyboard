@@ -135,15 +135,17 @@ enum KeyLayouts {
     }
 
     /// 手寫畫面右邊那一排
-    static func handwritingSide(returnTitle: String, nextModeTitle: String) -> KeyboardLayout {
-        KeyboardLayout(rows: [
+    static func handwritingSide(returnTitle: String, nextModeTitle: String, needsGlobe: Bool = false) -> KeyboardLayout {
+        var rows: [[KeySpec]] = [
             [KeySpec(face: .symbol("delete.left"), action: .backspace, kind: .special)],
             [KeySpec(face: .text("重寫"), action: .clearCanvas, kind: .special, fontSize: 15)],
             [KeySpec(face: .text("123"), action: .layer(.numbers), kind: .special, fontSize: 15)],
             [KeySpec(face: .text("空白"), action: .space, fontSize: 15)],
             [KeySpec(face: .text(nextModeTitle), action: .nextMode, kind: .special, fontSize: 17)],
             [KeySpec(face: .symbol("return"), action: .returnKey, kind: .accent, fontSize: 15)],
-        ], columns: 1)
+        ]
+        if needsGlobe { rows.insert([KeySpec(face: .symbol("globe"), action: .globe, kind: .special, fontSize: 18)], at: rows.count - 1) }
+        return KeyboardLayout(rows: rows, columns: 1)
     }
 
     private static func keys(_ chars: String, size: CGFloat = 23, width: CGFloat = 1) -> [KeySpec] {
@@ -372,15 +374,20 @@ enum KeyLayouts {
         case .pinyin: back = "拼音"
         }
         func side(_ s: String) -> KeySpec { KeySpec(face: .text(s), action: .text(s), kind: .special, fontSize: 22) }
+        var bottom = [KeySpec(face: .text("!#1"), action: .layer(.numbers), kind: .special, fontSize: 16),
+                      KeySpec(face: .text(back), action: .layer(.letters), kind: .special, fontSize: 14)]
+            + keys("0", size: 26)
+            + [KeySpec(face: .symbol("space"), action: .space, kind: .special),
+               KeySpec(face: .symbol("return"), action: .returnKey, kind: .accent, fontSize: 15)]
+        if c.needsGlobe {
+            bottom.insert(KeySpec(face: .symbol("globe"), action: .globe, kind: .special), at: 1)
+            for i in bottom.indices { bottom[i].width = 5.0 / CGFloat(bottom.count) }
+        }
         return KeyboardLayout(rows: [
             [side("-")] + keys("123", size: 26) + [backspace(1)],
             [side("@")] + keys("456", size: 26) + [side(".")],
             [side(":")] + keys("789", size: 26) + [side(",")],
-            [KeySpec(face: .text("!#1"), action: .layer(.numbers), kind: .special, fontSize: 16),
-             KeySpec(face: .text(back), action: .layer(.letters), kind: .special, fontSize: 14)]
-                + keys("0", size: 26)
-                + [KeySpec(face: .symbol("space"), action: .space, kind: .special),
-                   KeySpec(face: .symbol("return"), action: .returnKey, kind: .accent, fontSize: 15)],
+            bottom,
         ], columns: 5)
     }
 

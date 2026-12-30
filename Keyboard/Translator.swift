@@ -59,6 +59,9 @@ enum Translator {
                 await MainActor.run { completion(.success(local)) }
                 return
             }
+            #if APP_STORE
+            await MainActor.run { completion(.failure(.message("本機翻譯目前不可用，請先下載支援的語言。此版本不會將輸入文字送到外部翻譯服務。"))) }
+            #else
             guard allowOnline else {
                 await MainActor.run { completion(.failure(.message("本機翻譯目前不可用；如需外部服務，請先到 ⚙ 隱私與安全開啟網路翻譯"))) }
                 return
@@ -66,6 +69,7 @@ enum Translator {
             translateOnline(text, from: source, to: target) { result in
                 DispatchQueue.main.async { completion(result) }
             }
+            #endif
         }
     }
 
@@ -85,6 +89,7 @@ enum Translator {
         return nil
     }
 
+    #if !APP_STORE
     private static func translateOnline(_ text: String, from source: String, to target: String,
                                         completion: @escaping (Result<String, Failure>) -> Void) {
         var components = URLComponents(string: "https://api.mymemory.translated.net/get")!
@@ -127,4 +132,5 @@ enum Translator {
             completion(.success(reply.responseData.translatedText))
         }.resume()
     }
+    #endif
 }

@@ -38,12 +38,14 @@ final class ZhuyinSession {
     private var lastLogTime: Double = 0
 
     func note(_ what: String) {
+        #if !APP_STORE
         let now = ProcessInfo.processInfo.systemUptime
         let gap = lastLogTime == 0 ? 0 : Int((now - lastLogTime) * 1000)
         lastLogTime = now
         let parts = composer.readings.joined(separator: " ")
         log.append("+\(gap)ms \(what) → [\(parts)]")
         if log.count > 80 { log.removeFirst(log.count - 80) }
+        #endif
     }
 
     /// 很長的句子仍整段留著。超過這個音節數才把前面已經能決定的部分送出，新按的鍵不會被丟掉。

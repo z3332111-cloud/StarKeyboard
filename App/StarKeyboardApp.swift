@@ -10,7 +10,9 @@ import UserNotifications
 struct StarKeyboardApp: App {
     init() {
         UNUserNotificationCenter.current().delegate = NotificationPresenter.shared
+        #if !APP_STORE
         SignReminder.refreshOnLaunch()
+        #endif
     }
 
     var body: some Scene {
@@ -71,10 +73,20 @@ struct ContentView: View {
                     NavigationLink(destination: PrivacySafetyView()) {
                         Label("隱私與安全", systemImage: "hand.raised")
                     }
+                    #if APP_STORE
+                    Text("基本輸入不需要完整取用；剪貼簿自動記錄預設關閉，翻譯僅在本機進行。")
+                    #else
                     Text("剪貼簿與外部翻譯預設關閉。使用前請了解保存內容與連網風險。")
+                    #endif
                         .font(.footnote).foregroundStyle(.secondary)
                 }
 
+                #if APP_STORE
+                Section("版本") {
+                    Text(ReleaseChecker.currentVersionText)
+                    Text("透過 App Store 更新。").font(.footnote).foregroundStyle(.secondary)
+                }
+                #else
                 Section("版本") {
                     updateStatus
                     Button(updateState == "checking" ? "檢查中…" : "再檢查一次") { checkUpdate() }
@@ -98,11 +110,12 @@ struct ContentView: View {
                 }
 
                 SignReminderSection()
+                #endif
 
                 Section("第一次使用：打開鍵盤") {
                     step(1, "打開「設定」App › 一般 › 鍵盤 › 鍵盤 › 新增鍵盤…")
                     step(2, "在「第三方鍵盤」選「糯糯鍵盤」")
-                    step(3, "點「糯糯鍵盤」，打開「允許完整取用」（剪貼簿、聲音、震動、貼圖、背景圖都需要）")
+                    step(3, "可選：需要剪貼簿、聲音、震動、貼圖或自訂背景時，再開啟「允許完整取用」。基本打字不需要。")
                     step(4, "打字時長按 🌐 地球鍵，切換到糯糯鍵盤")
                     Button("打開本 App 的設定頁") {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -202,15 +215,19 @@ struct ContentView: View {
                     tip("翻譯", "工具列的「譯」：先打中文，按「→英文」換語言，再按「翻譯」，點結果就送出。")
                     tip("自製表符", "在 ⭐ 我的 按 ＋ 就能新增；長按可以刪除。")
                     tip("空白鍵", "按住空白鍵左右滑，可以移動游標。")
+                    #if !APP_STORE
                     tip("7 天續簽", "免費 Apple ID 的簽章 7 天到期。SideStore 會自己續，也可以在背景續；快到期時打開 LocalDevVPN，SideStore 的 My Apps 會看到剩幾天。不用再接電腦。")
                     tip("怎麼更新", "1. 用 iPhone 打開安裝網站，下載新的 .ipa\n2. 打開 LocalDevVPN，確認已連上\n3. 打開 SideStore，左上角 ＋，選剛下載的檔案，蓋過舊的糯糯鍵盤（延伸功能選 Keep App Extensions）\n不要先刪掉舊 App，設定和資料會保留。")
                     Link("查看更新步驟（安裝網站）", destination: URL(string: "https://z3332111-cloud.github.io/nuonuo-keyboard/#wifi-refresh")!)
+                    #endif
                 }
             }
             .navigationTitle("糯糯鍵盤")
             .navigationBarTitleDisplayMode(.inline)
             .tint(pink)
+            #if !APP_STORE
             .task { checkUpdate() }
+            #endif
             .sheet(isPresented: $showingPhotoPicker) {
                 KeyboardPhotoPicker(limit: pickPurpose == "photo" ? 10 : 1) { images in
                     showingPhotoPicker = false

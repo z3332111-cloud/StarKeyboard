@@ -394,7 +394,9 @@ final class KeyboardViewController: UIInputViewController {
         loadBackground(inBackground: true)
         applyStyle()
         captureClipboard()
+        #if !APP_STORE
         checkForUpdate()
+        #endif
         clipboardTimer?.invalidate()
         clipboardTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.captureClipboard()
@@ -697,10 +699,22 @@ final class KeyboardViewController: UIInputViewController {
             for model in s.learningModels { model.flushPendingWrites() }
         }
         settings.foxLaunches = 0
+        #if APP_STORE
+        // 商店版由 iOS 決定擴充程序生命週期，不主動呼叫 exit。
+        for screen in Self.screens.allObjects where !screen.viewIsShowing {
+            if screen.isViewLoaded { _ = screen.releaseHidden() }
+            screen.engine?.trimCaches()
+            screen.pinyinEngineStore?.engine.trimCaches()
+        }
+        URLCache.shared.removeAllCachedResponses()
+        KeyFonts.trim()
+        CrashTrail.mark("收起來了，記憶體偏高：清理快取並保留學習資料")
+        #else
         CrashTrail.mark("收起來了，記憶體 \(Int(mb))MB 太高（還剩 \(Int(CrashTrail.remainingMB()))MB）：重新開始鍵盤")
         CrashTrail.remember("\(Int(mb))→重新開始")
         UserDefaults.standard.synchronize()
         exit(0)
+        #endif
     }
 
     /// 記憶體算偏高（剛開始大約 20～30MB）
@@ -863,8 +877,8 @@ final class KeyboardViewController: UIInputViewController {
         grid.onPress = { [weak self] big in self?.feedback(big: big) }
         grid.onRelease = { [weak self] big in self?.playReleaseSound(big: big) }
         grid.onGlobe = { [weak self] view, event in
-            guard let event = event else { return }
-            self?.handleInputModeList(from: view, with: event)
+            if let event = event { self?.handleInputModeList(from: view, with: event) }
+            else { self?.advanceToNextInputMode() }
         }
         grid.onGlide = { [weak self] path, centers, kw in self?.glideTyped(path: path, centers: centers, keyWidth: kw) }
         grid.onDeleteWord = { [weak self] in self?.deleteWordBackward() }
@@ -2031,6 +2045,7 @@ final class KeyboardViewController: UIInputViewController {
             p.onDownloadTheme = { [weak self] id in self?.downloadTheme(id) }
             p.onPasteSpaceImage = { [weak self] in self?.pasteSpaceImage() }
             p.onPasteSpaceEmoji = { [weak self] in self?.pasteSpaceEmoji() }
+            #if !APP_STORE
             p.onCopyTypingLog = { [weak self] in
                 guard let self = self else { return }
                 guard self.hasFullAccess else { self.toast("要先開啟「允許完整取用」才能複製"); return }
@@ -2038,6 +2053,7 @@ final class KeyboardViewController: UIInputViewController {
                 UIPasteboard.general.string = head + self.zhuyin.log.joined(separator: "\n")
                 self.toast("已複製 \(self.zhuyin.log.count) 筆紀錄，貼給開發的人")
             }
+            #endif
             p.onStartLayoutDiagnostics = { [weak self] in
                 guard let self = self else { return }
                 self.layoutDiagnostics.start { [weak self] in self?.layoutDiagnosticSnapshot() ?? "controller released" }
@@ -2438,12 +2454,17 @@ final class KeyboardViewController: UIInputViewController {
             } else if let img = StickerTools.pasteboardImage(maxSide: StickerTools.storedSide) {
                 saveSticker(img, cutout: cutout)
             } else if let url = StickerTools.pasteboardImageURL() {
+                #if APP_STORE
+                // 不直接向任意剪貼簿網址發出網路要求，請使用者先拷貝圖片本體。
+                toast("請先在相簿或原網頁拷貝圖片本體，再返回加入貼圖")
+                #else
                 // 只複製到圖片網址：鍵盤自己下載
                 toast("正在下載圖片…")
                 StickerTools.download(url, maxSide: StickerTools.storedSide) { [weak self] img in
                     guard let self = self else { return }
                     if let img { self.saveSticker(img, cutout: cutout) } else { self.toast("這個網址不是圖片，或下載失敗") }
                 }
+                #endif
             } else {
                 toast("剪貼簿裡沒有圖片：在網頁、相簿或聊天裡長按圖片「拷貝」，再回來按")
             }
@@ -3076,6 +3097,10 @@ final class KeyboardViewController: UIInputViewController {
             } else {
                 hw = HandwritingView(style: style)
                 hw.sideGrid.onKey = { [weak self] spec in self?.handle(spec) }
+                hw.sideGrid.onGlobe = { [weak self] view, event in
+                    if let event = event { self?.handleInputModeList(from: view, with: event) }
+                    else { self?.advanceToNextInputMode() }
+                }
                 hw.onResult = { [weak self] results in
                     guard let self = self else { return }
                     self.suggestions = results
@@ -3096,7 +3121,7 @@ final class KeyboardViewController: UIInputViewController {
                 contentView.addSubview(hw)
                 handwritingView = hw
             }
-            hw.sideGrid.setLayout(KeyLayouts.handwritingSide(returnTitle: returnTitle, nextModeTitle: nextModeTitle))
+            hw.sideGrid.setLayout(KeyLayouts.handwritingSide(returnTitle: returnTitle, nextModeTitle: nextModeTitle, needsGlobe: needsInputModeSwitchKey))
         } else if let hw = handwritingView {
             hw.removeFromSuperview()
             handwritingView = nil
