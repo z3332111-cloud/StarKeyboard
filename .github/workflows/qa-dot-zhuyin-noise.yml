@@ -17,7 +17,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Build production dictionary with existing repository recipe
+      - name: Check out the tested fix for its updated dictionary
+        uses: actions/checkout@v4
+        with:
+          ref: fa06034181a40d182a1bf9ce51870758ae0ef9f5
+          path: patch-source
+      - name: Build production dictionaries from the same upstream inputs
         run: |
           git clone --depth 1 https://github.com/openvanilla/McBopomofo.git "$RUNNER_TEMP/McBopomofo"
           make -C "$RUNNER_TEMP/McBopomofo/Source/Data" data.txt
@@ -26,10 +31,14 @@ jobs:
           unzip -q -o "$RUNNER_TEMP/Unihan.zip" Unihan_IRGSources.txt -d "$RUNNER_TEMP"
           export UNIHAN="$RUNNER_TEMP/Unihan_IRGSources.txt"
           python3 tools/build_dict.py "$RUNNER_TEMP/McBopomofo/Source/Data/data.txt" Keyboard/Resources/zhuyin.sqlite "$RUNNER_TEMP/TSCharacters.txt" "$RUNNER_TEMP/TSPhrases.txt"
+          mkdir -p "$RUNNER_TEMP/qa-dictionaries"
+          cp Keyboard/Resources/zhuyin.sqlite "$RUNNER_TEMP/qa-dictionaries/baseline.sqlite"
+          python3 patch-source/tools/build_dict.py "$RUNNER_TEMP/McBopomofo/Source/Data/data.txt" "$RUNNER_TEMP/qa-dictionaries/patched.sqlite" "$RUNNER_TEMP/TSCharacters.txt" "$RUNNER_TEMP/TSPhrases.txt"
+          ls -lh "$RUNNER_TEMP/qa-dictionaries"
       - uses: actions/upload-artifact@v4
         with:
           name: qa-dictionary
-          path: Keyboard/Resources/zhuyin.sqlite
+          path: ${{ runner.temp }}/qa-dictionaries
           if-no-files-found: error
           retention-days: 3
 
@@ -47,7 +56,7 @@ jobs:
         if: matrix.variant == 'patched'
         uses: actions/checkout@v4
         with:
-          ref: f817f4ab0a193651d5f750198dcc2c44e73dd81d
+          ref: fa06034181a40d182a1bf9ce51870758ae0ef9f5
           path: patch-source
       - name: Select Xcode used in existing CI
         run: |
@@ -56,13 +65,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: qa-dictionary
-          path: Keyboard/Resources
+          path: ${{ runner.temp }}/qa-dictionaries
       - name: Run fresh-model noise audit
         env:
           QA_VARIANT: ${{ matrix.variant }}
         run: |
           set -o pipefail
-          export TYPING_DICTIONARY="$PWD/Keyboard/Resources/zhuyin.sqlite"
+          export TYPING_DICTIONARY="$RUNNER_TEMP/qa-dictionaries/$QA_VARIANT.sqlite"
           export QA_RESULT_PATH="$RUNNER_TEMP/qa-candidate-audit.tsv"
           PACKAGE_ROOT=Core
           if [ "$QA_VARIANT" = patched ]; then
@@ -73,6 +82,12 @@ jobs:
           test -s "$QA_RESULT_PATH"
           grep -E '^QA_(DICT|HIT|ASSOC|SUMMARY)' "$QA_RESULT_PATH"
           grep -E '^QA_CASE[[:space:]]+(normal|positive)' "$QA_RESULT_PATH"
+      - name: Run independent learning safety regression on the patched engine
+        if: matrix.variant == 'patched' && success()
+        run: |
+          set -o pipefail
+          export TYPING_DICTIONARY="$RUNNER_TEMP/qa-dictionaries/patched.sqlite"
+          swift test --package-path patch-source/Core --filter Learning 2>&1 | tee "$RUNNER_TEMP/qa-learning.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -80,5 +95,6 @@ jobs:
           path: |
             ${{ runner.temp }}/qa-candidate-audit.log
             ${{ runner.temp }}/qa-candidate-audit.tsv
+            ${{ runner.temp }}/qa-learning.log
           retention-days: 14
           if-no-files-found: warn
