@@ -377,7 +377,7 @@ final class KeyboardViewController: UIInputViewController {
             CrashTrail.mark("其他畫面 \(others) 個：這次放掉 \(lightened) 個、還掛在畫面上 \(inWindow) 個")
         }
         // 一打開就已經用很多記憶體（前一個鍵盤畫面還沒放掉）：先丟掉可以重讀的暫存，不要等到被系統關掉
-        if CrashTrail.footprintMB() > 90 {
+        if CrashTrail.footprintMB() > Self.heavyMB || CrashTrail.remainingBelow(Self.lowRemainingMB) {
             engine?.trimCaches()
             pinyinEngineStore?.engine.trimCaches()
             URLCache.shared.removeAllCachedResponses()
@@ -677,7 +677,9 @@ final class KeyboardViewController: UIInputViewController {
     private func restartIfHeavy() {
         guard !viewIsShowing else { return }
         let mb = CrashTrail.footprintMB()
-        guard mb > 100 else { return }
+        // 以前只看「超過 100MB」：紀錄裡有支手機收起來一直 95～100MB 都沒重新開始，打開到 102MB 就被系統關掉。
+        // 現在超過 70MB（剛開始大約 20～30MB），或是離被關掉剩不到 60MB，就趁收起來時重新開始
+        guard mb > Self.heavyMB || CrashTrail.remainingBelow(Self.lowRemainingMB) else { return }
         // 以前還多看「畫面還掛在視窗上」就不重新開始：但 iOS 收起來的畫面常常還掛著，
         // 紀錄裡收起來時一直 135～165MB 都沒重新開始，最後還是被系統關掉。現在只看有沒有畫面正在顯示
         var reason: String?
@@ -695,11 +697,16 @@ final class KeyboardViewController: UIInputViewController {
             for model in s.learningModels { model.flushPendingWrites() }
         }
         settings.foxLaunches = 0
-        CrashTrail.mark("收起來了，記憶體 \(Int(mb))MB 太高：重新開始鍵盤")
+        CrashTrail.mark("收起來了，記憶體 \(Int(mb))MB 太高（還剩 \(Int(CrashTrail.remainingMB()))MB）：重新開始鍵盤")
         CrashTrail.remember("\(Int(mb))→重新開始")
         UserDefaults.standard.synchronize()
         exit(0)
     }
+
+    /// 記憶體算偏高（剛開始大約 20～30MB）
+    static let heavyMB = 70.0
+    /// 離系統把鍵盤關掉剩不到這麼多，就算偏高
+    static let lowRemainingMB = 60.0
 
     /// 收起來的畫面：放掉照片、按鍵、面板、按鍵聲、滑行字表，只留設定，下次出現再做。
     /// iOS 常常同時留著好幾個收起來的鍵盤畫面（當掉紀錄看過 6 個、158MB）。回傳這次有沒有真的放掉東西

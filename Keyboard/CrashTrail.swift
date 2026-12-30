@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import os
 
 /// 當掉紀錄：鍵盤被 iOS 關掉（通常是記憶體超過）時沒有機會留下訊息，所以平常就記幾個小足跡
 /// （做了什麼、當時用了多少記憶體），下次打開時發現上次沒有正常收起來，就把那串足跡留著給使用者複製。
@@ -12,6 +13,18 @@ enum CrashTrail {
     private static let d = UserDefaults.standard
 
     /// 現在鍵盤用了多少記憶體（MB）；iPhone 給鍵盤的上限大約 60～70MB
+    /// 離系統把鍵盤關掉還剩多少記憶體（MB）。每支手機、每個 App 裡都不一樣（紀錄看過 100MB 就被關、也看過 170MB 還活著）
+    /// 系統沒給這個數字時是 0：當成不知道
+    static func remainingMB() -> Double {
+        Double(os_proc_available_memory()) / 1_048_576
+    }
+
+    /// 離被關掉剩不到 mb（不知道剩多少時算「還夠」，免得每次收起來都重新開始）
+    static func remainingBelow(_ mb: Double) -> Bool {
+        let left = remainingMB()
+        return left > 0 && left < mb
+    }
+
     static func footprintMB() -> Double {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
@@ -63,7 +76,7 @@ enum CrashTrail {
         }
         d.set([String](), forKey: trailKey)
         d.set(true, forKey: aliveKey)
-        mark("開啟")
+        mark("開啟（還剩 \(Int(remainingMB()))MB 可以用）")
         return crashed
     }
 
