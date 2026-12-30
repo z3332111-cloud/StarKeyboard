@@ -67,6 +67,37 @@ final class TypingRegressionTests: XCTestCase {
         XCTAssertTrue(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 
+    /// 選了字之後鍵盤程式突然被關掉（沒有機會等存檔）：每次選字都會自己排存檔，不靠收鍵盤那次
+    func testLearningReachesDiskWithoutFlush() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("learned.json")
+        let first = ["ㄅ", "ㄆ", "ㄇ", "ㄈ", "ㄉ", "ㄊ", "ㄋ", "ㄌ", "ㄍ", "ㄎ"], second = ["ㄚ", "ㄛ", "ㄜ", "ㄞ", "ㄟ", "ㄠ", "ㄡ", "ㄢ", "ㄣ", "ㄤ"]
+        // 用很久的詞庫（幾千個詞）
+        var counts: [String: [String: Int]] = [:]
+        for i in 0..<5000 {
+            let reading = [first[i % 10] + second[i / 10 % 10], first[i / 100 % 10] + second[i / 1000]].joined(separator: "-")
+            counts[reading, default: [:]]["詞\(i)"] = 3
+            counts["", default: [:]]["詞\(i)"] = 3
+        }
+        try JSONSerialization.data(withJSONObject: ["counts": counts, "recency": [String: Any](), "clock": 9]).write(to: url)
+        let model = UserPhraseModel(fileURL: url, asynchronousWrites: true)
+        XCTAssertTrue(model.hasLearned(phrase: "詞4999"))
+        model.record(reading: "ㄨㄛˇ-ㄏㄠˇ-ㄎㄞ-ㄒㄧㄣ", phrase: "我好開心", tier: .picked)
+        // 不呼叫 flushPendingWrites；另外開一份，只看檔案裡有沒有
+        let start = Date()
+        var saved = false
+        while !saved, Date().timeIntervalSince(start) < 10 {
+            usleep(20_000)
+            let other = UserPhraseModel(fileURL: url)
+            saved = other.preference(reading: "ㄨㄛˇ-ㄏㄠˇ-ㄎㄞ-ㄒㄧㄣ", phrase: "我好開心").tier == .picked && other.hasLearned(phrase: "詞4999")
+        }
+        print("SAVE without flush: \(Int(Date().timeIntervalSince(start) * 1000))ms")
+        XCTAssertTrue(saved)
+        withExtendedLifetime(model) {}
+    }
+
     /// 朋友回報：快速打字時拇指碰到空白鍵，ㄐ 被單獨收起來（我覺得 → 我居約得）
     func testAccidentalSpaceInsideSyllableIsUndone() {
         func composer() -> ZhuyinComposer {
