@@ -32,6 +32,7 @@ SLANG_SCORE = float(os.environ.get("SLANG_SCORE", "-5.0"))
 SLANG_PHRASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slang_phrases.txt")
 PEOPLE_NAMES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "people_names.txt")
 PEOPLE_SCORE = -6.5
+PROPER_NOUNS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proper_nouns.txt")
 
 INITIALS = {
     "ㄅ": "b", "ㄆ": "p", "ㄇ": "m", "ㄈ": "f", "ㄉ": "d", "ㄊ": "t", "ㄋ": "n", "ㄌ": "l",
@@ -181,6 +182,15 @@ def main(src, dst, opencc):
     db.execute("CREATE INDEX idx_plain ON phrases(plain, score DESC)")
     db.execute("CREATE INDEX idx_abbr ON phrases(abbr, score DESC)")
     db.execute("CREATE INDEX idx_phrase ON phrases(phrase)")
+    # 機關、地名表：只打聲母時沒選過的排在一般詞後面（不降分，完整打注音照常）
+    proper = set()
+    if os.path.exists(PROPER_NOUNS):
+        with open(PROPER_NOUNS, encoding="utf-8") as f:
+            proper = {l.strip() for l in f if l.strip() and not l.startswith("#")}
+    db.execute("CREATE TABLE proper(phrase TEXT PRIMARY KEY) WITHOUT ROWID")
+    db.executemany("INSERT OR IGNORE INTO proper(phrase) VALUES (?)", [(n,) for n in sorted(proper)])
+    print("機關地名 %d 筆" % len(proper))
+
     # 人名表：鍵盤用來判斷「沒打過的人名不要主動推薦」
     db.execute("CREATE TABLE people(phrase TEXT PRIMARY KEY) WITHOUT ROWID")
     db.executemany("INSERT OR IGNORE INTO people(phrase) VALUES (?)", [(n,) for n in sorted(names)])

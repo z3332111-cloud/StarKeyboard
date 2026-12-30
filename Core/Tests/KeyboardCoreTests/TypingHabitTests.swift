@@ -206,6 +206,46 @@ final class TypingHabitTests: XCTestCase {
         XCTAssertTrue(session(e, "ㄇㄉㄌ").candidates.prefix(3).contains { $0.text == "麥當勞" })
     }
 
+    /// GPT 實測：ㄍㄢㄐ 的 ㄍㄢ 被拆成 ㄍ＋ㄢ，國安局、公安局插在感覺後面。照打的音就有常用詞時，拆音長詞往後
+    func testSplitReadingDoesNotPushInstitutionsAhead() throws {
+        let e = try engine()
+        for (keys, want, odd) in [("ㄍㄢㄐ", "感覺", "國安局"), ("ㄍㄢㄐ", "感覺", "公安局"), ("ㄍㄢㄏ", "乾旱", "國安會"),
+                                  ("ㄍㄞㄐ", "改進", "古埃及"), ("ㄍㄣㄐ", "根據", "感恩節")] {
+            let list = session(e, keys).candidates.map { $0.text }
+            XCTAssertEqual(list.first, want, keys)
+            XCTAssertFalse(list.prefix(10).contains(odd), "\(keys) 前 10 個不該有 \(odd)")
+        }
+        // 完整注音照樣第一個（有沒有聲調都一樣）
+        XCTAssertEqual(session(e, "ㄍㄨㄛˊㄢㄐㄩˊ").candidates.first?.text, "國安局")
+        XCTAssertEqual(session(e, "ㄍㄨㄛㄢㄐㄩ").candidates.first?.text, "國安局")
+        // 簡拼本來就要拆的照樣拆
+        XCTAssertEqual(session(e, "ㄎㄜㄞ").candidates.first?.text, "可愛")
+        XCTAssertEqual(session(e, "ㄨㄢㄢ").candidates.first?.text, "晚安")
+    }
+
+    /// 使用者：機關、地名平常不會用簡拼打，要用的時候會打完整注音
+    func testInstitutionsAndPlacesWaitBehindOrdinaryWordsForInitials() throws {
+        let e = try engine()
+        try XCTSkipIf(!e.isNameOrPlace("立法院"), "舊字典沒有機關地名表")
+        XCTAssertEqual(session(e, "ㄌㄈㄩ").candidates.first?.text, "理髮院")
+        XCTAssertNotEqual(session(e, "ㄨㄐㄅ").candidates.first?.text, "外交部")
+        XCTAssertEqual(session(e, "ㄌㄧˋㄈㄚˇㄩㄢˋ").candidates.first?.text, "立法院")
+        XCTAssertEqual(session(e, "ㄌㄧㄈㄚㄩㄢ").candidates.first?.text, "立法院")
+        XCTAssertEqual(session(e, "ㄊㄞㄅㄟㄕ").candidates.first?.text, "台北市")
+    }
+
+    /// 亂按聲母時硬湊的句子（去冰孔子）不放第一個，也不記
+    func testGuessedInitialSentenceIsNotFirstNorLearned() throws {
+        let m = UserPhraseModel(fileURL: nil)
+        guard let url = Self.dictionaryURL(), let db = SQLiteDB(path: url.path) else { throw XCTSkip("沒有 zhuyin.sqlite") }
+        let e = ZhuyinEngine(db: db, userModel: m)
+        let s = session(e, "ㄑㄅㄎㄗ")
+        XCTAssertNotEqual(s.candidates.first?.kind, .sentence)
+        XCTAssertEqual(s.candidates.dropFirst().first?.kind, .sentence, "整句還在第二個")
+        _ = s.commitAll()
+        XCTAssertEqual(m.summary().count, 0, "亂按送出的不記")
+    }
+
     /// 使用者截圖：ㄔㄚㄅㄨㄉ 展開一大片紗布、砂布、差度（猜按錯鍵的詞）。音都打對、整串是個詞時不列這些
     func testNoTypoGuessesWhenTypedWordIsRight() throws {
         let e = try engine()

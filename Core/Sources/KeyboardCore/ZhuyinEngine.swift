@@ -687,10 +687,29 @@ final class ZhuyinEngine {
         exact = sorted(exact, readings: readings, initials: initials)
         shorter = sorted(shorter, readings: readings, initials: initials)
         if n == 1 { exact = promoteContext(exact, readings: readings, context: context) }
+        // 拆音（ㄍㄢㄐ 的 ㄍㄢ 拆成 ㄍ＋ㄢ → 國安局）只在照打的音拼不出常用詞時才往前排：
+        // 照打的音就有「感覺、乾淨、趕緊」時，沒選過的拆音長詞排在這些詞後面、單字前面（還找得到，不是刪掉）
+        // 比的是拆音詞「沒加拆音分」的原本分數：你好可愛（聊天常用句）比照打拼出來的詞常用，照樣排前面。
+        // 只打一個音（ㄎㄞ → 可愛）後面另外處理
+        var splitLate: [Ranked] = []
+        if n > 1, readings.contains(where: { $0.contains("~") }),
+           let fit = exact.filter({ $0.corrections == 0 && $0.text.count == n && $0.score > Self.naturalFitScore })
+            .map(\.score).max() {
+            let late = exact.filter {
+                $0.text.count > $0.span && $0.score - Self.splitBonus < fit && !userPicked($0, readings: readings)
+            }
+            if !late.isEmpty {
+                let lateTexts = Set(late.map { $0.text })
+                exact.removeAll { lateTexts.contains($0.text) && $0.text.count > $0.span }
+                splitLate = late
+            }
+        }
 
         // 每個打出來的音都查得到字：照打的音湊句子，猜按錯鍵的詞排在後面（ㄨㄛˇㄐㄧㄤˋ 是「我降」不是「以降」）
         let allTyped = readings.allSatisfy { !phrases([$0.hasSuffix("~") ? String($0.dropLast()) : $0][...]).isEmpty }
         var sentence = ""
+        /// 只打聲母、又沒有一個詞剛好對得上，硬湊出來的句子（ㄑㄅㄎㄗ → 去冰孔子）：不放第一個
+        var guessedSentence = false
         let learnedCover = exact.first { $0.corrections == 0 && $0.text.count == n &&
             userModel.preference(reading: Self.learnKey(readings), phrase: $0.text).count > 0 }
         if learnedCover == nil, let c = repeatedChar(readings[...]) {
@@ -703,10 +722,11 @@ final class ZhuyinEngine {
             sentence = fixed.text
         } else if n > 1 {
             sentence = composedSentence(readings)
+            guessedSentence = initials && n >= Self.guessedSentenceLength
         }
         var out: [Candidate] = []
         var listed = Set<String>()
-        if n > 1, !sentence.isEmpty, !PhoneticText.containsPhonetic(sentence) {
+        if n > 1, !sentence.isEmpty, !PhoneticText.containsPhonetic(sentence), !guessedSentence {
             out.append(Candidate(text: sentence, span: n, kind: .sentence))
             listed.insert(sentence)
         }
@@ -729,13 +749,17 @@ final class ZhuyinEngine {
         // 使用者回報展開一大片「怪怪的東西」：只留整串都對得上的幾個，只對到前半段的猜錯詞不列
         let typedWord = allTyped && exact.contains { $0.corrections == 0 && $0.text.count == n }
         let ordered = allTyped
-            ? exact.filter { $0.corrections == 0 } + shorter.filter { $0.corrections == 0 } +
+            ? exact.filter { $0.corrections == 0 } + splitLate + shorter.filter { $0.corrections == 0 } +
               (typedWord ? Array(exact.filter { $0.corrections > 0 }.prefix(Self.typoGuessLimit))
                          : exact.filter { $0.corrections > 0 } + shorter.filter { $0.corrections > 0 && $0.text.count == $0.span }
                                                                     .prefix(Self.typoGuessLimit * 2))
             : exact + shorter
-        for item in ordered where listed.insert(item.text).inserted {
+        for item in (allTyped ? ordered : ordered + splitLate) where listed.insert(item.text).inserted {
             out.append(Candidate(text: item.text, span: item.span, kind: .phrase))
+        }
+        // 硬湊的句子放第二個：第一個是對得上的詞（空白先送出那個詞，剩下的再選），想要整句也還在旁邊
+        if guessedSentence, !sentence.isEmpty, !PhoneticText.containsPhonetic(sentence), listed.insert(sentence).inserted {
+            out.insert(Candidate(text: sentence, span: n, kind: .sentence), at: min(1, out.count))
         }
         for extra in longerSuggestions(readings: readings, context: context, initials: initials, leading: out.first?.text, seen: &listed) {
             out.append(extra)
@@ -788,6 +812,12 @@ final class ZhuyinEngine {
         return fuzzyPhrases(settled[...]).contains { $0.corrections == 0 && PhoneticText.commit($0.text) == text }
     }
 
+    /// 使用者照這段讀音選過這個詞（任何讀音選過也算）
+    private func userPicked(_ item: Ranked, readings: [String]) -> Bool {
+        userModel.preference(reading: Self.learnKey(readings.prefix(item.span)), phrase: item.text).count > 0 ||
+            userModel.hasLearned(phrase: item.text)
+    }
+
     /// 字典有人名表（新字典才有）
     var knowsPeople: Bool { !index.people.isEmpty }
 
@@ -796,6 +826,12 @@ final class ZhuyinEngine {
         index.people.contains(text) && userModel.preference(reading: reading, phrase: text).count == 0 &&
             !userModel.hasLearned(phrase: text)
     }
+
+    /// 只打聲母時，幾個音以上硬湊的句子不放第一個
+    static let guessedSentenceLength = 3
+
+    /// 照打的音拼出來的詞，分數高過這裡就算「一般會用的詞」（乾旱 -6.4、感覺 -3.5；罕用詞多在 -7.5 以下）
+    static let naturalFitScore = -7.0
 
     /// 音都打對時，最多列幾個「猜按錯鍵」的詞
     static let typoGuessLimit = 3
@@ -820,6 +856,11 @@ final class ZhuyinEngine {
             if pa.count != pb.count { return pa.count > pb.count }
             if pa.recency != pb.recency { return pa.recency > pb.recency }
             if initials {
+                // 只打聲母時，沒選過的機關、地名一律排在一般詞後面（使用者：這些平常不會用簡拼打，
+                // 要用的時候會打完整注音，有沒有聲調都可以）。完整注音不受影響，也不是刪掉
+                let properA = pa.count == 0 && index.proper.contains(a.text)
+                let properB = pb.count == 0 && index.proper.contains(b.text)
+                if properA != properB { return properB }
                 let rareA = pa.count == 0 && a.score < Self.initialsRareScore
                 let rareB = pb.count == 0 && b.score < Self.initialsRareScore
                 if rareA != rareB { return rareB }
@@ -827,6 +868,11 @@ final class ZhuyinEngine {
             if a.score != b.score { return a.score > b.score }
             return a.order < b.order
         }
+    }
+
+    /// 人名、機關、地名：只打聲母時不主動推薦（要用時打完整注音）
+    func isNameOrPlace(_ text: String) -> Bool {
+        index.people.contains(text) || index.proper.contains(text)
     }
 
     /// 前文只在沒學過的單字之間把最合適的那個移到前面，不蓋過已經選過的字。

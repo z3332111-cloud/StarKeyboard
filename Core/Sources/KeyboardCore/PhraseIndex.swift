@@ -42,6 +42,8 @@ final class PhraseIndex {
     let syllables: Set<String>
     /// 人名（公眾人物、歷史人物；一千多筆）。沒打過的不主動推薦（舊字典沒有這張表，就是空的）
     let people: Set<String>
+    /// 機關、地名（一千多筆）。只打聲母時沒選過的排在一般詞後面
+    let proper: Set<String>
 
     // 暫存上限：超過就整個清掉重來，記憶體不會一直長
     private static let maxRows = 6000
@@ -49,9 +51,10 @@ final class PhraseIndex {
     private static let maxNgrams = 12000
 
     private init(db: SQLiteDB, prefixes: Set<String>, syllables: Set<String>, hasNgrams: Bool, totals: (n: Double, v: Double),
-                 people: Set<String>) {
+                 people: Set<String>, proper: Set<String>) {
         self.db = db
         self.people = people
+        self.proper = proper
         self.totals = totals
         self.prefixes = prefixes
         self.syllables = syllables
@@ -78,8 +81,10 @@ final class PhraseIndex {
         let hasNgrams = n > 0 && v > 0
         var people = Set<String>()
         db.run("SELECT phrase FROM people") { stmt in people.insert(SQLiteDB.text(stmt, 0)) }
+        var proper = Set<String>()
+        db.run("SELECT phrase FROM proper") { stmt in proper.insert(SQLiteDB.text(stmt, 0)) }
         return PhraseIndex(db: db, prefixes: prefixes, syllables: syllables, hasNgrams: hasNgrams, totals: (max(n, 1), max(v, 1)),
-                           people: people)
+                           people: people, proper: proper)
     }
 
     // MARK: 對外的查法（和以前的記憶體版本一樣）

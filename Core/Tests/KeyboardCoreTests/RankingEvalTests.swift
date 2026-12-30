@@ -84,6 +84,8 @@ final class RankingEvalTests: XCTestCase {
             let full = word.syllables
             beforeFull.add(engine.legacyCandidates(for: full).map { $0.text }, target: word.text, syllables: full.count, scores: scores)
             afterFull.add(engine.candidates(for: full).map { $0.text }, target: word.text, syllables: full.count, scores: scores)
+            // 人名、機關、地名本來就設計成只打聲母時不主動推薦（要用時打完整注音），不算進簡拼的評分
+            if engine.isNameOrPlace(word.text) { continue }
             let abbr = full.map { syllable -> String in
                 let body = syllable.filter { !Bopomofo.tones.contains($0) }
                 return String(body.prefix(1)) + "*"

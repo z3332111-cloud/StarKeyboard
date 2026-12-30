@@ -246,7 +246,8 @@ final class ZhuyinSession {
         // 只有「直接送出注音」那一個候選會留下注音符號，其他一律拿掉
         let text = c.kind == .raw ? c.text : PhoneticText.commit(c.text)
         let used = c.reading.map { $0.components(separatedBy: "-") } ?? Array(composer.readings.prefix(c.span))
-        let sentenceOK = c.kind == .sentence && learnableSentence(readings: used, text: text)
+        // 只打聲母湊出來的句子（去冰孔子）不記：使用者沒確認過每個字
+        let sentenceOK = c.kind == .sentence && !ZhuyinEngine.isInitialsQuery(used) && learnableSentence(readings: used, text: text)
         // 自己挑的字：不是第一個候選，或是以前就自己選過（已經學會排到第一個了）
         if index > 0 || (learn && c.kind == .phrase && engine?.wasPicked(readings: used, text: text) == true) {
             pickedOffTop = true
@@ -289,6 +290,13 @@ final class ZhuyinSession {
     /// 以前送出的和斷詞不一樣時會記斷詞的結果：送出「哈哈哈哈」卻記成「恍恍惚惚」
     private func learnCommitted(readings: [String], text: String) {
         guard let engine, readings.count == text.count else { return }
+        // 只打聲母送出的：整串剛好是個詞才記，硬湊的句子不拆開記（不然亂按也會學到「去冰」「孔子」）
+        if ZhuyinEngine.isInitialsQuery(readings) {
+            if readings.count <= ZhuyinEngine.maxPhraseLength, engine.knows(readings: readings, text: text) {
+                engine.learn(readings: readings, text: text)
+            }
+            return
+        }
         let spans = engine.segmentSpans(readings)
         let raw = spans.map { $0.text }.joined()
         let same = PhoneticText.commit(raw) == text
