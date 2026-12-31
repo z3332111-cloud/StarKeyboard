@@ -33,52 +33,62 @@ final class KeyboardMemoryTests: XCTestCase {
         window.isHidden = false
         defer { window.isHidden = true }
 
-        var screens: [KeyboardViewController] = []
-        var keys: [Weak] = []
-        func show(_ vc: KeyboardViewController) {
-            vc.loadViewIfNeeded()
-            vc.view.frame = CGRect(x: 0, y: 500, width: 390, height: 320)
-            vc.beginAppearanceTransition(true, animated: false)
-            window.addSubview(vc.view)
-            vc.endAppearanceTransition()
-            vc.view.layoutIfNeeded()
+        // 每一步都包在 autoreleasepool 裡：不然測試自己暫時拿著的畫面和按鍵，會被誤認成鍵盤沒放掉
+        func show(_ vc: UIInputViewController) {
+            autoreleasepool {
+                vc.loadViewIfNeeded()
+                vc.view.frame = CGRect(x: 0, y: 500, width: 390, height: 320)
+                vc.beginAppearanceTransition(true, animated: false)
+                window.addSubview(vc.view)
+                vc.endAppearanceTransition()
+                vc.view.layoutIfNeeded()
+            }
             pump(0.5)
         }
-        func hide(_ vc: KeyboardViewController) {
-            vc.beginAppearanceTransition(false, animated: false)
-            vc.view.removeFromSuperview()
-            vc.endAppearanceTransition()
+        func hide(_ vc: UIInputViewController) {
+            autoreleasepool {
+                vc.beginAppearanceTransition(false, animated: false)
+                vc.view.removeFromSuperview()
+                vc.endAppearanceTransition()
+            }
             pump(0.2)
         }
+        // 對照組：什麼都沒放的系統鍵盤畫面，和只載入、沒出現過的我們的畫面
+        weak var plain: UIInputViewController?
+        autoreleasepool { let vc = UIInputViewController(); plain = vc; show(vc); hide(vc) }
+        pump(1)
+        print("MEMORY control plain alive=\(plain != nil)")
+        weak var loadedOnly: KeyboardViewController?
+        autoreleasepool { let vc = KeyboardViewController(); loadedOnly = vc; vc.loadViewIfNeeded() }
+        pump(1)
+        print("MEMORY control loaded only alive=\(loadedOnly != nil)")
+
         print("MEMORY start \(Int(CrashTrail.footprintMB()))MB alive=\(KeyboardViewController.alive)")
         let base = KeyboardViewController.alive
+        var screens: [KeyboardViewController] = []
+        var keys: [Weak] = []
         var after: [Double] = []
         for i in 1...8 {
-            let vc = KeyboardViewController()
-            show(vc)
-            let shown = CrashTrail.footprintMB()
-            keys += allViews(vc.view).filter { $0 is KeyButton }.map { Weak(view: $0) }
-            hide(vc)
-            screens.append(vc)   // iOS 留著不放
-            after.append(CrashTrail.footprintMB())
-            let left = allViews(vc.view).map { String(describing: type(of: $0)) }
-            print(String(format: "MEMORY screen %d shown %.1f hidden %.1f views=%d", i, shown, after.last!, left.count))
-            if i == 1 { print("MEMORY left views: \(Dictionary(grouping: left, by: { $0 }).mapValues { $0.count })") }
-        }
-        // 同一個畫面一直開關
-        for i in 1...6 {
-            show(screens[0]); hide(screens[0])
-            print(String(format: "MEMORY reopen %d hidden %.1f", i, CrashTrail.footprintMB()))
+            autoreleasepool {
+                let vc = KeyboardViewController()
+                show(vc)
+                let shown = CrashTrail.footprintMB()
+                autoreleasepool { keys += allViews(vc.view).filter { $0 is KeyButton }.map { Weak(view: $0) } }
+                hide(vc)
+                screens.append(vc)   // iOS 留著不放
+                after.append(CrashTrail.footprintMB())
+                print(String(format: "MEMORY screen %d shown %.1f hidden %.1f", i, shown, after.last!))
+            }
         }
         let keysAlive = keys.filter { $0.view != nil }.count
         print("MEMORY keys made=\(keys.count) alive=\(keysAlive)")
         XCTAssertGreaterThan(keys.count, 100)
         XCTAssertEqual(keysAlive, 0, "收起來的畫面，按鍵要真的放掉")
-        // 量一下：整個畫面的內容都拿掉差多少
-        let before = CrashTrail.footprintMB()
-        autoreleasepool { for vc in screens { vc.view.subviews.forEach { $0.removeFromSuperview() } } }
-        pump(0.3)
-        print(String(format: "MEMORY strip all subviews %.1f -> %.1f", before, CrashTrail.footprintMB()))
+        // 同一個畫面一直開關
+        for i in 1...10 {
+            show(screens[0]); hide(screens[0])
+            print(String(format: "MEMORY reopen %d hidden %.1f", i, CrashTrail.footprintMB()))
+        }
         // iOS 放手之後，畫面自己要能放掉
         autoreleasepool { screens.removeAll() }
         pump(1)
