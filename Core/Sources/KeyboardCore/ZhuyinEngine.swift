@@ -1866,7 +1866,7 @@ final class UserPhraseModel {
         flushPendingWrites()
         problemLock.lock()
         defer { problemLock.unlock() }
-        return loadState != .unavailable && saveProblem?.hasPrefix("存不進去") != true
+        return fileURL != nil && loadState != .unavailable && saveProblem?.hasPrefix("存不進去") != true
     }
 
     func flushPendingWrites() {

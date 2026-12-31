@@ -415,6 +415,7 @@ final class BackupTests: XCTestCase {
         try FileManager.default.createDirectory(at: blocked.appendingPathComponent("x"), withIntermediateDirectories: true)
         try bad.mergeBackup(old.backupData())
         XCTAssertFalse(bad.flushAndCheck())
+        XCTAssertFalse(old.flushAndCheck(), "沒有檔案可以存：不能當成存好了")
     }
 
     func testLargeLearningStaysWithinLimit() throws {
