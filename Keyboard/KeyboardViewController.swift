@@ -209,7 +209,9 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     /// 現在還活著的鍵盤畫面有幾個（應該是 1；一直變多就是舊的沒放掉，記憶體會越用越多）
-    private static var alive = 0
+    private(set) static var alive = 0
+    /// 測試時不要真的結束程式
+    static var allowsRestart = true
     /// 所有還活著的鍵盤畫面（不會讓它們多活）。當掉紀錄看過 iOS 留著 6 個、158MB：
     /// 新的畫面出現時，叫其他沒在顯示的畫面把大東西都放掉
     private static let screens = NSHashTable<KeyboardViewController>.weakObjects()
@@ -798,19 +800,43 @@ final class KeyboardViewController: UIInputViewController {
         pinyinEngineStore?.engine.trimCaches()
         KeyFonts.trim()
         CrashTrail.mark("收起後放掉照片和按鍵（畫面 \(Self.alive) 個，本來 \(Int(before))MB）")
-        // 5 秒後看一次，20 秒後再看一次（剛收起來時 iOS 有時還在收尾）
-        for delay in [5.0, 20.0] {
+        // 5 秒後看一次，20 秒後再看一次（剛收起來時 iOS 有時還在收尾）。
+        // 已經很高（剩不到 40MB）：1 秒後就看，下一次打開很可能撐不住
+        let urgent = CrashTrail.remainingBelow(Self.urgentRemainingMB)
+        for delay in (urgent ? [1.0] : []) + [5.0, 20.0] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 self?.restartIfHeavy()
             }
         }
+        if CrashTrail.footprintMB() > Self.heavyMB || CrashTrail.remainingBelow(Self.lowRemainingMB) { Self.stayAwake(seconds: 6) }
     }
+
+    /// 收起來後 iOS 常常馬上把鍵盤暫停，上面的 5 秒永遠走不完，記憶體就一直留著
+    /// （紀錄看過收起來 12 次都 150MB 以上、一次都沒有重新開始，下次一打開就被關掉）。
+    /// 請系統多給幾秒，讓「重新開始」真的做得到；系統說時間到就馬上放手
+    private static func stayAwake(seconds: Double) {
+        guard !awake else { return }
+        awake = true
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { done.signal() }
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "nuonuo.release-memory") { expired in
+            if expired {
+                done.signal()
+            } else {
+                _ = done.wait(timeout: .now() + seconds + 2)
+            }
+            DispatchQueue.main.async { awake = false }
+        }
+    }
+    private static var awake = false
+    /// 離被關掉剩不到這麼多：下次打開很可能撐不住
+    static let urgentRemainingMB = 40.0
 
     /// 收起來 5 秒後記憶體還是很高（字體、字典、系統的暫存一天下來越積越多，紀錄看過 158MB）：
     /// 趁沒人在用的時候讓鍵盤自己重新開始，下次打開是乾淨的（大約 20MB），不要等到打字打到一半被系統關掉。
     /// 只在完全沒有畫面在顯示、也沒有在加貼圖時做
     private func restartIfHeavy() {
-        guard !viewIsShowing else { return }
+        guard !viewIsShowing, Self.allowsRestart else { return }
         let mb = CrashTrail.footprintMB()
         // 以前只看「超過 100MB」：紀錄裡有支手機收起來一直 95～100MB 都沒重新開始，打開到 102MB 就被系統關掉。
         // 現在超過 70MB（剛開始大約 20～30MB），或是離被關掉剩不到 60MB，就趁收起來時重新開始
