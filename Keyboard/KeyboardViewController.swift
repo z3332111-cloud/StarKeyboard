@@ -3563,7 +3563,7 @@ extension KeyboardViewController: BackupHost {
                 // 整份檢查過、全部拿出來了，才開始動現在的資料
                 let ready = Result {
                     let reader = try BackupArchive.Reader(url)
-                    try reader.verify()
+                    try reader.checkEverything()
                     try reader.extractAll(to: dir)
                 }
                 DispatchQueue.main.async {

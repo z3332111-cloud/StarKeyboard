@@ -81,7 +81,7 @@ final class BackupModel: ObservableObject {
                         throw BackupFailure.message("讀不到這個檔案。如果在 iCloud 上，先在「檔案」App 下載好再試一次。")
                     }
                     let reader = try BackupArchive.Reader(copy)
-                    try reader.verify()
+                    try reader.checkEverything()
                     return reader.manifest
                 }
             }.value
@@ -97,7 +97,7 @@ final class BackupModel: ObservableObject {
 
 struct BackupView: View {
     @StateObject private var model = BackupModel()
-    @State private var includeClipboard = true
+    @State private var asking = false
     @State private var showingImporter = false
     @State private var showingSaver = false
     @State private var typed = ""
@@ -108,13 +108,17 @@ struct BackupView: View {
             Section {
                 Text("記住的字、快捷片語、表符、貼圖、背景照片、空白鍵圖案、自己匯入的字體，還有所有外觀和輸入設定，存成一個檔案。")
                     .font(.footnote).foregroundStyle(.secondary)
-                Toggle("包含剪貼簿紀錄", isOn: $includeClipboard).disabled(busy)
-                Text("備份檔沒有加密。剪貼簿裡如果有密碼或私人的東西，可以先刪掉，或關掉這個。")
-                    .font(.footnote).foregroundStyle(.secondary)
-                Button { model.export(clipboard: includeClipboard) } label: {
+                Button { asking = true } label: {
                     Label("備份全部資料", systemImage: "square.and.arrow.up")
                 }
                 .disabled(busy)
+                .confirmationDialog("要包含剪貼簿嗎？", isPresented: $asking, titleVisibility: .visible) {
+                    Button("全部備份（含剪貼簿）") { model.export(clipboard: true) }
+                    Button("不含剪貼簿") { model.export(clipboard: false) }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("備份檔沒有加密，拿到檔案的人都看得到內容。剪貼簿裡可能有密碼或聊天內容。存到 iCloud 這類雲端硬碟，那邊也會有一份。")
+                }
             } header: { Text("備份") }
 
             Section {
@@ -144,7 +148,7 @@ struct BackupView: View {
             Button("開始匯入") { model.importChosen() }
             Button("取消", role: .cancel) {}
         } message: { m in
-            Text("\(Self.date(m.created)) 用 v\(m.app) 做的\n\(Self.list(m.summary))\n\n現在的外觀和輸入設定會換成備份裡的，其他資料只會增加。")
+            Text("\(Self.date(m.created)) 用 v\(m.app) 做的\n\(Self.list(m.summary))\n\n現在的外觀和輸入設定會換成備份裡的，其他資料只會增加。想留著現在的樣子，先取消，做一份備份再匯入。")
         }
         .onChange(of: model.state) { state in
             switch state {

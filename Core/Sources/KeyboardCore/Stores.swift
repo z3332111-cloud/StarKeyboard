@@ -120,6 +120,11 @@ final class ClipboardStore {
         return ImportResult(added: added.count, duplicates: duplicates, skipped: skipped)
     }
 
+    /// 備份檔裡的剪貼簿看不看得懂
+    static func canRead(_ data: Data) -> Bool {
+        (try? JSONDecoder().decode(Snapshot.self, from: data)) != nil || (try? JSONDecoder().decode([ClipItem].self, from: data)) != nil
+    }
+
     /// 全部備份還原：只加沒有的，不擠掉現有的紀錄；日期照備份的，釘選、分類兩邊都留。
     /// 分類最多 50 個，放不下的那幾類改成釘選（不會跟著暫存被清掉）
     func mergeBackup(_ data: Data) throws -> ImportResult {
@@ -430,6 +435,9 @@ final class EmoticonStore {
         contents.stickers.removeAll { $0.id == ref.id }
         save()
     }
+
+    /// 備份檔裡的表符和貼圖清單看不看得懂
+    static func canRead(_ data: Data) -> Bool { (try? JSONDecoder().decode(Contents.self, from: data)) != nil }
 
     /// 全部備份還原：表符、符號、分類、貼圖都只加沒有的。files 是備份裡放貼圖檔的資料夾；圖檔不見的那張跳過
     func mergeBackup(_ data: Data, files: URL) throws -> (emoticons: Int, stickers: Int) {

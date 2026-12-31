@@ -144,6 +144,9 @@ final class ShortcutStore {
         save()
     }
 
+    /// 備份檔裡的快捷片語看不看得懂
+    static func canRead(_ data: Data) -> Bool { (try? JSONDecoder().decode([Item].self, from: data)) != nil }
+
     /// 全部備份還原：只加沒有的，回傳多了幾個
     func mergeBackup(_ data: Data) throws -> Int {
         guard let saved = try? JSONDecoder().decode([Item].self, from: data) else { throw BackupFailure.damaged }

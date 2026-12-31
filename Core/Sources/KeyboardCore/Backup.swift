@@ -62,6 +62,19 @@ enum BackupArchive {
     static let maxTotal = 1024 * 1024 * 1024
     private static let piece = 256 * 1024
 
+    /// 每一種檔案最大多大。清單要整份讀進記憶體，鍵盤能用的很少：太大會被系統關掉，所以做備份和匯入時都先擋。
+    /// 正常用不會到（選字記憶最多 6000 個詞，大約 1～2MB）；照片、貼圖、字體是整個檔案搬過去，不讀進記憶體
+    static func maxSize(of name: String) -> Int {
+        let mb = 1024 * 1024
+        switch name {
+        case "learned.json", "learned-pinyin.json": return 4 * mb
+        case "clipboard.json": return 8 * mb
+        case "shortcuts.json", "emoticons.json", "photos.json": return 2 * mb
+        case "settings.json", "fonts.json": return mb / 4
+        default: return 128 * mb
+        }
+    }
+
     struct Entry: Codable, Equatable {
         let name: String
         let size: Int
@@ -130,6 +143,10 @@ enum BackupArchive {
                 entries.append(Entry(name: item.name, size: sum.size, crc: sum.crc))
             }
             total += entries[entries.count - 1].size
+            if entries[entries.count - 1].size > maxSize(of: item.name) {
+                throw item.name == "clipboard.json"
+                    ? BackupFailure.message("剪貼簿的內容太多，放不進備份。先刪掉一些很長的紀錄，或選「不含剪貼簿」。") : BackupFailure.badSize
+            }
             guard total <= maxTotal else { throw BackupFailure.badSize }
         }
         let manifest = try JSONEncoder().encode(Manifest(format: format, version: version, created: created.timeIntervalSince1970,
@@ -187,7 +204,7 @@ enum BackupArchive {
             guard m.entries.count <= BackupArchive.maxEntries else { throw BackupFailure.damaged }
             var at = 12 + length
             for e in m.entries {
-                guard BackupArchive.isSafe(e.name), offsets[e.name] == nil, e.size >= 0, e.size <= BackupArchive.maxTotal else { throw BackupFailure.damaged }
+                guard BackupArchive.isSafe(e.name), offsets[e.name] == nil, e.size >= 0, e.size <= BackupArchive.maxSize(of: e.name) else { throw BackupFailure.damaged }
                 offsets[e.name] = at
                 at += e.size
                 guard at <= BackupArchive.maxTotal + BackupArchive.maxManifest + 12 else { throw BackupFailure.damaged }
@@ -219,6 +236,26 @@ enum BackupArchive {
                 var crc: UInt32 = 0
                 try forEachPiece(e) { crc = CRC32.update(crc, $0) }
                 guard crc == e.crc else { throw BackupFailure.damaged }
+            }
+        }
+
+        /// 一個小檔案的內容（大小在打開時就檢查過上限）；沒有就是 nil
+        func data(_ name: String) throws -> Data? {
+            guard let e = manifest.entries.first(where: { $0.name == name }) else { return nil }
+            var all = Data(capacity: e.size)
+            try forEachPiece(e) { all.append($0) }
+            return all
+        }
+
+        /// 檢查碼對、但內容不是我們的格式也不行：全部看得懂才開始合併，不會合併到一半才發現有問題。
+        /// 一次只留一份在記憶體
+        func checkContents() throws {
+            let checks: [(String, (Data) -> Bool)] = [
+                ("learned.json", UserPhraseModel.canRead), ("learned-pinyin.json", UserPhraseModel.canRead),
+                ("clipboard.json", ClipboardStore.canRead), ("shortcuts.json", ShortcutStore.canRead), ("emoticons.json", EmoticonStore.canRead),
+            ]
+            for (name, canRead) in checks {
+                try pooled { if let d = try data(name), !canRead(d) { throw BackupFailure.damaged } }
             }
         }
 
@@ -324,6 +361,8 @@ final class BackupKeyboardSide {
         self.inbox = inbox
         self.outbox = outbox
         file = directory.appendingPathComponent("transfer." + BackupArchive.fileExtension)
+        // 上次鍵盤傳到一半被關掉，留下來的那塊
+        if outbox.read() != nil { outbox.clear() }
     }
 
     /// 正在傳：鍵盤看快一點、也不要自己重新開始
@@ -341,7 +380,9 @@ final class BackupKeyboardSide {
         guard count != seen else {
             // App 不見了（關掉、切走太久）：暫存的檔案不要留著
             switch state {
-            case .sending, .receiving: if now - lastContact > BackupLink.staleAfter { reset() }
+            case .sending, .receiving:
+                // App 送到一半的那塊也清掉，不要一直留在剪貼簿
+                if now - lastContact > BackupLink.staleAfter { reset(); inbox.clear(); seen = inbox.changeCount }
             default: break
             }
             return
@@ -502,6 +543,8 @@ final class BackupAppSide {
         self.outbox = outbox
         self.inbox = inbox
         self.directory = directory
+        // 上次 App 傳到一半被關掉，兩邊留下來的那塊
+        for board in [outbox, inbox] where board.read() != nil { board.clear() }
     }
 
     var isRunning: Bool {
@@ -577,6 +620,7 @@ final class BackupAppSide {
 
     private func stop(_ error: BackupFailure) {
         finish()
+        inbox.clear()
         if let target { try? FileManager.default.removeItem(at: target) }
         target = nil
         current = nil

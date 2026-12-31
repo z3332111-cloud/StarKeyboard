@@ -44,7 +44,7 @@ enum BackupSettings {
     /// 數字和合理的範圍（檔案壞掉或被改過時，不會讓鍵盤變成看不到）
     static let numbers: [String: ClosedRange<Double>] = [
         "backgroundFade": 0...1, "candidateBarHeight": 20...120, "candidateColor": -1...16_777_215, "candidateTextColor": -1...16_777_215,
-        "clipLimit": 1...10_000, "customHue": 0...1, "customHue2": -1...1, "customSaturation": 0...1, "customSaturation2": 0...1,
+        "clipLimit": 1...500, "customHue": 0...1, "customHue2": -1...1, "customSaturation": 0...1, "customSaturation2": 0...1,
         "fontScale": 0.5...2, "gapScale": 0...2, "heightScale": 0.7...1.8, "keyAlpha": 0...1, "keyDepth": 0...3,
         "keyTextColor": -1...16_777_215, "photoIndex": 0...10_000, "shapeScale": 0.5...2, "stickerSize": 0...10,
     ]
@@ -74,6 +74,17 @@ enum BackupSettings {
     static func decode(_ data: Data) throws -> [String: Any] {
         guard let d = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw BackupFailure.damaged }
         return clean(d)
+    }
+}
+
+extension BackupArchive.Reader {
+    /// 匯入前整份檢查：檢查碼、每一種清單的內容。App 選檔案時查一次，鍵盤動到資料之前再查一次
+    func checkEverything() throws {
+        try verify()
+        try checkContents()
+        if let d = try data("settings.json") { _ = try BackupSettings.decode(d) }
+        if let d = try data("photos.json"), (try? JSONDecoder().decode([KeyboardSettings.BgPhoto].self, from: d)) == nil { throw BackupFailure.damaged }
+        if let d = try data("fonts.json"), (try? JSONDecoder().decode([UserFonts.Item].self, from: d)) == nil { throw BackupFailure.damaged }
     }
 }
 

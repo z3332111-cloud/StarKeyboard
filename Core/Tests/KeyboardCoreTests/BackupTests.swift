@@ -129,6 +129,54 @@ final class BackupTests: XCTestCase {
         XCTAssertThrowsError(try BackupArchive.Reader(craft(name: "a.json", version: 2))) { XCTAssertEqual($0 as? BackupFailure, .newer) }
     }
 
+    /// 檢查碼對、但太大或內容不對：動到資料之前就要擋下
+    func testOversizedAndWrongContentsAreRefused() throws {
+        let url = dir.appendingPathComponent("a.nuonuo")
+        for name in ["learned.json", "clipboard.json", "settings.json"] {
+            let big = Data(count: BackupArchive.maxSize(of: name) + 1)
+            XCTAssertThrowsError(try BackupArchive.write([(name, .data(big))], summary: [:], app: "t", to: url), name)
+            // 別人做的檔案，目錄寫得很大
+            let json = Data("{\"format\":\"nuonuo-backup\",\"version\":1,\"created\":0,\"app\":\"x\",\"summary\":{},\"entries\":[{\"name\":\"\(name)\",\"size\":\(big.count),\"crc\":0}]}".utf8)
+            try (BackupArchive.magic + Data([0, 0, UInt8(json.count >> 8), UInt8(json.count & 0xFF)]) + json + big).write(to: url)
+            XCTAssertThrowsError(try BackupArchive.Reader(url), name)
+        }
+        for name in ["learned.json", "learned-pinyin.json", "clipboard.json", "shortcuts.json", "emoticons.json"] {
+            try BackupArchive.write([(name, .data(Data("[1,2".utf8)))], summary: [:], app: "t", to: url)
+            let r = try BackupArchive.Reader(url)
+            XCTAssertNoThrow(try r.verify())
+            XCTAssertThrowsError(try r.checkContents(), name)
+        }
+        // 詞多得不合理
+        let words = (0..<61_000).map { "\"\($0)\":1" }.joined(separator: ",")
+        XCTAssertFalse(UserPhraseModel.canRead(Data("{\"counts\":{\"ㄚ\":{\(words)}},\"recency\":{},\"clock\":1}".utf8)))
+    }
+
+    /// 真的存滿的資料也要備份得起來、檢查得過
+    func testFullDataFitsLimits() throws {
+        let m = UserPhraseModel(fileURL: nil)
+        let a = ["ㄅ", "ㄆ", "ㄇ", "ㄈ", "ㄉ", "ㄊ", "ㄋ", "ㄌ", "ㄍ", "ㄎ"], b = ["ㄨㄤˋ", "ㄧㄥˇ", "ㄧㄤˊ", "ㄨㄢˇ", "ㄧㄢˋ", "ㄨㄟˊ", "ㄧㄠˇ", "ㄨㄣˋ", "ㄧㄝˇ", "ㄩㄢˊ"]
+        var counts: [String: [String: Int]] = ["": [:]], recency: [String: [String: Int]] = [:], chosen: [String] = []
+        for i in 0..<UserPhraseModel.entryCap {
+            let word = String("一二三四五六七八九十".shuffled().prefix(4)) + "字\(i)"
+            let reading = [i % 10, i / 10 % 10, i / 100 % 10, i / 1000].map { a[$0] + b[$0] }.joined(separator: "-")
+            counts[reading, default: [:]][word] = 12; counts[""]![word] = 12
+            recency[reading, default: [:]][word] = 123_456; chosen.append(reading + "\t" + word)
+        }
+        try m.mergeBackup(JSONSerialization.data(withJSONObject: ["counts": counts, "recency": recency, "clock": 123_456, "chosen": chosen]))
+        XCTAssertGreaterThan(m.wordCount, 5_500)
+        let learned = try m.backupData()
+        let clips = ClipboardStore(fileURL: dir.appendingPathComponent("clipboard.json"), limit: 200)
+        for i in 0..<200 { clips.add("第\(i)筆" + String(repeating: "很長的文字", count: 500)) }
+        let url = dir.appendingPathComponent("a.nuonuo")
+        print("BACKUP full learned=\(learned.count) clipboard=\(try Data(contentsOf: dir.appendingPathComponent("clipboard.json")).count)")
+        try BackupArchive.write([("learned.json", .data(learned)), ("clipboard.json", .file(dir.appendingPathComponent("clipboard.json")))], summary: [:], app: "t", to: url)
+        let r = try BackupArchive.Reader(url)
+        try r.verify()
+        try r.checkContents()
+        XCTAssertEqual(try r.data("learned.json"), learned)
+        XCTAssertNil(try r.data("shortcuts.json"))
+    }
+
     // MARK: App 和鍵盤一問一答
 
     private struct Pair { let app: BackupAppSide; let kb: BackupKeyboardSide; let host: FakeHost; let toKB: MemoryBoard; let toApp: MemoryBoard }
@@ -214,6 +262,13 @@ final class BackupTests: XCTestCase {
         guard case .failed = p.app.state else { return XCTFail("\(p.app.state)") }
         let left = try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("app").path)
         XCTAssertEqual(left, [], "沒收完的檔案不能留著讓人以為是備份")
+        XCTAssertNil(p.toApp.content, "傳到一半的內容不要留在剪貼簿")
+        // App 被直接關掉、下次打開也會清
+        p.toApp.write(BackupMessage(session: "x", op: .chunk), data: Data([1]))
+        p.toKB.write(BackupMessage(session: "x", op: .import), data: Data([1]))
+        _ = BackupAppSide(outbox: p.toKB, inbox: p.toApp, directory: dir.appendingPathComponent("app2"))
+        XCTAssertNil(p.toApp.content)
+        XCTAssertNil(p.toKB.content)
     }
 
     func testKeyboardRestartsHalfway() throws {
@@ -244,7 +299,10 @@ final class BackupTests: XCTestCase {
         p.kb.poll(now: t + 0.1)
         p.kb.poll(now: t + 60)
         XCTAssertFalse(p.kb.isBusy, "App 不見了：鍵盤不要一直等")
+        XCTAssertNil(p.toKB.content, "傳到一半的內容不要留在剪貼簿")
+        XCTAssertNil(p.toApp.content)
         // 留在剪貼簿裡的舊問題：之後打開鍵盤不能自己開始備份
+        p.toKB.write(BackupMessage(session: "old", op: .export, time: t), data: nil)
         let fresh = BackupKeyboardSide(inbox: p.toKB, outbox: p.toApp, directory: dir.appendingPathComponent("kb"))
         fresh.host = p.host
         let made = p.host.made

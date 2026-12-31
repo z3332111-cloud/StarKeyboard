@@ -1804,6 +1804,12 @@ final class UserPhraseModel {
                  chosen: chosen.isEmpty ? nil : chosen.sorted(), accepted: accepted.isEmpty ? nil : accepted.sorted())
     }
 
+    /// 備份檔裡的選字記憶看不看得懂、數量合不合理（正常最多 6000 個詞）
+    static func canRead(_ data: Data) -> Bool {
+        guard let snap = decode(data) else { return false }
+        return snap.counts.values.reduce(0) { $0 + $1.count } <= 60_000 && (snap.blocked?.count ?? 0) <= 60_000
+    }
+
     /// 記住了幾個字詞
     var wordCount: Int { counts[Self.anyReading]?.count ?? 0 }
 
