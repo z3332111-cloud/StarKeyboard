@@ -25,7 +25,24 @@ enum CrashTrail {
         return left > 0 && left < mb
     }
 
-    static func footprintMB() -> Double {
+    /// 程式已經不用、但還沒還給系統的記憶體：現在就還
+    static func giveBackFreed() { malloc_zone_pressure_relief(nil, 0) }
+
+    /// 記憶體用在哪：程式資料（正在用／向系統拿了多少）、圖片畫面、被壓縮的。看得出是哪一種一直變多
+    static func breakdown() -> String {
+        var heap = malloc_statistics_t()
+        malloc_zone_statistics(nil, &heap)
+        let mb = 1_048_576.0
+        var text = "資料 \(Int(Double(heap.size_in_use) / mb))／\(Int(Double(heap.size_allocated) / mb))"
+        if let info = vmInfo() {
+            text += "、圖 \(Int(Double(info.ledger_tag_graphics_footprint) / mb))、壓縮 \(Int(Double(info.compressed) / mb))"
+        }
+        return text
+    }
+
+    static func footprintMB() -> Double { vmInfo().map { Double($0.phys_footprint) / 1_048_576 } ?? -1 }
+
+    private static func vmInfo() -> task_vm_info_data_t? {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
         let kr = withUnsafeMutablePointer(to: &info) {
@@ -33,7 +50,7 @@ enum CrashTrail {
                 task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
             }
         }
-        return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
+        return kr == KERN_SUCCESS ? info : nil
     }
 
     /// 記一個足跡（最多留 40 筆）
@@ -84,7 +101,7 @@ enum CrashTrail {
     static func finish() {
         mark("收起")
         d.set(false, forKey: aliveKey)
-        remember("\(Int(footprintMB()))")
+        remember("\(Int(footprintMB()))（\(breakdown())）")
     }
 
     /// 記到「之前收起來時的記憶體」（最多 12 筆），例如「21:03 85」或「21:05 重新開始」

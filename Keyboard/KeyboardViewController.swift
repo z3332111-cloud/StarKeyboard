@@ -383,7 +383,8 @@ final class KeyboardViewController: UIInputViewController {
             engine?.trimCaches()
             pinyinEngineStore?.engine.trimCaches()
             URLCache.shared.removeAllCachedResponses()
-            CrashTrail.mark("記憶體偏高，先清暫存")
+            CrashTrail.giveBackFreed()
+            CrashTrail.mark("記憶體偏高，先清暫存（\(CrashTrail.breakdown())）")
         }
         layoutDiagnostics.record("viewWillAppear.beforeUpdates", force: true)
         loadGlideWords()
@@ -684,9 +685,14 @@ final class KeyboardViewController: UIInputViewController {
             let r = try emoStore.mergeBackup($0, files: dir.appendingPathComponent("stickers"))
             result["emoticons"] = r.emoticons
             result["stickers"] = r.stickers
+            result["missing", default: 0] += r.missing
         }
         part("背景照片", "photos.json") {
             let list = try JSONDecoder().decode([KeyboardSettings.BgPhoto].self, from: $0)
+            let photos = dir.appendingPathComponent("photos")
+            result["missing", default: 0] += list.filter { p in
+                !settings.photos.contains { $0.file == p.file } && !FileManager.default.fileExists(atPath: photos.appendingPathComponent(p.file).path)
+            }.count
             result["photos"] = try settings.restorePhotos(list, index: look["photoIndex"] as? Int ?? 0, from: dir.appendingPathComponent("photos"))
         }
         look["photoIndex"] = nil
@@ -799,7 +805,8 @@ final class KeyboardViewController: UIInputViewController {
         engine?.trimCaches()
         pinyinEngineStore?.engine.trimCaches()
         KeyFonts.trim()
-        CrashTrail.mark("收起後放掉照片和按鍵（畫面 \(Self.alive) 個，本來 \(Int(before))MB）")
+        CrashTrail.giveBackFreed()
+        CrashTrail.mark("收起後放掉照片和按鍵（畫面 \(Self.alive) 個，本來 \(Int(before))MB；\(CrashTrail.breakdown())）")
         // 5 秒後看一次，20 秒後再看一次（剛收起來時 iOS 有時還在收尾）。
         // 已經很高（剩不到 40MB）：1 秒後就看，下一次打開很可能撐不住
         let urgent = CrashTrail.remainingBelow(Self.urgentRemainingMB)
@@ -855,8 +862,14 @@ final class KeyboardViewController: UIInputViewController {
             CrashTrail.mark("記憶體 \(Int(mb))MB 偏高，但\(reason)，先不重新開始")
             return
         }
+        // 記住的字先確定存好；存不進去（例如手機剛好鎖上）就不重新開始，不然會少掉剛選的字
+        var saved = true
         for s in Self.screens.allObjects {
-            for model in s.learningModels { model.flushPendingWrites() }
+            for model in s.learningModels where !model.flushAndCheck() { saved = false }
+        }
+        guard saved else {
+            CrashTrail.mark("記憶體 \(Int(mb))MB 偏高，但選過的字還沒存好，先不重新開始")
+            return
         }
         settings.foxLaunches = 0
         CrashTrail.mark("收起來了，記憶體 \(Int(mb))MB 太高（還剩 \(Int(CrashTrail.remainingMB()))MB）：重新開始鍵盤")

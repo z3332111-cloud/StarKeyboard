@@ -400,6 +400,23 @@ final class BackupTests: XCTestCase {
         XCTAssertTrue(m.hasLearned(phrase: "早安"))
     }
 
+    /// 合併完說成功之前，檔案裡就要有；存不進去就不能說成功
+    func testMergeReportsSuccessOnlyAfterSaving() throws {
+        let old = UserPhraseModel(fileURL: nil)
+        old.record(reading: "ㄗㄠˇ-ㄢ", phrase: "早安", tier: .picked)
+        let url = dir.appendingPathComponent("learned.json")
+        let model = UserPhraseModel(fileURL: url, asynchronousWrites: true)
+        try model.mergeBackup(old.backupData())
+        XCTAssertTrue(model.flushAndCheck())
+        XCTAssertTrue(UserPhraseModel(fileURL: url).hasLearned(phrase: "早安"))
+        // 存檔的位置變成資料夾：寫不進去
+        let blocked = dir.appendingPathComponent("blocked.json")
+        let bad = UserPhraseModel(fileURL: blocked, asynchronousWrites: true)
+        try FileManager.default.createDirectory(at: blocked.appendingPathComponent("x"), withIntermediateDirectories: true)
+        try bad.mergeBackup(old.backupData())
+        XCTAssertFalse(bad.flushAndCheck())
+    }
+
     func testLargeLearningStaysWithinLimit() throws {
         let a = UserPhraseModel(fileURL: nil), b = UserPhraseModel(fileURL: nil)
         a.entryLimit = 100; b.entryLimit = 100
@@ -451,6 +468,7 @@ final class BackupTests: XCTestCase {
         let mine = try XCTUnwrap(new.addSticker(pngData: Data([9])))
         let r = try new.mergeBackup(data, files: XCTUnwrap(old.stickerDirectory))
         XCTAssertEqual(r.stickers, 1, "圖檔不見的那張跳過")
+        XCTAssertEqual(r.missing, 1, "而且要說出來")
         XCTAssertEqual(new.custom, old.custom)
         XCTAssertEqual(new.customSymbols, ["♬"])
         XCTAssertEqual(new.stickers.map { $0.file }, [mine.file, cat.file])

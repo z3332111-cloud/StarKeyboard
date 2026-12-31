@@ -209,6 +209,7 @@ struct BackupView: View {
         let added = titles.compactMap { t in s[t.key].flatMap { $0 > 0 ? "\(t.title) \($0) \(t.unit)" : nil } }
         var text = added.isEmpty ? "備份裡的資料本來就都有了，沒有重複加。" : "新增：" + added.joined(separator: "、") + "。"
         if let n = s["skippedClips"], n > 0 { text += "\n剪貼簿滿了，有 \(n) 筆放不下；到 ⚙ 把上限調大再匯入一次就會補上。" }
+        if let n = s["missing"], n > 0 { text += "\n有 \(n) 張貼圖或照片在備份檔裡找不到圖，沒辦法還原。" }
         return text + "\n主題或字體如果要下載，鍵盤會自己下載好再換。"
     }
 

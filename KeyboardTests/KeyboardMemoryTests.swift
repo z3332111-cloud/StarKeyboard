@@ -33,6 +33,22 @@ final class KeyboardMemoryTests: XCTestCase {
         window.isHidden = false
         defer { window.isHidden = true }
 
+        // 和回報的手機一樣有背景照片（插畫主題也放照片）
+        let photoFile = "bg-memory-test.jpg"
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 1000, height: 1400)).image { c in
+            for i in 0..<140 { UIColor(hue: CGFloat(i) / 140, saturation: 0.6, brightness: 0.9, alpha: 1).setFill(); c.fill(CGRect(x: 0, y: i * 10, width: 1000, height: 10)) }
+        }
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        try XCTUnwrap(photo.jpegData(compressionQuality: 0.8)).write(to: staging.appendingPathComponent(photoFile))
+        _ = try settings.restorePhotos([KeyboardSettings.BgPhoto(file: photoFile)], index: 0, from: staging)
+        let oldPhoto = settings.themePhoto
+        settings.themePhoto = true
+        defer {
+            settings.themePhoto = oldPhoto
+            if let i = settings.photos.firstIndex(where: { $0.file == photoFile }) { settings.removePhoto(at: i) }
+        }
+
         // 每一步都包在 autoreleasepool 裡：不然測試自己暫時拿著的畫面和按鍵，會被誤認成鍵盤沒放掉
         func show(_ vc: UIInputViewController) {
             autoreleasepool {
@@ -77,7 +93,7 @@ final class KeyboardMemoryTests: XCTestCase {
                 hide(vc)
                 screens.append(vc)   // iOS 留著不放
                 after.append(CrashTrail.footprintMB())
-                print(String(format: "MEMORY screen %d shown %.1f hidden %.1f", i, shown, after.last!))
+                print(String(format: "MEMORY screen %d shown %.1f hidden %.1f ", i, shown, after.last!) + CrashTrail.breakdown())
             }
         }
         let keysAlive = keys.filter { $0.view != nil }.count
@@ -85,9 +101,9 @@ final class KeyboardMemoryTests: XCTestCase {
         XCTAssertGreaterThan(keys.count, 100)
         XCTAssertEqual(keysAlive, 0, "收起來的畫面，按鍵要真的放掉")
         // 同一個畫面一直開關
-        for i in 1...10 {
+        for i in 1...20 {
             show(screens[0]); hide(screens[0])
-            print(String(format: "MEMORY reopen %d hidden %.1f", i, CrashTrail.footprintMB()))
+            print(String(format: "MEMORY reopen %d hidden %.1f ", i, CrashTrail.footprintMB()) + CrashTrail.breakdown())
         }
         // iOS 放手之後，畫面自己要能放掉
         autoreleasepool { screens.removeAll() }

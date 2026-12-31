@@ -440,7 +440,7 @@ final class EmoticonStore {
     static func canRead(_ data: Data) -> Bool { (try? JSONDecoder().decode(Contents.self, from: data)) != nil }
 
     /// 全部備份還原：表符、符號、分類、貼圖都只加沒有的。files 是備份裡放貼圖檔的資料夾；圖檔不見的那張跳過
-    func mergeBackup(_ data: Data, files: URL) throws -> (emoticons: Int, stickers: Int) {
+    func mergeBackup(_ data: Data, files: URL) throws -> (emoticons: Int, stickers: Int, missing: Int) {
         guard let saved = try? JSONDecoder().decode(Contents.self, from: data) else { throw BackupFailure.damaged }
         var next = contents
         // 剛裝好、還沒動過（只有內建那幾個）：直接照備份的順序
@@ -456,7 +456,7 @@ final class EmoticonStore {
             let now = next.recents[kind] ?? []
             next.recents[kind] = Array((now + list.filter { !now.contains($0) }).prefix(40))
         }
-        var stickers = 0
+        var stickers = 0, missing = 0
         if let dir = stickerDirectory {
             let fm = FileManager.default
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -464,7 +464,7 @@ final class EmoticonStore {
             for var ref in saved.stickers where !have.contains(ref.file) && !ref.file.contains("/") && BackupArchive.isSafe(ref.file) {
                 let from = files.appendingPathComponent(ref.file)
                 let to = dir.appendingPathComponent(ref.file)
-                guard fm.fileExists(atPath: from.path) else { continue }
+                guard fm.fileExists(atPath: from.path) else { missing += 1; continue }
                 if !fm.fileExists(atPath: to.path) { try fm.moveItem(at: from, to: to) }
                 if next.stickers.contains(where: { $0.id == ref.id }) { ref.id = UUID() }
                 if let c = ref.category, !(next.stickerFolders ?? []).contains(c) { ref.category = nil }
@@ -475,7 +475,7 @@ final class EmoticonStore {
         let added = max(0, next.custom.count - contents.custom.count) + moreSymbols.count
         if let url = directory?.appendingPathComponent("emoticons.json") { try JSONFile.write(next, to: url) }
         contents = next
-        return (added, stickers)
+        return (added, stickers, missing)
     }
 
     func recents(_ kind: String) -> [String] {

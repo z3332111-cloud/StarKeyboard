@@ -1279,12 +1279,14 @@ final class ZhuyinEngine {
         return (try userModel.backupData(), userModel.wordCount)
     }
 
-    /// 把備份裡的選字記憶合併進來，回傳多了幾個字詞
+    /// 把備份裡的選字記憶合併進來，回傳多了幾個字詞。
+    /// 等真的寫進檔案才算成功：不然剛說「還原好了」鍵盤就被系統關掉，這些詞會不見
     func mergeLearning(_ data: Data) throws -> Int {
         queryLock.lock()
         defer { queryLock.unlock() }
         let added = try userModel.mergeBackup(data)
         clearQueryCaches()
+        guard userModel.flushAndCheck() else { throw BackupFailure.unreadable }
         return added
     }
 
@@ -1857,6 +1859,14 @@ final class UserPhraseModel {
         trim()
         save()
         return max(0, wordCount - before)
+    }
+
+    /// 等排著的存檔寫完；回傳最新的內容有沒有真的存進去
+    func flushAndCheck() -> Bool {
+        flushPendingWrites()
+        problemLock.lock()
+        defer { problemLock.unlock() }
+        return loadState != .unavailable && saveProblem?.hasPrefix("存不進去") != true
     }
 
     func flushPendingWrites() {
