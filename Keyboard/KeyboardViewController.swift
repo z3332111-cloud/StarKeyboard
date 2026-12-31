@@ -2882,10 +2882,21 @@ final class KeyboardViewController: UIInputViewController {
     private static let photoQueue = DispatchQueue(label: "star.photo", qos: .userInitiated)
 
     /// inBackground：在背景解開照片，好了再放上去（鍵盤打開時用，不卡住畫面）
+    private static let photoNeedsMB = 35.0
+    private var skippedPhoto = false
+
     private func loadBackground(inBackground: Bool = false) {
         let url = settings.hasBackground && (!style.isIllustrated || settings.themePhoto) ? settings.currentPhotoURL : nil
         let need = url.map { backgroundMaxSide(url: $0) } ?? 0
         // 同一張照片：放大後需要更清楚才重讀
+        // 記憶體快滿了：解開照片會突然多用十幾 MB，鍵盤會馬上被系統關掉。這次先不放照片，能打字比較重要；
+        // 收起來後鍵盤會重新開始，下次打開照片就回來
+        if url != nil, backgroundImage == nil, CrashTrail.remainingBelow(Self.photoNeedsMB) {
+            if !skippedPhoto { CrashTrail.mark("記憶體快滿了，這次先不放背景照片") }
+            skippedPhoto = true
+            return
+        }
+        skippedPhoto = false
         guard url?.path != loadedPhoto || (url != nil && backgroundImage == nil && !photoLoading) || need > loadedMaxSide * 1.15 else { return }
         loadedPhoto = url?.path
         loadedMaxSide = need
