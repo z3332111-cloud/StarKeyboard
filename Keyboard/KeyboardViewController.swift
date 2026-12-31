@@ -2888,7 +2888,6 @@ final class KeyboardViewController: UIInputViewController {
     private func loadBackground(inBackground: Bool = false) {
         let url = settings.hasBackground && (!style.isIllustrated || settings.themePhoto) ? settings.currentPhotoURL : nil
         let need = url.map { backgroundMaxSide(url: $0) } ?? 0
-        // 同一張照片：放大後需要更清楚才重讀
         // 記憶體快滿了：解開照片會突然多用十幾 MB，鍵盤會馬上被系統關掉。這次先不放照片，能打字比較重要；
         // 收起來後鍵盤會重新開始，下次打開照片就回來
         if url != nil, backgroundImage == nil, CrashTrail.remainingBelow(Self.photoNeedsMB) {
@@ -2897,6 +2896,7 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         skippedPhoto = false
+        // 同一張照片：放大後需要更清楚才重讀
         guard url?.path != loadedPhoto || (url != nil && backgroundImage == nil && !photoLoading) || need > loadedMaxSide * 1.15 else { return }
         loadedPhoto = url?.path
         loadedMaxSide = need
@@ -2913,10 +2913,18 @@ final class KeyboardViewController: UIInputViewController {
         photoLoading = true
         let generation = photoGeneration
         Self.photoQueue.async { [weak self] in
-            let image = UIImage.downsampled(url: url, maxSide: need)
+            // 排隊的時候記憶體可能又變少了：真的要解開之前再看一次
+            let tight = CrashTrail.remainingBelow(Self.photoNeedsMB)
+            let image = tight ? nil : UIImage.downsampled(url: url, maxSide: need)
             DispatchQueue.main.async {
                 guard let self = self, generation == self.photoGeneration else { return }
                 self.photoLoading = false
+                if tight {
+                    self.loadedPhoto = nil   // 下次打開鍵盤會再試
+                    self.skippedPhoto = true
+                    CrashTrail.mark("記憶體快滿了，這次先不放背景照片")
+                    return
+                }
                 self.backgroundImage = image
                 CrashTrail.mark("照片讀好了（\(Int(need))）")
                 // 鍵盤已經收起來就不放上去（收起來時會放掉照片）
