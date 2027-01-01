@@ -45,6 +45,20 @@ final class CatWalkTests: XCTestCase {
         XCTAssertFalse(c.isMoving, "送出時字數一樣，貓不用動")
     }
 
+    func testFishStaysAheadAndNeverLeavesTheLane() {
+        var c = CatWalk()
+        c.lap = 430
+        XCTAssertEqual(c.position(catWidth: 40, ahead: 44), 44)
+        for n in 1...80 {
+            c.update(context: String(repeating: "魚", count: n), composing: 0)
+            _ = finish(&c)
+            let cat = c.position(catWidth: 40), fish = c.position(catWidth: 40, ahead: 44)
+            XCTAssertTrue(fish >= -40 && fish <= 390)
+            // 平常差 44；魚已經從左邊進來、貓還在右邊時，剛好差一圈
+            XCTAssertTrue(abs(fish - cat - 44) < 0.001 || abs(fish - cat - 44 + 430) < 0.001)
+        }
+    }
+
     func testLongTextWithTheBeginningCutOff() {
         let text = Array("今天天氣很好我們一起去公園散步然後吃冰淇淋再回家看電影聽音樂寫日記早點睡覺明天還要上班呢")
         XCTAssertEqual(CatWalk.count(500, from: String(text[0..<30]), to: String(text[1..<31])), 501)

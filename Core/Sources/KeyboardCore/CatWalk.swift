@@ -59,9 +59,10 @@ struct CatWalk {
     }
 
     /// 貓的左邊在走道上的位置：從左邊出發，走出右邊後從左邊進來
-    func position(catWidth: Double) -> Double {
+    /// ahead：在貓前面多遠（魚用；魚先走出右邊、先從左邊進來，貓再跟上）
+    func position(catWidth: Double, ahead: Double = 0) -> Double {
         guard lap > 0 else { return 0 }
-        var p = (x + catWidth).truncatingRemainder(dividingBy: lap)
+        var p = (x + ahead + catWidth).truncatingRemainder(dividingBy: lap)
         if p < 0 { p += lap }
         return p - catWidth
     }

@@ -3,14 +3,16 @@ import UIKit
 /// 小貓的圖：每個檔案是一張橫排的連續動作（一格 120×96，3 倍圖），全部面向右邊
 final class WalkingCatArt {
     static let size = CGSize(width: 40, height: 32)
+    /// 魚（一格 72×60，3 倍圖）
+    static let fishSize = CGSize(width: 24, height: 20)
 
     struct Strip {
         let image: CGImage
         let frames: Int
 
-        init?(_ image: CGImage?) {
+        init?(_ image: CGImage?, size: CGSize = WalkingCatArt.size) {
             guard let image = image, image.height > 0 else { return nil }
-            let cell = CGFloat(image.height) * WalkingCatArt.size.width / WalkingCatArt.size.height
+            let cell = CGFloat(image.height) * size.width / size.height
             let n = Int((CGFloat(image.width) / cell).rounded())
             guard n > 0 else { return nil }
             self.image = image
@@ -24,10 +26,13 @@ final class WalkingCatArt {
 
     let walk: Strip
     let idle: Strip?
+    /// 貓在追的魚；沒有圖就只有貓
+    let fish: Strip?
 
-    init(walk: Strip, idle: Strip?) {
+    init(walk: Strip, idle: Strip?, fish: Strip? = nil) {
         self.walk = walk
         self.idle = idle
+        self.fish = fish
     }
 
     /// 沒有圖就沒有這個功能（設定裡也不會出現開關）
@@ -35,10 +40,10 @@ final class WalkingCatArt {
 
     static func load() -> WalkingCatArt? {
         // 不用 UIImage(named:)：那個會一直留在系統快取裡
-        func strip(_ name: String) -> Strip? {
-            Bundle.main.path(forResource: name, ofType: "png").flatMap { Strip(UIImage(contentsOfFile: $0)?.cgImage) }
+        func strip(_ name: String, _ size: CGSize = WalkingCatArt.size) -> Strip? {
+            Bundle.main.path(forResource: name, ofType: "png").flatMap { Strip(UIImage(contentsOfFile: $0)?.cgImage, size: size) }
         }
-        return strip("cat-walk").map { WalkingCatArt(walk: $0, idle: strip("cat-idle")) }
+        return strip("cat-walk").map { WalkingCatArt(walk: $0, idle: strip("cat-idle"), fish: strip("fish-swim", fishSize)) }
     }
 }
 
@@ -46,6 +51,9 @@ final class WalkingCatArt {
 final class WalkingCatView: UIView {
     private(set) var walk = CatWalk()
     private let cat = CALayer()
+    private let fish = CALayer()
+    /// 魚的左邊在貓左邊前面多遠：貓鼻子前面一點點，永遠差一步
+    private static let fishAhead = 44.0
     private var art: WalkingCatArt?
     private var link: CADisplayLink?
     private var idleTimer: Timer?
@@ -71,6 +79,9 @@ final class WalkingCatView: UIView {
         cat.contentsGravity = .resizeAspect
         cat.bounds = CGRect(origin: .zero, size: WalkingCatArt.size)
         layer.addSublayer(cat)
+        fish.contentsGravity = .resizeAspect
+        fish.bounds = CGRect(origin: .zero, size: WalkingCatArt.fishSize)
+        layer.addSublayer(fish)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -143,7 +154,7 @@ final class WalkingCatView: UIView {
 
     private func rest() {
         idleTick = 0
-        guard idleTimer == nil, art?.idle != nil, window != nil, !UIAccessibility.isReduceMotionEnabled else { return }
+        guard idleTimer == nil, art?.idle != nil || art?.fish != nil, window != nil, !UIAccessibility.isReduceMotionEnabled else { return }
         idleTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] t in
             guard let self = self else { t.invalidate(); return }
             self.idleTick += 1
@@ -157,7 +168,8 @@ final class WalkingCatView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        guard let art = art else { cat.contents = nil; return }
+        guard let art = art else { cat.contents = nil; fish.contents = nil; return }
+        drawFish(art)
         let strip: WalkingCatArt.Strip
         let i: Int
         // 停下來先站一下再坐，打字中間的空檔才不會一直坐下又站起來
@@ -173,5 +185,18 @@ final class WalkingCatView: UIView {
         let w = WalkingCatArt.size.width
         cat.position = CGPoint(x: CGFloat(walk.position(catWidth: Double(w))) + w / 2, y: bounds.height - WalkingCatArt.size.height / 2)
         cat.transform = walk.facesLeft ? CATransform3DMakeScale(-1, 1, 1) : CATransform3DIdentity
+    }
+
+    /// 打字時魚在前面逃；刪字時貓回頭，魚也轉過來跟在後面逗牠
+    private func drawFish(_ art: WalkingCatArt) {
+        guard let strip = art.fish else { fish.contents = nil; return }
+        if (fish.contents as AnyObject?) !== strip.image { fish.contents = strip.image }
+        fish.contentsRect = strip.rect(walk.frame(of: strip.frames) + idleTick)
+        let size = WalkingCatArt.fishSize
+        let x = walk.position(catWidth: Double(WalkingCatArt.size.width), ahead: Self.fishAhead)
+        // 上下輕輕漂
+        let bob = sin(walk.walked / 9 + Double(idleTick) * 0.5) * 2
+        fish.position = CGPoint(x: CGFloat(x) + size.width / 2, y: bounds.height / 2 + CGFloat(bob))
+        fish.transform = walk.facesLeft ? CATransform3DMakeScale(-1, 1, 1) : CATransform3DIdentity
     }
 }
