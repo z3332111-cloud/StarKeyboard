@@ -3,10 +3,10 @@ import XCTest
 
 /// 圖還沒畫好之前，用程式做的色塊當假圖，只檢查走路、回頭、停下來和放得掉
 @MainActor
-final class WalkingCatTests: XCTestCase {
+final class WalkerTests: XCTestCase {
     private func pump(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
-    private func art() throws -> WalkingCatArt {
+    private func art(_ kind: WalkerKind = .cat) throws -> WalkerArt {
         func sheet(_ n: Int, _ w: Int = 120, _ h: Int = 96) -> CGImage? {
             let f = UIGraphicsImageRendererFormat()
             f.scale = 1
@@ -14,28 +14,28 @@ final class WalkingCatTests: XCTestCase {
                 for i in 0..<n { UIColor(hue: CGFloat(i) / CGFloat(n), saturation: 1, brightness: 1, alpha: 1).setFill(); c.fill(CGRect(x: i * w + 10, y: 10, width: w - 20, height: h - 20)) }
             }.cgImage
         }
-        let walk = try XCTUnwrap(WalkingCatArt.Strip(sheet(8)))
-        let idle = try XCTUnwrap(WalkingCatArt.Strip(sheet(4)))
-        XCTAssertEqual(walk.frames, 8)
-        XCTAssertEqual(idle.frames, 4)
-        let fish = try XCTUnwrap(WalkingCatArt.Strip(sheet(4, 72, 54), size: WalkingCatArt.fishSize))
-        XCTAssertEqual(fish.frames, 4)
-        return WalkingCatArt(walk: walk, idle: idle, fish: fish)
+        let walk = try XCTUnwrap(WalkerArt.Strip(sheet(12)))
+        let idle = try XCTUnwrap(WalkerArt.Strip(sheet(6)))
+        XCTAssertEqual(walk.frames, 12)
+        XCTAssertEqual(idle.frames, 6)
+        let item = try XCTUnwrap(WalkerArt.Strip(kind.chases ? sheet(6, 72, 54) : sheet(1, 54, 54), size: kind.itemSize))
+        XCTAssertEqual(item.frames, kind.chases ? 6 : 1)
+        return WalkerArt(kind: kind, walk: walk, idle: idle, item: item)
     }
 
     func testWalksForwardTurnsBackAndRests() throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.isHidden = false
         defer { window.isHidden = true }
-        let v = WalkingCatView(frame: CGRect(x: 0, y: 0, width: 390, height: 32))
+        let v = WalkerView(frame: CGRect(x: 0, y: 0, width: 390, height: 32))
         window.addSubview(v)
         v.layoutIfNeeded()
         v.setArt(try art())
-        let cat = try XCTUnwrap(v.layer.sublayers?.first)
+        let cat = try XCTUnwrap(v.layer.sublayers?.last)
         v.update(context: "", composing: 0, animated: false)
         XCTAssertEqual(cat.position.x, 20, accuracy: 0.1, "沒打字時站在最左邊")
         XCTAssertNotNil(cat.contents)
-        let fish = try XCTUnwrap(v.layer.sublayers?.last)
+        let fish = try XCTUnwrap(v.layer.sublayers?.first)
         XCTAssertNotNil(fish.contents)
         XCTAssertEqual(fish.position.x - cat.position.x, 36, accuracy: 0.1, "魚在貓鼻子前面")
 
@@ -54,17 +54,34 @@ final class WalkingCatTests: XCTestCase {
         v.setArt(nil)
         XCTAssertFalse(v.isAnimating, "收起鍵盤就停")
         XCTAssertNil(cat.contents)
-        XCTAssertNil(fish.contents)
+        XCTAssertNil(fish.superlayer)
+    }
+
+    func testHamsterPicksSeedsFromTheGround() throws {
+        let v = WalkerView(frame: CGRect(x: 0, y: 0, width: 390, height: 32))
+        v.layoutIfNeeded()
+        v.setArt(try art(.hamster))
+        let layers = try XCTUnwrap(v.layer.sublayers)
+        XCTAssertEqual(layers.count, 4, "三顆葵花子加一隻倉鼠")
+        v.update(context: "", composing: 0, animated: false)
+        let start = layers.dropLast().map { $0.position.x }.sorted()
+        XCTAssertEqual(start, [47, 61, 75])
+        v.update(context: "撿", composing: 0, animated: false)
+        XCTAssertEqual(layers.dropLast().map { $0.position.x }.sorted(), [61, 75, 89], "撿走第一顆，後面多一顆，其他不動")
+        v.update(context: "", composing: 0, animated: false)
+        XCTAssertEqual(layers.dropLast().map { $0.position.x }.sorted(), start, "刪掉就放回去")
+        v.setArt(try art(.cat))
+        XCTAssertEqual(v.layer.sublayers?.count, 2, "換角色時舊的要拿掉")
     }
 
     func testViewIsReleasedWhileWalking() throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.isHidden = false
         defer { window.isHidden = true }
-        weak var left: WalkingCatView?
+        weak var left: WalkerView?
         let a = try art()
         autoreleasepool {
-            let v = WalkingCatView(frame: CGRect(x: 0, y: 0, width: 390, height: 32))
+            let v = WalkerView(frame: CGRect(x: 0, y: 0, width: 390, height: 32))
             window.addSubview(v)
             v.setArt(a)
             v.update(context: "走路走到一半", composing: 0, animated: true)

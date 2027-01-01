@@ -45,6 +45,29 @@ final class CatWalkTests: XCTestCase {
         XCTAssertFalse(c.isMoving, "送出時字數一樣，貓不用動")
     }
 
+    func testPicksOneItemPerCharacterAndPutsItBack() {
+        var c = CatWalk()
+        XCTAssertEqual(c.items(3).map { $0.index }, [0, 1, 2])
+        XCTAssertEqual(c.items(1)[0].offset, CatWalk.itemAhead)
+        for n in 1...5 {
+            c.update(context: String(repeating: "撿", count: n), composing: 0)
+            _ = finish(&c)
+            XCTAssertEqual(c.items(1)[0].index, n, "一個字撿一個")
+            XCTAssertEqual(c.items(1)[0].offset, CatWalk.itemAhead, accuracy: 0.001, "站定後，下一個永遠在一樣的地方")
+        }
+        c.update(context: "撿撿撿", composing: 0)
+        _ = finish(&c)
+        XCTAssertEqual(c.items(1)[0].index, 3, "刪掉就放回去")
+    }
+
+    func testMoreFramesPlayTheSameStride() {
+        var c = CatWalk()
+        c.update(context: "一", composing: 0)
+        _ = finish(&c)
+        XCTAssertEqual(c.frame(of: 8), 4)
+        XCTAssertEqual(c.frame(of: 12), 6)
+    }
+
     func testFishStaysAheadAndNeverLeavesTheLane() {
         var c = CatWalk()
         c.lap = 430

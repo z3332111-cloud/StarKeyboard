@@ -4,8 +4,11 @@ import Foundation
 struct CatWalk {
     /// 一個字走多遠（點）
     static let stride = 14.0
-    /// 走一步換幾張圖（走路循環 8 張，一個字播一半）
-    static let framesPerStep = 4.0
+    /// 走多遠播完一輪走路的圖：一個字播半輪（左右腳各一步）。圖有幾張都可以，張數多就比較順
+    static let cycle = stride * 2
+    /// 地上的東西放在多前面；離身體剩這麼近就算撿起來了
+    static let itemAhead = 38.0
+    static let itemReach = 27.0
 
     private(set) var steps = 0
     /// 沒有折返的總距離；畫的時候再換算成走道上的位置
@@ -69,7 +72,14 @@ struct CatWalk {
 
     func frame(of count: Int) -> Int {
         guard count > 0 else { return 0 }
-        return Int(walked / (Self.stride / Self.framesPerStep)) % count
+        return Int(walked / Self.cycle * Double(count) + 1e-6) % count   // 小數加總會差一點點，補回來
+    }
+
+    /// 地上接下來的幾個（葵花子、胡蘿蔔）：一個字一個，走到就撿起來，刪字往回走就放回原位。
+    /// offset 是離角色左邊多遠；index 固定跟著那一個走
+    func items(_ count: Int) -> [(index: Int, offset: Double)] {
+        let first = Int(((x + Self.itemReach - Self.itemAhead) / Self.stride).rounded(.up))
+        return (0..<count).map { (first + $0, Double(first + $0) * Self.stride + Self.itemAhead - x) }
     }
 
     /// 算游標前面有幾個字。iPhone 只給鍵盤看最近的一段，字多了開頭會被切掉，所以看「多了幾個、少了幾個」，不能直接數

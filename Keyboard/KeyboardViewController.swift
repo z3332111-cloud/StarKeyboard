@@ -184,12 +184,12 @@ final class KeyboardViewController: UIInputViewController {
     private var sizeBar: SizeAdjustBar?
     private let tintOverlay = UIView()
     private var topBar: TopBarView!
-    /// 選字列上面走來走去的小貓（設定裡打開才有）
-    private let catView = WalkingCatView()
+    /// 選字列上面走來走去的小動物（設定裡選了才有）
+    private let catView = WalkerView()
     private var catUpdateQueued = false
     /// 走道高度：橫放時螢幕矮、搜尋和改名字時上面有別的東西，就先不放
     private var catLaneHeight: CGFloat {
-        settings.walkingCat && (WalkingCatArt.isAvailable || catView.hasArt) && !isLandscape && folderBoxHeight == 0 ? WalkingCatArt.size.height : 0
+        settings.walker?.isReady == true && !isLandscape && folderBoxHeight == 0 ? WalkerArt.size.height : 0
     }
     private let contentView = UIView()
     private var grid: KeyboardGridView!
@@ -1597,15 +1597,14 @@ final class KeyboardViewController: UIInputViewController {
 
     /// 打開鍵盤、改設定時：該出現就把圖讀進來，關掉就放掉
     private func refreshCat() {
-        let wanted = settings.walkingCat && WalkingCatArt.isAvailable
-        if wanted, !catView.hasArt { catView.setArt(WalkingCatArt.load()) }
-        if !settings.walkingCat, catView.hasArt { catView.setArt(nil) }
+        let wanted = settings.walker
+        if wanted != catView.kind { catView.setArt(wanted.flatMap { WalkerArt.load($0) }) }
         updateCat(animated: false)
     }
 
     /// 同一次按鍵會改好幾次內容（收掉注音、送出字），等都改完再看一次字數
     private func updateCatSoon() {
-        guard catView.hasArt, !catUpdateQueued else { return }
+        guard catView.kind != nil, !catUpdateQueued else { return }
         catUpdateQueued = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self = self else { return }
@@ -1615,7 +1614,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func updateCat(animated: Bool) {
-        guard catView.hasArt, viewIsShowing else { return }
+        guard catView.kind != nil, viewIsShowing else { return }
         let waiting: Int
         if !pinyinBuffer.isEmpty {
             waiting = compositionText.split(separator: " ").count

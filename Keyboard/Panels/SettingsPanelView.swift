@@ -396,11 +396,12 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
             self?.settings.candidateUnderline = on
             self?.onChange?()
         })
-        if WalkingCatArt.isAvailable {
-            add(header("小貓散步"))
-            add(note("選字列上面會多一條小走道。打一個字，小貓就往前走一步；刪掉字，小貓就回頭走。鍵盤會高一點點。"))
-            add(switchRow("打字時讓小貓散步", on: settings.walkingCat) { [weak self] on in
-                self?.settings.walkingCat = on
+        if !WalkerKind.ready.isEmpty {
+            add(header("陪打字的小動物"))
+            add(note("選字列上面會多一條小走道。打一個字，小動物就往前走一步；刪掉字就回頭走。鍵盤會高一點點。"))
+            let kinds: [WalkerKind?] = [nil] + WalkerKind.ready
+            add(choiceRow(kinds.map { $0?.title ?? "不要" }, selected: kinds.firstIndex(of: settings.walker) ?? 0) { [weak self] i in
+                self?.settings.walker = kinds[i]
                 self?.onChange?()
             })
         }
