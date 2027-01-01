@@ -1803,6 +1803,11 @@ final class KeyboardSettings {
         get { bool("candidateUnderline", true) }
         set { d.set(newValue, forKey: "candidateUnderline") }
     }
+    /// 小貓散步：打一個字往前走一步，刪掉就回頭（預設關，鍵盤會高一點）
+    var walkingCat: Bool {
+        get { bool("walkingCat", false) }
+        set { d.set(newValue, forKey: "walkingCat") }
+    }
     /// 選字列半透明，看得到後面的背景照片
     var barTranslucent: Bool {
         get { bool("barTranslucent", false) }

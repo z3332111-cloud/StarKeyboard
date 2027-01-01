@@ -39,7 +39,7 @@ enum BackupSettings {
     static let bools: Set<String> = [
         "associations", "autocorrect", "barRounded", "barTranslucent", "candidateUnderline", "clipboardHistoryEnabled", "coverTopGap",
         "customDark", "fullWidthSymbols", "fuzzyKeys", "fuzzyPhonetic", "fuzzyTones", "glideTyping", "haptics", "keySound",
-        "pinyinSimplified", "showEmojiKey", "stickerGif", "themePhoto", "zhuyinTenColumns",
+        "pinyinSimplified", "showEmojiKey", "stickerGif", "themePhoto", "walkingCat", "zhuyinTenColumns",
     ]
     /// 數字和合理的範圍（檔案壞掉或被改過時，不會讓鍵盤變成看不到）
     static let numbers: [String: ClosedRange<Double>] = [

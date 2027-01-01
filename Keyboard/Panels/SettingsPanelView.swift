@@ -396,6 +396,14 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
             self?.settings.candidateUnderline = on
             self?.onChange?()
         })
+        if WalkingCatArt.isAvailable {
+            add(header("小貓散步"))
+            add(note("選字列上面會多一條小走道。打一個字，小貓就往前走一步；刪掉字，小貓就回頭走。鍵盤會高一點點。"))
+            add(switchRow("打字時讓小貓散步", on: settings.walkingCat) { [weak self] on in
+                self?.settings.walkingCat = on
+                self?.onChange?()
+            })
+        }
         add(header("選字顏色"))
         add(note("選字列第一個字（按空白鍵會送出的）的底色和字色。先選要改「底色」還是「字色」，再點色票，或用下面的滑桿自己調深淺。"))
         add(choiceRow(["改底色", "改字色"], selected: editingCandidateText ? 1 : 0) { [weak self] i in

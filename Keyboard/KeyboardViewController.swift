@@ -184,6 +184,13 @@ final class KeyboardViewController: UIInputViewController {
     private var sizeBar: SizeAdjustBar?
     private let tintOverlay = UIView()
     private var topBar: TopBarView!
+    /// 選字列上面走來走去的小貓（設定裡打開才有）
+    private let catView = WalkingCatView()
+    private var catUpdateQueued = false
+    /// 走道高度：橫放時螢幕矮、搜尋和改名字時上面有別的東西，就先不放
+    private var catLaneHeight: CGFloat {
+        settings.walkingCat && (WalkingCatArt.isAvailable || catView.hasArt) && !isLandscape && folderBoxHeight == 0 ? WalkingCatArt.size.height : 0
+    }
     private let contentView = UIView()
     private var grid: KeyboardGridView!
     private var panelView: UIView?
@@ -298,6 +305,7 @@ final class KeyboardViewController: UIInputViewController {
 
         topBar = TopBarView(style: style)
         view.addSubview(topBar)
+        view.addSubview(catView)
         folderNameBox = FolderNameBox()
         folderNameBox.isHidden = true
         folderNameBox.onSave = { [weak self] in self?.confirmEditor() }
@@ -405,6 +413,7 @@ final class KeyboardViewController: UIInputViewController {
         rebuildKeys()
         updateAutoShift()
         startLiveLook()
+        refreshCat()
         laidOutSinceAppear = false
         CrashTrail.mark("準備好了")
     }
@@ -900,6 +909,7 @@ final class KeyboardViewController: UIInputViewController {
         glassKey = ""
         foxPaperLayer.contents = nil
         glide = nil
+        catView.setArt(nil)
         for id in soundIDs.values { AudioServicesDisposeSystemSoundID(id) }
         soundIDs = [:]
         clipboardTimer?.invalidate()
@@ -980,7 +990,10 @@ final class KeyboardViewController: UIInputViewController {
         folderNameBox.frame = CGRect(x: 10, y: 6, width: b.width - 20, height: max(0, folderBoxHeight - 10))
         let barH = CGFloat(settings.candidateBarHeight)
         topBar.candidateFontSize = CGFloat(CandidateBarMetrics.fontSize(barHeight: settings.candidateBarHeight))
-        let barY = folderBoxHeight
+        let lane = catLaneHeight
+        let barY = folderBoxHeight + lane
+        catView.frame = CGRect(x: 0, y: 0, width: b.width, height: lane)
+        catView.isHidden = lane == 0
         topBar.frame = CGRect(x: 0, y: barY, width: b.width, height: barH)
         sizeBar?.frame = CGRect(x: 0, y: barY, width: b.width, height: barH)
         contentView.frame = CGRect(x: 0, y: barY + barH, width: b.width, height: max(0, b.height - barH - barY))
@@ -1028,6 +1041,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         refreshReturnTitle()
         updateAutoShift()
+        updateCatSoon()
     }
 
     // MARK: - 接線
@@ -1557,6 +1571,7 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         textDocumentProxy.insertText(s)
+        updateCatSoon()
     }
 
     private func deleteOutput() {
@@ -1574,6 +1589,42 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         textDocumentProxy.deleteBackward()
+        updateCatSoon()
+    }
+
+    // MARK: - 小貓
+
+    /// 打開鍵盤、改設定時：該出現就把圖讀進來，關掉就放掉
+    private func refreshCat() {
+        let wanted = settings.walkingCat && WalkingCatArt.isAvailable
+        if wanted, !catView.hasArt { catView.setArt(WalkingCatArt.load()) }
+        if !settings.walkingCat, catView.hasArt { catView.setArt(nil) }
+        updateCat(animated: false)
+    }
+
+    /// 同一次按鍵會改好幾次內容（收掉注音、送出字），等都改完再看一次字數
+    private func updateCatSoon() {
+        guard catView.hasArt, !catUpdateQueued else { return }
+        catUpdateQueued = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self = self else { return }
+            self.catUpdateQueued = false
+            self.updateCat(animated: true)
+        }
+    }
+
+    private func updateCat(animated: Bool) {
+        guard catView.hasArt, viewIsShowing else { return }
+        let waiting: Int
+        if !pinyinBuffer.isEmpty {
+            waiting = compositionText.split(separator: " ").count
+        } else if !kanaBuffer.isEmpty {
+            waiting = compositionText.count
+        } else {
+            waiting = composer.readings.count
+        }
+        // 只數字數，內容不會存起來
+        catView.update(context: editorText ?? textDocumentProxy.documentContextBeforeInput ?? "", composing: waiting, animated: animated)
     }
 
     // MARK: - 選字（注音、日文）
@@ -1964,6 +2015,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func refreshTopBar() {
         guard topBar != nil else { return }
+        updateCatSoon()
         folderNameBox.isHidden = !(namingFolder || editingClipBox || searchingClip || searchingEmoji)
         if searchingClip {
             clipResults = searchClipboard(editorText ?? "")
@@ -2299,6 +2351,7 @@ final class KeyboardViewController: UIInputViewController {
             if settings.keySound && hasFullAccess { playKeySound() }
         }
         engine?.fuzzy = fuzzyOptions
+        refreshCat()
         topBar.candidateFontSize = CGFloat(CandidateBarMetrics.fontSize(barHeight: settings.candidateBarHeight))
         clipStore.limit = settings.clipLimit
         updateHeight()
@@ -3349,7 +3402,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         // 使用者自己調的高度；橫放時螢幕矮，最多只放大到 1.1 倍
         let scale = isLandscape ? min(settings.heightScale, 1.1) : settings.heightScale
-        let h = folderBoxHeight + CGFloat(settings.candidateBarHeight) + (content * scale).rounded()
+        let h = folderBoxHeight + catLaneHeight + CGFloat(settings.candidateBarHeight) + (content * scale).rounded()
         if let c = heightConstraint {
             if c.constant != h { c.constant = h }
         } else {
