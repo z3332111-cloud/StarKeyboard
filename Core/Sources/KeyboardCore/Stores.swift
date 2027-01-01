@@ -22,6 +22,9 @@ final class GuardedFile {
     /// 檔案在，但是讀不到
     private(set) var isLocked = false
 
+    /// 測試用：模擬存不進去（空間滿了、剛好又鎖起來）
+    var beforeWrite: (() throws -> Void)?
+
     init(_ url: URL?) { self.url = url }
 
     /// 讀內容。沒有檔案、讀不到、壞掉都回傳 nil；壞掉的那份改名留著，不刪
@@ -35,9 +38,18 @@ final class GuardedFile {
         return nil
     }
 
+    /// 之前讀不到：再讀一次，交給 merge 合併並存檔。合併後存不進去就繼續鎖著，原檔不動，下次再試
+    func unlock(_ canRead: (Data) -> Bool, merge: (Data) throws -> Void) -> Bool {
+        guard isLocked else { return true }
+        guard let data = read(canRead) else { return !isLocked }
+        do { try merge(data) } catch { isLocked = true }
+        return !isLocked
+    }
+
     func write<T: Encodable>(_ value: T) throws {
         guard let url = url else { return }
         guard !isLocked else { throw BackupFailure.unreadable }
+        try beforeWrite?()
         try JSONFile.write(value, to: url)
     }
 }
@@ -59,7 +71,7 @@ final class ClipboardStore {
     private(set) var items: [ClipItem] = []
     private(set) var categories: [String] = []
     private struct Snapshot: Codable { let items: [ClipItem]; let categories: [String] }
-    private let file: GuardedFile
+    let file: GuardedFile
     var limit: Int {
         didSet {
             trim()
@@ -80,9 +92,7 @@ final class ClipboardStore {
     /// 之前讀不到：再讀一次，讀到就和這段時間新加的合在一起。回傳現在能不能正常存檔
     @discardableResult
     func reloadIfLocked() -> Bool {
-        guard file.isLocked else { return true }
-        if let data = file.read(Self.canRead) { _ = try? mergeBackup(data) }
-        return !file.isLocked
+        file.unlock(Self.canRead) { _ = try mergeBackup($0) }
     }
 
     /// 釘選的在最上面，其餘照時間
@@ -300,7 +310,7 @@ final class EmoticonStore {
 
     private var contents: Contents
     private let directory: URL?
-    private let file: GuardedFile
+    let file: GuardedFile
 
     init(directory: URL?) {
         self.directory = directory
@@ -316,9 +326,8 @@ final class EmoticonStore {
     /// 之前讀不到：再讀一次，讀到就和這段時間新加的合在一起。回傳現在能不能正常存檔
     @discardableResult
     func reloadIfLocked() -> Bool {
-        guard file.isLocked else { return true }
-        if let data = file.read(Self.canRead), let files = stickerDirectory { _ = try? mergeBackup(data, files: files) }
-        return !file.isLocked
+        guard let files = stickerDirectory else { return true }   // 沒有資料夾（測試用）就沒有檔案可鎖
+        return file.unlock(Self.canRead) { _ = try mergeBackup($0, files: files) }
     }
 
     var custom: [String] { contents.custom }

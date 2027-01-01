@@ -120,7 +120,7 @@ final class ShortcutStore {
     }
 
     private(set) var items: [Item] = []
-    private let file: GuardedFile
+    let file: GuardedFile
 
     init(fileURL: URL?) {
         file = GuardedFile(fileURL)
@@ -135,9 +135,7 @@ final class ShortcutStore {
     /// 之前讀不到：再讀一次，讀到就和這段時間新加的合在一起。回傳現在能不能正常存檔
     @discardableResult
     func reloadIfLocked() -> Bool {
-        guard file.isLocked else { return true }
-        if let data = file.read(Self.canRead) { _ = try? mergeBackup(data) }
-        return !file.isLocked
+        file.unlock(Self.canRead) { _ = try mergeBackup($0) }
     }
 
     func add(code: String, phrase: String) {

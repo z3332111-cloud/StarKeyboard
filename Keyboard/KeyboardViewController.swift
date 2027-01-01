@@ -635,6 +635,8 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func collectBackup(_ zhuyin: ZhuyinEngine, _ pinyin: ZhuyinEngine, clipboard: Bool) throws -> BackupContents {
+        // 還有清單沒讀回來（或合併後沒存成）：檔案裡少了這段時間新加的，不能當成完整備份
+        guard !clipboard || clipStore.reloadIfLocked(), shortcutStore.reloadIfLocked(), emoStore.reloadIfLocked() else { throw BackupFailure.unreadable }
         var c = BackupContents()
         let z = try zhuyin.backupLearning(), p = try pinyin.backupLearning()
         c.add("learned.json", z.data)
