@@ -1,15 +1,6 @@
 import Foundation
 
 enum JSONFile {
-    static func load<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(T.self, from: data)
-    }
-
-    static func save<T: Encodable>(_ value: T, to url: URL) {
-        try? write(value, to: url)
-    }
-
     static func write<T: Encodable>(_ value: T, to url: URL) throws {
         let data = try JSONEncoder().encode(value)
         #if os(iOS)
@@ -21,6 +12,33 @@ enum JSONFile {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? protectedURL.setResourceValues(values)
+    }
+}
+
+/// 存檔的門：手機鎖定時，受保護的檔案「在，但是讀不到」。
+/// 這時候不能把它當成沒有資料，不然下一次存檔就把原本的蓋掉了。讀不到就先不准寫，讀到、合併好才放行。
+final class GuardedFile {
+    let url: URL?
+    /// 檔案在，但是讀不到
+    private(set) var isLocked = false
+
+    init(_ url: URL?) { self.url = url }
+
+    /// 讀內容。沒有檔案、讀不到、壞掉都回傳 nil；壞掉的那份改名留著，不刪
+    func read(_ canRead: (Data) -> Bool) -> Data? {
+        isLocked = false
+        guard let url = url, FileManager.default.fileExists(atPath: url.path) else { return nil }
+        guard let data = try? Data(contentsOf: url) else { isLocked = true; return nil }
+        if canRead(data) { return data }
+        let stamp = Int(Date().timeIntervalSince1970)
+        try? FileManager.default.moveItem(at: url, to: url.deletingPathExtension().appendingPathExtension("damaged-\(stamp).json"))
+        return nil
+    }
+
+    func write<T: Encodable>(_ value: T) throws {
+        guard let url = url else { return }
+        guard !isLocked else { throw BackupFailure.unreadable }
+        try JSONFile.write(value, to: url)
     }
 }
 
@@ -41,7 +59,7 @@ final class ClipboardStore {
     private(set) var items: [ClipItem] = []
     private(set) var categories: [String] = []
     private struct Snapshot: Codable { let items: [ClipItem]; let categories: [String] }
-    private let fileURL: URL?
+    private let file: GuardedFile
     var limit: Int {
         didSet {
             trim()
@@ -50,13 +68,21 @@ final class ClipboardStore {
     }
 
     init(fileURL: URL?, limit: Int = 200) {
-        self.fileURL = fileURL
         self.limit = limit
-        if let url = fileURL {
-            if let saved = JSONFile.load(Snapshot.self, from: url) {
+        file = GuardedFile(fileURL)
+        if let data = file.read(Self.canRead) {
+            if let saved = try? JSONDecoder().decode(Snapshot.self, from: data) {
                 items = saved.items; categories = saved.categories
-            } else if let legacy = JSONFile.load([ClipItem].self, from: url) { items = legacy }
+            } else if let legacy = try? JSONDecoder().decode([ClipItem].self, from: data) { items = legacy }
         }
+    }
+
+    /// 之前讀不到：再讀一次，讀到就和這段時間新加的合在一起。回傳現在能不能正常存檔
+    @discardableResult
+    func reloadIfLocked() -> Bool {
+        guard file.isLocked else { return true }
+        if let data = file.read(Self.canRead) { _ = try? mergeBackup(data) }
+        return !file.isLocked
     }
 
     /// 釘選的在最上面，其餘照時間
@@ -114,7 +140,7 @@ final class ClipboardStore {
             added.append(ClipItem(id: UUID(), text: entry.text, pinned: entry.pinned, date: Date(), category: entry.category))
         }
         let merged = added + existing
-        if let url = fileURL { try JSONFile.write(Snapshot(items: merged, categories: mergedCategories), to: url) }
+        try file.write(Snapshot(items: merged, categories: mergedCategories))
         items = merged
         categories = mergedCategories
         return ImportResult(added: added.count, duplicates: duplicates, skipped: skipped)
@@ -191,7 +217,7 @@ final class ClipboardStore {
         try commitFolders(items.map { item in var copy = item; if copy.id == id { copy.category = category }; return copy }, categories)
     }
     private func commitFolders(_ changed: [ClipItem], _ names: [String]) throws {
-        if let url = fileURL { try JSONFile.write(Snapshot(items: changed, categories: names), to: url) }
+        try file.write(Snapshot(items: changed, categories: names))
         items = changed; categories = names
     }
 
@@ -233,7 +259,8 @@ final class ClipboardStore {
     }
 
     private func save() {
-        if let url = fileURL { JSONFile.save(Snapshot(items: items, categories: categories), to: url) }
+        guard reloadIfLocked() else { return }   // 還讀不到：先記在記憶體裡
+        try? file.write(Snapshot(items: items, categories: categories))
     }
 }
 
@@ -273,15 +300,25 @@ final class EmoticonStore {
 
     private var contents: Contents
     private let directory: URL?
+    private let file: GuardedFile
 
     init(directory: URL?) {
         self.directory = directory
-        if let url = directory?.appendingPathComponent("emoticons.json"),
-           let saved = JSONFile.load(Contents.self, from: url) {
+        file = GuardedFile(directory?.appendingPathComponent("emoticons.json"))
+        if let data = file.read(Self.canRead), let saved = try? JSONDecoder().decode(Contents.self, from: data) {
             contents = saved
         } else {
-            contents = Contents(custom: Self.defaultCustom, stickers: [], recents: [:])
+            // 只是暫時讀不到：不要放內建的，不然合併時使用者刪掉的又會跑回來
+            contents = Contents(custom: file.isLocked ? [] : Self.defaultCustom, stickers: [], recents: [:])
         }
+    }
+
+    /// 之前讀不到：再讀一次，讀到就和這段時間新加的合在一起。回傳現在能不能正常存檔
+    @discardableResult
+    func reloadIfLocked() -> Bool {
+        guard file.isLocked else { return true }
+        if let data = file.read(Self.canRead), let files = stickerDirectory { _ = try? mergeBackup(data, files: files) }
+        return !file.isLocked
     }
 
     var custom: [String] { contents.custom }
@@ -473,7 +510,7 @@ final class EmoticonStore {
             }
         }
         let added = max(0, next.custom.count - contents.custom.count) + moreSymbols.count
-        if let url = directory?.appendingPathComponent("emoticons.json") { try JSONFile.write(next, to: url) }
+        try file.write(next)
         contents = next
         return (added, stickers, missing)
     }
@@ -492,8 +529,7 @@ final class EmoticonStore {
     }
 
     private func save() {
-        if let url = directory?.appendingPathComponent("emoticons.json") {
-            JSONFile.save(contents, to: url)
-        }
+        guard reloadIfLocked() else { return }
+        try? file.write(contents)
     }
 }

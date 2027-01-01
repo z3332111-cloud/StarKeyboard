@@ -3,8 +3,8 @@ import UIKit
 /// 小貓的圖：每個檔案是一張橫排的連續動作（一格 120×96，3 倍圖），全部面向右邊
 final class WalkingCatArt {
     static let size = CGSize(width: 40, height: 32)
-    /// 魚（一格 72×60，3 倍圖）
-    static let fishSize = CGSize(width: 24, height: 20)
+    /// 魚（一格 72×54，3 倍圖）
+    static let fishSize = CGSize(width: 24, height: 18)
 
     struct Strip {
         let image: CGImage

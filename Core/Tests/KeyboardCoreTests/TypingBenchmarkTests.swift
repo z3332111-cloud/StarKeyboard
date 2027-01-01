@@ -16,7 +16,7 @@ final class TypingBenchmarkTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("synthetic-learning.json")
-        JSONFile.save(history, to: url)
+        try JSONFile.write(history, to: url)
         let e = ZhuyinEngine(db: db, userModel: UserPhraseModel(fileURL: url))
         var timings: [Double] = []
         let prefixes = e.syllablePrefixes()

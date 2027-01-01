@@ -18,7 +18,7 @@ final class WalkingCatTests: XCTestCase {
         let idle = try XCTUnwrap(WalkingCatArt.Strip(sheet(4)))
         XCTAssertEqual(walk.frames, 8)
         XCTAssertEqual(idle.frames, 4)
-        let fish = try XCTUnwrap(WalkingCatArt.Strip(sheet(4, 72, 60), size: WalkingCatArt.fishSize))
+        let fish = try XCTUnwrap(WalkingCatArt.Strip(sheet(4, 72, 54), size: WalkingCatArt.fishSize))
         XCTAssertEqual(fish.frames, 4)
         return WalkingCatArt(walk: walk, idle: idle, fish: fish)
     }

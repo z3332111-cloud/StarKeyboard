@@ -374,6 +374,7 @@ final class KeyboardViewController: UIInputViewController {
         viewIsShowing = true
         isLight = false
         retryLearningLoad()
+        retryStores()
         CrashTrail.mark("主題 \(settings.themeID)、照片 \(settings.hasBackground ? "有" : "無")、空白鍵 \(settings.spaceStyle)、畫面 \(Self.alive) 個、字體 \(settings.fontID)")
         // iOS 留著的舊畫面：沒在顯示的全部放掉按鍵、照片、聲音（有些舊畫面沒收到「收起來」就被留著）
         var lightened = 0, others = 0, inWindow = 0
@@ -1639,7 +1640,17 @@ final class KeyboardViewController: UIInputViewController {
         return candidateGeneration
     }
 
-    @objc private func protectedDataBack() { retryLearningLoad() }
+    @objc private func protectedDataBack() {
+        retryLearningLoad()
+        retryStores()
+    }
+
+    /// 剪貼簿、表符貼圖、快捷片語：之前鎖定時讀不到的，解鎖後補讀
+    private func retryStores() {
+        Self.sharedClip?.reloadIfLocked()
+        Self.sharedEmo?.reloadIfLocked()
+        Self.sharedShortcuts?.reloadIfLocked()
+    }
 
     /// 學習紀錄之前讀不到（手機鎖定中）：再讀一次，讀到就把這段時間學的補存。
     /// 在候選佇列上做：和查候選排隊，不卡主執行緒

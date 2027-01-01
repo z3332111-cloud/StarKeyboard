@@ -120,15 +120,24 @@ final class ShortcutStore {
     }
 
     private(set) var items: [Item] = []
-    private let fileURL: URL?
+    private let file: GuardedFile
 
     init(fileURL: URL?) {
-        self.fileURL = fileURL
+        file = GuardedFile(fileURL)
         load()
     }
 
     func load() {
-        if let url = fileURL, let saved = JSONFile.load([Item].self, from: url) { items = saved }
+        if file.isLocked { reloadIfLocked(); return }
+        if let data = file.read(Self.canRead), let saved = try? JSONDecoder().decode([Item].self, from: data) { items = saved }
+    }
+
+    /// 之前讀不到：再讀一次，讀到就和這段時間新加的合在一起。回傳現在能不能正常存檔
+    @discardableResult
+    func reloadIfLocked() -> Bool {
+        guard file.isLocked else { return true }
+        if let data = file.read(Self.canRead) { _ = try? mergeBackup(data) }
+        return !file.isLocked
     }
 
     func add(code: String, phrase: String) {
@@ -154,7 +163,7 @@ final class ShortcutStore {
         for item in saved where !item.code.isEmpty && !item.phrase.isEmpty && !next.contains(item) { next.append(item) }
         let added = next.count - items.count
         guard added > 0 else { return 0 }
-        if let url = fileURL { try JSONFile.write(next, to: url) }
+        try file.write(next)
         items = next
         return added
     }
@@ -167,6 +176,7 @@ final class ShortcutStore {
     }
 
     private func save() {
-        if let url = fileURL { JSONFile.save(items, to: url) }
+        guard reloadIfLocked() else { return }
+        try? file.write(items)
     }
 }
