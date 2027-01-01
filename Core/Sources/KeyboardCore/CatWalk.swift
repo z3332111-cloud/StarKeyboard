@@ -62,7 +62,7 @@ struct CatWalk {
     }
 
     /// 貓的左邊在走道上的位置：從左邊出發，走出右邊後從左邊進來
-    /// ahead：在貓前面多遠（魚用；魚先走出右邊、先從左邊進來，貓再跟上）
+    /// ahead：在貓前面多遠（地上的食物用；先從右邊出去、先從左邊進來，角色再跟上）
     func position(catWidth: Double, ahead: Double = 0) -> Double {
         guard lap > 0 else { return 0 }
         var p = (x + ahead + catWidth).truncatingRemainder(dividingBy: lap)
@@ -75,7 +75,7 @@ struct CatWalk {
         return Int(walked / Self.cycle * Double(count) + 1e-6) % count   // 小數加總會差一點點，補回來
     }
 
-    /// 地上接下來的幾個（葵花子、胡蘿蔔）：一個字一個，走到就撿起來，刪字往回走就放回原位。
+    /// 地上接下來的幾個（小魚、葵花子、胡蘿蔔）：一個字一個，走到就撿起來，刪字往回走就放回原位。
     /// offset 是離角色左邊多遠；index 固定跟著那一個走
     func items(_ count: Int) -> [(index: Int, offset: Double)] {
         let first = Int(((x + Self.itemReach - Self.itemAhead) / Self.stride).rounded(.up))

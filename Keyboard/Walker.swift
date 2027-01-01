@@ -6,18 +6,16 @@ enum WalkerKind: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .cat: return "小貓追魚"
+        case .cat: return "小貓撿小魚"
         case .hamster: return "倉鼠撿葵花子"
         case .rabbit: return "兔子撿胡蘿蔔"
         }
     }
 
-    /// 魚會逃，永遠追不到；葵花子和胡蘿蔔放在地上，走到就撿起來
-    var chases: Bool { self == .cat }
-    /// 地上同時看得到幾個
+    /// 食物都平躺在地上，走到就撿起來。地上同時看得到幾個
     var visibleItems: Int { self == .hamster ? 3 : 1 }
-    /// 前面那個東西一格多大（點；圖是 3 倍）
-    var itemSize: CGSize { chases ? CGSize(width: 24, height: 18) : CGSize(width: 18, height: 18) }
+    /// 食物一格多大（點；圖是 3 倍）
+    var itemSize: CGSize { self == .cat ? CGSize(width: 24, height: 18) : CGSize(width: 18, height: 18) }
 
     /// 圖還沒放進來的角色，設定裡不會出現
     var isReady: Bool { WalkerArt.path(rawValue + "-walk") != nil }
@@ -51,7 +49,7 @@ final class WalkerArt {
     let kind: WalkerKind
     let walk: Strip
     let idle: Strip?
-    /// 前面的魚、葵花子、胡蘿蔔；沒有圖就只有角色自己走
+    /// 地上的小魚、葵花子、胡蘿蔔；沒有圖就只有角色自己走
     let item: Strip?
 
     init(kind: WalkerKind, walk: Strip, idle: Strip?, item: Strip? = nil) {
@@ -77,8 +75,6 @@ final class WalkerView: UIView {
     private(set) var walk = CatWalk()
     private let body = CALayer()
     private var items: [CALayer] = []
-    /// 魚的左邊在貓左邊前面多遠：貓鼻子前面一點點，永遠差一步
-    private static let fishAhead = 44.0
     private var art: WalkerArt?
     private var link: CADisplayLink?
     private var idleTimer: Timer?
@@ -126,7 +122,7 @@ final class WalkerView: UIView {
         for l in items { l.removeFromSuperlayer() }
         items = []
         if let a = a, let strip = a.item {
-            items = (0..<(a.kind.chases ? 1 : a.kind.visibleItems)).map { _ in
+            items = (0..<a.kind.visibleItems).map { _ in
                 let l = CALayer()
                 l.contentsGravity = .resizeAspect
                 l.bounds = CGRect(origin: .zero, size: a.kind.itemSize)
@@ -192,8 +188,7 @@ final class WalkerView: UIView {
 
     private func rest() {
         idleTick = 0
-        guard idleTimer == nil, let art = art, art.idle != nil || (art.kind.chases && art.item != nil),
-              window != nil, !UIAccessibility.isReduceMotionEnabled else { return }
+        guard idleTimer == nil, art?.idle != nil, window != nil, !UIAccessibility.isReduceMotionEnabled else { return }
         idleTimer = Timer.scheduledTimer(withTimeInterval: Self.idleInterval, repeats: true) { [weak self] t in
             guard let self = self else { t.invalidate(); return }
             self.idleTick += 1
@@ -222,29 +217,17 @@ final class WalkerView: UIView {
         body.contentsRect = strip.rect(i)
         let w = WalkerArt.size.width
         body.position = CGPoint(x: CGFloat(walk.position(catWidth: Double(w))) + w / 2, y: bounds.height - WalkerArt.size.height / 2)
-        body.transform = turned
+        body.transform = walk.facesLeft ? CATransform3DMakeScale(-1, 1, 1) : CATransform3DIdentity
     }
-
-    private var turned: CATransform3D { walk.facesLeft ? CATransform3DMakeScale(-1, 1, 1) : CATransform3DIdentity }
 
     private func drawItems(_ art: WalkerArt) {
         guard let strip = art.item, !items.isEmpty else { return }
         let size = art.kind.itemSize
-        func x(_ ahead: Double) -> CGFloat {
-            CGFloat(walk.position(catWidth: Double(WalkerArt.size.width), ahead: ahead)) + size.width / 2
-        }
-        if art.kind.chases {
-            // 打字時魚在前面逃；刪字時貓回頭，魚也轉過來跟在後面逗牠
-            let bob = sin(walk.walked / 9 + Double(idleTick) * 0.2) * 2   // 上下輕輕漂
-            items[0].contentsRect = strip.rect(walk.frame(of: strip.frames) + idleTick / 2)
-            items[0].position = CGPoint(x: x(Self.fishAhead), y: bounds.height / 2 + CGFloat(bob))
-            items[0].transform = turned
-        } else {
-            for item in walk.items(items.count) {
-                let l = items[item.index % items.count]
-                l.contentsRect = strip.rect(item.index)
-                l.position = CGPoint(x: x(item.offset), y: bounds.height - size.height / 2)
-            }
+        for item in walk.items(items.count) {
+            let l = items[item.index % items.count]
+            let x = walk.position(catWidth: Double(WalkerArt.size.width), ahead: item.offset)
+            l.contentsRect = strip.rect(item.index)
+            l.position = CGPoint(x: CGFloat(x) + size.width / 2, y: bounds.height - size.height / 2)
         }
     }
 }

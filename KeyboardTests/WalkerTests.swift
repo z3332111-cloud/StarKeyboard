@@ -18,8 +18,8 @@ final class WalkerTests: XCTestCase {
         let idle = try XCTUnwrap(WalkerArt.Strip(sheet(6)))
         XCTAssertEqual(walk.frames, 12)
         XCTAssertEqual(idle.frames, 6)
-        let item = try XCTUnwrap(WalkerArt.Strip(kind.chases ? sheet(6, 72, 54) : sheet(1, 54, 54), size: kind.itemSize))
-        XCTAssertEqual(item.frames, kind.chases ? 6 : 1)
+        let item = try XCTUnwrap(WalkerArt.Strip(sheet(1, Int(kind.itemSize.width) * 3, Int(kind.itemSize.height) * 3), size: kind.itemSize))
+        XCTAssertEqual(item.frames, 1)
         return WalkerArt(kind: kind, walk: walk, idle: idle, item: item)
     }
 
@@ -37,7 +37,8 @@ final class WalkerTests: XCTestCase {
         XCTAssertNotNil(cat.contents)
         let fish = try XCTUnwrap(v.layer.sublayers?.first)
         XCTAssertNotNil(fish.contents)
-        XCTAssertEqual(fish.position.x - cat.position.x, 36, accuracy: 0.1, "魚在貓鼻子前面")
+        XCTAssertEqual(fish.position.x - cat.position.x, 30, accuracy: 0.1, "小魚在貓鼻子前面")
+        XCTAssertEqual(fish.frame.maxY, 32, accuracy: 0.1, "平躺在地上")
 
         if UIAccessibility.isReduceMotionEnabled { throw XCTSkip("這台模擬器關掉了動態效果") }
         v.update(context: "早安", composing: 1, animated: true)
@@ -48,8 +49,8 @@ final class WalkerTests: XCTestCase {
         pump(1.5)
         XCTAssertEqual(cat.position.x, 20 + 14, accuracy: 0.1)
         XCTAssertEqual(cat.transform.m11, -1, "刪字要回頭")
-        XCTAssertEqual(fish.transform.m11, -1, "魚也轉過來")
-        XCTAssertEqual(fish.position.x - cat.position.x, 36, accuracy: 0.1)
+        XCTAssertEqual(fish.transform.m11, 1, "地上的魚不用轉")
+        XCTAssertEqual(fish.position.x - cat.position.x, 30, accuracy: 0.1, "刪掉就放回地上")
 
         v.setArt(nil)
         XCTAssertFalse(v.isAnimating, "收起鍵盤就停")

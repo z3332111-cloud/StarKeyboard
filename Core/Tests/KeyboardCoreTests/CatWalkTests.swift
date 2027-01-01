@@ -68,17 +68,16 @@ final class CatWalkTests: XCTestCase {
         XCTAssertEqual(c.frame(of: 12), 6)
     }
 
-    func testFishStaysAheadAndNeverLeavesTheLane() {
+    func testFoodNeverLeavesTheLane() {
         var c = CatWalk()
         c.lap = 430
-        XCTAssertEqual(c.position(catWidth: 40, ahead: 44), 44)
         for n in 1...80 {
             c.update(context: String(repeating: "魚", count: n), composing: 0)
             _ = finish(&c)
-            let cat = c.position(catWidth: 40), fish = c.position(catWidth: 40, ahead: 44)
-            XCTAssertTrue(fish >= -40 && fish <= 390)
-            // 平常差 44；魚已經從左邊進來、貓還在右邊時，剛好差一圈
-            XCTAssertTrue(abs(fish - cat - 44) < 0.001 || abs(fish - cat - 44 + 430) < 0.001)
+            for item in c.items(3) {
+                let p = c.position(catWidth: 40, ahead: item.offset)
+                XCTAssertTrue(p >= -40 && p <= 390)
+            }
         }
     }
 
