@@ -265,11 +265,17 @@ final class WalkerTypingTests: XCTestCase {
             return (seen, ms.sorted(), CrashTrail.footprintMB())
         }
         _ = try run(false)   // 第一次一定比較慢，不算
-        let off = try run(false), on = try run(true)
-        for (a, b) in zip(off.seen, on.seen) { XCTAssertEqual(a, b); if a != b { break } }
+        // 雲端的機器忽快忽慢（同樣都關著，兩次也會差十幾毫秒）：關、開輪流各三次，各拿最順的一次比
+        var offs: [Double] = [], ons: [Double] = []
         let p = { (v: [Double]) in v[v.count * 95 / 100] }
-        print(String(format: "REAL 小動物 關 p95=%.1f ms %.1f MB｜開 p95=%.1f ms %.1f MB", p(off.ms), off.memory, p(on.ms), on.memory))
-        XCTAssertLessThanOrEqual(p(on.ms) - p(off.ms), 5)
+        for round in 1...3 {
+            let off = try run(false), on = try run(true)
+            XCTAssertEqual(off.seen.count, on.seen.count)
+            for (a, b) in zip(off.seen, on.seen) { XCTAssertEqual(a, b); if a != b { break } }
+            offs.append(p(off.ms)); ons.append(p(on.ms))
+            print(String(format: "REAL 小動物 第 %d 輪 關 p50=%.1f p95=%.1f ms %.1f MB｜開 p50=%.1f p95=%.1f ms %.1f MB", round, off.ms[off.ms.count / 2], p(off.ms), off.memory, on.ms[on.ms.count / 2], p(on.ms), on.memory))
+        }
+        XCTAssertLessThanOrEqual(ons.min()! - offs.min()!, 5)
     }
 
     func testLaneHidesWhenTooNarrow() throws {

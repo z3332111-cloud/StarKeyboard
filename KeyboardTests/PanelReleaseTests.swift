@@ -119,10 +119,14 @@ final class PanelReleaseTests: XCTestCase {
                 pump(0.5)
                 let start = CrashTrail.footprintMB()
                 XCTAssertGreaterThan(start, 1)
-                var at20 = 0.0, peak = start, times: [Double] = [], curve: [Int] = []
+                var at20 = 0.0, peak = start, times: [Double] = [], curve: [Double] = []
                 let suspect = item == .kaomoji || item == .symbols
                 if suspect { HostTools.ask("vmmap", "\(item.rawValue)-before") }
-                for i in 1...100 {
+                // 系統自己的畫面暫存會分幾次各多 13MB 左右，之後就平了（前面的測試先跑過的話一開始就是平的）。
+                // 真的漏的話會一直漲：至少開關 100 次，最近 40 次還在漲就再多試，到 200 次都沒平就是漏
+                var growing: Double { curve.count < 5 ? .infinity : curve[curve.count - 1] - curve[curve.count - 5] }
+                for i in 1...200 {
+                    if i > 100, (i - 1) % 10 == 0, growing < 4 { break }
                     let t = ProcessInfo.processInfo.systemUptime
                     toggle(item, vc)
                     times.append((ProcessInfo.processInfo.systemUptime - t) * 1000)
@@ -131,14 +135,14 @@ final class PanelReleaseTests: XCTestCase {
                     toggle(item, vc)
                     pump(0.01)
                     if i == 20 { at20 = CrashTrail.footprintMB() }
-                    if i % 10 == 0 { curve.append(Int(CrashTrail.footprintMB())) }
+                    if i % 10 == 0 { curve.append(CrashTrail.footprintMB()) }
                 }
                 pump(0.5)
                 let end = CrashTrail.footprintMB(), sorted = times.sorted()
-                print(String(format: "PANEL memory %@ start=%.1f after20=%.1f after100=%.1f peak=%.1f open_p50=%.0fms p95=%.0fms ", item.rawValue, start, at20, end, peak, sorted[50], sorted[95]) + CrashTrail.breakdown())
-                print("PANEL curve \(item.rawValue) \(curve)")
+                print(String(format: "PANEL memory %@ start=%.1f after20=%.1f end=%.1f peak=%.1f open_p50=%.0fms p95=%.0fms ", item.rawValue, start, at20, end, peak, sorted[sorted.count / 2], sorted[sorted.count * 95 / 100]) + CrashTrail.breakdown())
+                print("PANEL curve \(item.rawValue) \(curve.map { Int($0) })")
                 if suspect { HostTools.ask("vmmap", "\(item.rawValue)-after") }
-                XCTAssertLessThan(end - start, 8, "\(item.rawValue) 開關 100 次後一直漲")
+                XCTAssertLessThan(growing, 4, "\(item.rawValue) 開關 \(times.count) 次還在漲")
             }
         } }
     }
