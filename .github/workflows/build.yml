@@ -170,7 +170,7 @@ jobs:
       fail-fast: false
       matrix:
         order:
-          - UnsentFieldTests RealUseTests/testReopenQuicklyWhileLoading FirstKeysTests/testNormal RealUseTests/testOpeningWithAlmostNoRoom RealUseTests/testALateCheckDoesNotRestart RealUseTests/testNeverRestartsWhileAScreenIsShowing RealUseTests/testOpenCloseAndPanels
+          - UnsentFieldTests RealUseTests/testReopenQuicklyWhileLoading FirstKeysTests/testNormal RealUseTests/testOpeningWithAlmostNoRoom RealUseTests/testOpeningWithEnoughRoomKeepsTheLook RealUseTests/testALateCheckDoesNotRestart RealUseTests/testNeverRestartsWhileAScreenIsShowing RealUseTests/testOpenCloseAndPanels
           - FirstKeysTests/testSettingsPanelAlone FirstKeysTests/testNormal RealUseTests/testReopenQuicklyWhileLoading RealUseTests/testOpenCloseAndPanels:font RealUseTests/testOpenCloseAndPanels:photo
           - RealUseTests/testRealUseForALongTime
     steps:

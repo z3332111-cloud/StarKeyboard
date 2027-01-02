@@ -308,19 +308,32 @@ final class RealUseTests: XCTestCase {
         for _ in 0..<20 where !first.holdsPhoto { pump(0.5) }
         var old = first
         defer { CrashTrail.remainingForTest = nil; CrashTrail.afterCleanForTest = nil; hide(old); pump(1) }
-        for (left, after) in [(55.0, 55.0), (17, 60)] {
-            hide(old)
+        for (left, after) in [(55.0, 55.0), (46, 46), (17, 60)] {
+            // 先讓收起時把圖、字體都放掉，量到的才是全部重讀要多用的
             CrashTrail.remainingForTest = left
+            hide(old)
+            pump(2)
             CrashTrail.afterCleanForTest = after
+            let before = CrashTrail.footprintMB()
+            var peak = before
             let start = CACurrentMediaTime()
             let vc = FullKeyboard()
             show(vc)
             let note = "剩 \(Int(left))MB、清完 \(Int(after))MB"
             XCTAssertFalse(KeyboardViewController.lowLoad, note)
-            for _ in 0..<40 where !vc.holdsPhoto { pump(0.1) }
+            peak = max(peak, CrashTrail.footprintMB())
+            for _ in 0..<80 where !vc.holdsPhoto { pump(0.05); peak = max(peak, CrashTrail.footprintMB()) }
+            let shown = Int((CACurrentMediaTime() - start) * 1000)
             XCTAssertTrue(vc.holdsPhoto, "\(note) 照片要回來")
+            // 打幾個字，字體、字表也讀進來
+            for c in "ㄋㄧˇㄏㄠˇ" { press(vc, .zhuyin(c)); pump(0.05); peak = max(peak, CrashTrail.footprintMB()) }
+            press(vc, .returnKey)
+            for _ in 0..<60 { pump(0.05); peak = max(peak, CrashTrail.footprintMB()) }
             XCTAssertGreaterThan(SpaceArt.megabytes, 1, note)
-            print("REAL 打開到背景出現 \(note) \(Int((CACurrentMediaTime() - start) * 1000))ms")
+            XCTAssertEqual(vc.host.text, "你好", note)
+            let rise = peak - before
+            print("REAL 原本的樣子打開 \(note) 背景出現=\(shown)ms 打開前=\(Int(before)) 最高=\(Int(peak)) 多用=\(Int(rise)) 換算最少剩=\(Int(after - rise))")
+            XCTAssertGreaterThan(after - rise, 25, "\(note) 全部讀完剩太少，不能放寬")
             old = vc
         }
     }
