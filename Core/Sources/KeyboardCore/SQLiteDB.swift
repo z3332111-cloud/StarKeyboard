@@ -12,11 +12,21 @@ final class SQLiteDB {
     }
 
     private var db: OpaquePointer?
+    private let path: String
+    private let readOnly: Bool
     private var statements: [String: OpaquePointer] = [:]
     /// 同一個連線不能兩個執行緒同時用（選字在背景、繁簡轉換在畫面上）：一次只讓一個查
     private let lock = TracedLock()
 
     init?(path: String, readOnly: Bool = true) {
+        self.path = path
+        self.readOnly = readOnly
+        guard let opened = Self.open(path, readOnly: readOnly) else { return nil }
+        db = opened
+    }
+
+    private static func open(_ path: String, readOnly: Bool) -> OpaquePointer? {
+        var db: OpaquePointer?
         let flags = readOnly ? SQLITE_OPEN_READONLY : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
         if sqlite3_open_v2(path, &db, flags, nil) != SQLITE_OK {
             sqlite3_close(db)
@@ -24,6 +34,7 @@ final class SQLiteDB {
         }
         // SQLite 自己的暫存最多 1MB（預設會更大，鍵盤記憶體很少）
         sqlite3_exec(db, "PRAGMA cache_size = -1024", nil, nil, nil)
+        return db
     }
 
     static func inMemory() -> SQLiteDB? {
@@ -42,11 +53,24 @@ final class SQLiteDB {
         return sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK
     }
 
-    func run(_ sql: String, _ args: [Value] = [], row: ((OpaquePointer) -> Void)? = nil) {
+    /// 回傳有沒有真的查完（查完但沒有資料也是 true）。
+    /// 檔案在開著的時候被換掉或刪掉，系統會讓連線失效，之後每次查都失敗。以前當成「沒有這個字」，
+    /// 結果只剩學過的字：打 ㄋㄧˇ 送出「你好」。現在照原本的路徑重新打開，再查一次
+    @discardableResult
+    func run(_ sql: String, _ args: [Value] = [], row: ((OpaquePointer) -> Void)? = nil) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         if WaitTrace.on { WaitTrace.add { $0.queries += 1 } }
-        guard let stmt = prepare(sql) else { return }
+        let first = step(sql, args, row: row)
+        if first.done { return true }
+        // 已經給出去幾筆的不能重查（會重複）。寫入的、只在記憶體裡的也不重開
+        guard readOnly, reopen(), first.rows == 0 else { return false }
+        return step(sql, args, row: row).done
+    }
+
+    private func step(_ sql: String, _ args: [Value], row: ((OpaquePointer) -> Void)?) -> (done: Bool, rows: Int) {
+        // 沒有這張表（舊字典）：重開也不會有，算查完了
+        guard let stmt = prepare(sql) else { return (sqlite3_errcode(db) == SQLITE_ERROR, 0) }
         defer {
             sqlite3_reset(stmt)
             sqlite3_clear_bindings(stmt)
@@ -59,9 +83,23 @@ final class SQLiteDB {
             case .int(let n): sqlite3_bind_int64(stmt, index, Int64(n))
             }
         }
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        var rows = 0
+        while true {
+            let code = sqlite3_step(stmt)
+            guard code == SQLITE_ROW else { return (code == SQLITE_DONE, rows) }
+            rows += 1
             row?(stmt)
         }
+    }
+
+    /// 打不開新的就留著舊的，下次查再試
+    private func reopen() -> Bool {
+        guard let fresh = Self.open(path, readOnly: readOnly) else { return false }
+        for (_, stmt) in statements { sqlite3_finalize(stmt) }
+        statements = [:]
+        sqlite3_close(db)
+        db = fresh
+        return true
     }
 
     static func text(_ stmt: OpaquePointer, _ column: Int32) -> String {

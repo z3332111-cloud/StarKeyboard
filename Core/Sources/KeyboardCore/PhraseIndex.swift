@@ -53,7 +53,8 @@ final class PhraseIndex {
         if let known = obscureCache[phrase] { lock.unlock(); return known }
         lock.unlock()
         var found = false
-        db.run("SELECT 1 FROM obscure WHERE phrase = ?1", [.text(phrase)]) { _ in found = true }
+        // 沒查成的不記，下次再查
+        guard db.run("SELECT 1 FROM obscure WHERE phrase = ?1", [.text(phrase)], row: { _ in found = true }) else { return found }
         lock.lock()
         if obscureCache.count >= 2000 { obscureCache.removeAll() }
         obscureCache[phrase] = found
@@ -222,13 +223,14 @@ final class PhraseIndex {
             return cached.isEmpty ? nil : cached
         }
         var ids: [Int] = []
-        db.run("SELECT rowid, reading, phrase, score FROM phrases " + whereClause, args) { stmt in
+        let done = db.run("SELECT rowid, reading, phrase, score FROM phrases " + whereClause, args) { stmt in
             let id = Int(SQLiteDB.double(stmt, 0))
             ids.append(id)
             if self.rowCache.get(id) == nil {
                 self.rowCache.set(id, Row(reading: SQLiteDB.text(stmt, 1), phrase: SQLiteDB.text(stmt, 2), score: SQLiteDB.double(stmt, 3)))
             }
         }
+        guard done else { return ids.isEmpty ? nil : ids }   // 沒查成的不記，下次再查
         _ = lookupCache.get(cacheKey)   // 舊的一批裡缺詞的那份拿掉，不要留兩份
         lookupCache.set(cacheKey, ids)
         newIDs += ids.count
@@ -248,9 +250,10 @@ final class PhraseIndex {
         defer { lock.unlock() }
         if let r = rowCache.get(id) { return r }
         var found = Row(reading: "", phrase: "", score: -99)
-        db.run("SELECT reading, phrase, score FROM phrases WHERE rowid = ?1", [.int(id)]) { stmt in
+        let done = db.run("SELECT reading, phrase, score FROM phrases WHERE rowid = ?1", [.int(id)]) { stmt in
             found = Row(reading: SQLiteDB.text(stmt, 0), phrase: SQLiteDB.text(stmt, 1), score: SQLiteDB.double(stmt, 2))
         }
+        guard done else { return found }
         makeRoom()
         rowCache.set(id, found)
         return found
@@ -262,7 +265,7 @@ final class PhraseIndex {
         if let n = ngramCache.get(gram) { return n }
         if ngramCache.new.count >= Self.maxNgrams { ngramCache.turnOver() }
         var n = 0
-        db.run("SELECT n FROM ngrams WHERE gram = ?1", [.text(gram)]) { stmt in n = Int(SQLiteDB.double(stmt, 0)) }
+        guard db.run("SELECT n FROM ngrams WHERE gram = ?1", [.text(gram)], row: { stmt in n = Int(SQLiteDB.double(stmt, 0)) }) else { return n }
         ngramCache.set(gram, n)
         return n
     }
