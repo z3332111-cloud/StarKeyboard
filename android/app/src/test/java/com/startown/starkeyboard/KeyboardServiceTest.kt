@@ -398,16 +398,96 @@ class KeyboardServiceTest : KeyboardHarness() {
 
     private fun box(id: Int, type: Int = android.text.InputType.TYPE_CLASS_TEXT) = EditorInfo().apply { fieldId = id; packageName = "app.test"; inputType = type }
 
-    @Test fun refusedWordsComeBackOnlyInTheSameField() {
-        for ((back, type, want) in listOf(Triple(7, 1, 2), Triple(8, 1, 0), Triple(7, 0x81, 0))) {   // 0x81：密碼
-            attach(Field()); ime.onStartInput(box(7, type), false); ime.onStartInputView(box(7, type), false)
-            type("ㄋㄧˇㄏㄠˇ")
+    private fun openBox(info: EditorInfo) { attach(Field()); ime.onStartInput(info, false); ime.onStartInputView(info, false); settle() }
+    private fun offered() = get<List<String>>("suggestions").any { "沒送出" in it }
+
+    /** 清單裡每一格的編號常常都一樣：不能自己放進去，問過才放 */
+    @Test fun refusedWordsAreOfferedButNeverPutInByThemselves() {
+        openBox(box(7)); type("ㄋㄧˇㄏㄠˇ")
+        field.gone = true
+        ime.onFinishInputView(false); ime.onFinishInput()
+        openBox(box(7))
+        assertEquals("不確定是不是同一格", 0, composer.readings.size); assertEquals("", field.text)
+        assertTrue(offered())
+        tap(get<List<String>>("suggestions").first())
+        assertEquals(2, composer.readings.size); assertEquals("你好", field.text)
+        call("resetComposition")
+        openBox(box(7)); assertFalse("放過了就不再問", offered())
+    }
+
+    /** 密碼、不給記的、不是文字的欄位：不記也不問 */
+    @Test fun refusedWordsNeverTouchPrivateFields() {
+        val private = listOf(box(7, 0x81), box(7, 0xe1), box(7, 0x91), box(7, 0x12), box(7, 0), box(7).apply { imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING })
+        for ((n, p) in private.withIndex()) for (from in listOf(true, false)) {
+            openBox(if (from) p else box(7)); type("ㄋㄧˇ")
             field.gone = true
             ime.onFinishInputView(false); ime.onFinishInput()
-            attach(Field()); ime.onStartInput(box(back, type), false); ime.onStartInputView(box(back, type), false); settle()
-            assertEquals("回到 $back（類型 $type）", want, composer.readings.size)
-            call("resetComposition")
+            openBox(if (from) box(7) else p)
+            assertFalse("第 $n 種，${if (from) "從" else "到"}不能記的欄位", offered()); assertEquals(0, composer.readings.size)
+            openBox(box(8)); call("resetComposition"); StarKeyboardService::class.java.getDeclaredField("draft").let { it.isAccessible = true; it.set(ime, null) }
         }
+    }
+
+    /** App 一直不收刪除，接著換欄：刪掉的字不能因為結束組字變成真的打進去 */
+    @Test fun deletedWordsAreNotMadePermanentWhenTheAppKeepsRefusing() {
+        for (keys in listOf(6, 3)) {   // 全部刪掉、刪掉後面那個字
+            attach(Field()); type("ㄋㄧˇㄏㄠˇ")
+            assertEquals("你好", field.text)
+            field.gone = true
+            repeat(keys) { call("backspace") }; settle()
+            ime.onFinishInputView(false); ime.onFinishInput()
+            assertEquals("刪 $keys 下", "", field.sent)
+            ime.onStartInputView(EditorInfo(), false)
+        }
+    }
+
+    @Test fun deletedWordsAreNotMadePermanentWhenTheCursorMoves() {
+        field.commitText("早安", 1); type("ㄋㄧˇㄏㄠˇ")
+        field.gone = true
+        call("backspace"); settle()
+        val left = composer.readings.toList()
+        ime.onUpdateSelection(4, 4, 0, 0, 2, 4)
+        assertEquals("早安", field.sent)
+        assertEquals("打的還在", left, composer.readings.toList()); assertTrue(left.isNotEmpty())
+    }
+
+    /** App 沒收刪除，再多按幾下：不能刪到前面原本就有的字 */
+    @Test fun extraDeletesDoNotEatTheTextBefore() {
+        field.commitText("早安", 1); type("ㄋㄧˇㄏㄠˇ")
+        field.gone = true
+        repeat(8) { call("backspace") }; settle()
+        assertEquals("早安", field.sent)
+        field.gone = false
+        call("backspace"); assertEquals("先拿掉留著的那段", "早安", field.text)
+        call("backspace"); assertEquals("早", field.text)
+    }
+
+    /** 等字典的時候使用者又點了別的地方：不能把游標拉回舊的位置 */
+    @Test fun theCursorStaysWhereTheUserTappedLast() {
+        field.commitText("早安，再見", 1); field.setSelection(3, 3)
+        type("ㄋㄧˇ")
+        val hold = stuck(); val old = field
+        for (c in "ㄏㄠˇ") key(c)
+        field.setSelection(6, 6)
+        Thread { Thread.sleep(60); old.setSelection(1, 1); hold.countDown() }.start()
+        ime.onUpdateSelection(4, 4, 6, 6, 3, 4); settle()
+        assertEquals(1, old.cursor)
+    }
+
+    /** 拼音那份壞了：注音照用，再試的時候不重新載入好的那份 */
+    @Test fun onlyTheMissingDictionaryIsRetried() {
+        ime.onDestroy(); idle()
+        SQLiteDatabase.openDatabase(File(app.filesDir, "zhuyin.sqlite").path, null, SQLiteDatabase.OPEN_READWRITE).use { it.execSQL("DROP TABLE pinyin") }
+        SQLitePhraseSource.mayCopyAgain = false
+        ime = Robolectric.buildService(StarKeyboardService::class.java).create().get()
+        attach(Field()); view = ime.onCreateInputView()
+        until("載完", 60) { get<ZhuyinEngine?>("engine") != null && !get<Boolean>("dictionaryLoading") }
+        val first = get<ZhuyinEngine>("engine")
+        assertNull("表是空的不能當成好的", get<PinyinEngine?>("pinyinEngine"))
+        ime.onStartInputView(EditorInfo(), false)
+        until("再試完", 60) { !get<Boolean>("dictionaryLoading") }
+        assertSame(first, get<ZhuyinEngine>("engine"))
+        type("ㄋㄧˇㄏㄠˇ"); assertEquals("你好", field.text)
     }
 
     // 檢查的方法自己也要會抓錯

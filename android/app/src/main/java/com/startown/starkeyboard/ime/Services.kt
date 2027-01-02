@@ -30,6 +30,9 @@ class SQLitePhraseSource private constructor(private val db: SQLiteDatabase, pri
     private var context = ContextModel.EMPTY
 
     companion object {
+        /** 字典檔壞了可以從 App 裡重新複製一次；每次執行只試一次，不要一直重來 */
+        @Volatile var mayCopyAgain = true
+
         /** 每個字的部首（字典裡的 radicals 表，來自 Unicode Unihan）；舊字典沒有這張表就是空的 */
         fun radicals(context: Context): Map<Char, String> = runCatching {
             val map = HashMap<Char, String>()
@@ -44,7 +47,30 @@ class SQLitePhraseSource private constructor(private val db: SQLiteDatabase, pri
             map
         }.getOrDefault(emptyMap())
 
-        fun open(context: Context, column: String = "reading"): SQLitePhraseSource? = runCatching {
+        /** 從 App 裡重新複製過還是不能用 */
+        class Broken(cause: Throwable) : Exception("字典檔壞了", cause)
+
+        /** 打不開會丟出原因：空間不夠（IOException）、檔案壞了（Broken）、記憶體不夠（OutOfMemoryError） */
+        fun open(context: Context, column: String = "reading"): SQLitePhraseSource {
+            while (true) {
+                val file = copied(context)
+                var source: SQLitePhraseSource? = null
+                try {
+                    source = SQLitePhraseSource(SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY), column)
+                    source.preload()
+                    source.check()
+                    return source
+                } catch (e: Throwable) {
+                    source?.db?.close()
+                    if (e !is android.database.SQLException && e !is IllegalStateException) throw e
+                    if (!mayCopyAgain) throw Broken(e)
+                    mayCopyAgain = false
+                    File(context.filesDir, "zhuyin.version").delete()
+                }
+            }
+        }
+
+        private fun copied(context: Context): File {
             val file = File(context.filesDir, "zhuyin.sqlite")
             val stamp = File(context.filesDir, "zhuyin.version")
             val version = BuildInfo.current(context).toString()
@@ -53,12 +79,18 @@ class SQLitePhraseSource private constructor(private val db: SQLiteDatabase, pri
                     // 先複製到旁邊，完整了才換上去：複製到一半被關掉，下次會重新複製
                     val temp = File(context.filesDir, "zhuyin.sqlite.new")
                     context.assets.open("zhuyin.sqlite").use { input -> temp.outputStream().use { input.copyTo(it); it.fd.sync() } }
-                    require(temp.renameTo(file))
+                    if (!temp.renameTo(file)) throw java.io.IOException("字典換不上去")
                     stamp.writeText(version)
                 }
             }
-            SQLitePhraseSource(SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY), column).also { it.preload() }
-        }.getOrNull()
+            return file
+        }
+    }
+
+    /** 打得開但裡面是空的，也算壞了 */
+    private fun check() {
+        check(exact.isNotEmpty() && syllableList.isNotEmpty()) { "沒有字詞" }
+        if (column == "plain") check(pinyinTable().isNotEmpty()) { "沒有拼音表" }
     }
 
     /** 整表讀進記憶體。之後每個按鍵不再查 SQLite。字典是小麥注音（MIT）。 */

@@ -68,7 +68,7 @@ abstract class KeyboardHarness {
         window.get().setContentView(view)
         val w = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
         view.measure(w, View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.AT_MOST)); view.layout(0, 0, 1080, view.measuredHeight)
-        until("字典載好", 60) { get<ZhuyinEngine?>("engine") != null }
+        until("字典載好", 60) { get<ZhuyinEngine?>("engine") != null && !get<Boolean>("dictionaryLoading") }
         ime.onStartInputView(EditorInfo(), false)
         idle()
     }
