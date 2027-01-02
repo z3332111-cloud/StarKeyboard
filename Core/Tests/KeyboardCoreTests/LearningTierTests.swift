@@ -68,6 +68,11 @@ final class LearningTierTests: XCTestCase {
             let shu = session(e, "ㄕㄨ").candidates.prefix(4).map { $0.text }
             XCTAssertTrue(shu.contains("食物"), "\(shu)")
             XCTAssertEqual(session(e, "ㄕˊㄨˋ").candidates.first?.text, "食物")
+            // 聲調都打了，最近選的「是我」也不能跑進來
+            for _ in 0..<3 { m.record(reading: "ㄕˋ-ㄨㄛˇ", phrase: "是我", tier: .picked) }
+            let typed = session(e, "ㄕˊㄨˋ").candidates.map { $0.text }
+            XCTAssertEqual(typed.first, "食物"); XCTAssertFalse(typed.prefix(8).contains("是我"), "\(typed.prefix(8))")
+            XCTAssertEqual(session(e, "ㄕˋㄨㄛˇ").candidates.first?.text, "是我")
             XCTAssertEqual(session(e, "ㄨㄢㄢ").candidates.first?.text, "晚安")
             // 真的是兩個字的照樣拆得開
             XCTAssertEqual(session(e, "ㄓㄜㄕㄨㄛㄉㄜ").candidates.first?.text, "這是我的")

@@ -51,7 +51,7 @@ class RealDictionaryTest : KeyboardHarness() {
         attach(Field())
         val e = get<ZhuyinEngine>("engine")
         for (w in listOf(listOf("ㄉㄨㄥˋ", "ㄨˋ") to "動物", listOf("ㄕˊ", "ㄨˋ") to "食物", listOf("ㄕˋ", "ㄨㄛˇ") to "是我")) repeat(3) { e.learn(w.first, w.second) }
-        for ((keys, want) in listOf("ㄕㄨ" to "書", "ㄕㄨㄛ" to "說", "ㄨㄛㄑㄩㄎㄢㄕㄨ" to "我去看書")) {
+        for ((keys, want) in listOf("ㄕㄨ" to "書", "ㄕㄨㄛ" to "說", "ㄨㄛㄑㄩㄎㄢㄕㄨ" to "我去看書", "ㄕˊㄨˋ" to "食物", "ㄕˋㄨㄛˇ" to "是我")) {
             for (c in keys) press(KeyAction.Zhuyin(c)); settle()
             val list = e.candidates(get<ZhuyinComposer>("composer").readings).map { it.text }
             assertEquals(keys, want, list.first())

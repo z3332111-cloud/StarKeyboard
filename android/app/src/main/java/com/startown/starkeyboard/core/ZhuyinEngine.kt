@@ -220,7 +220,10 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
         return best.entries.map { Scored(it.key, it.value) }.sortedByDescending { it.score }.take(80)
     }
 
-    /** 只有拼音用（注音維持原本的規則）。
+    /** 每個音都打了聲調：要照打的音找，只看聲母記下來的詞（選過「是我」）不能跑進 ㄕˊㄨˋ */
+    private fun isComplete(readings: List<String>) = readings.all { it.isNotEmpty() && Bopomofo.TONES.indexOf(it.last()) >= 0 }
+
+    /** 拼音、和聲調都打了的注音用。
      *  選過的詞放進這個讀音的候選：照這個讀音選過的就算；用簡拼（只打 h）選過的，
      *  要每個字都真的念這個音（ㄋㄏ 選過「妳好」→ 打 ㄋㄧˇㄏㄠˇ 有；h 選過「會」→ 打 hao 沒有） */
     private fun fits(phrase: String, readings: List<String>, key: String): Boolean {
@@ -240,7 +243,7 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
             if (p.text !in best && !userModel.isBlocked(p.text)) best[p.text] = p.score
         }
         for (p in userModel.phrases(key)) {
-            if (p !in best && !userModel.isBlocked(p) && (!toneless || fits(p, readings, key))) best[p] = USER_PHRASE_BASE
+            if (p !in best && !userModel.isBlocked(p) && (!(toneless || isComplete(readings)) || fits(p, readings, key))) best[p] = USER_PHRASE_BASE
         }
         // 學過的單字只在同音字裡勝出：最多比字典最常用的同音字高一點。
         // 不然常選的字（ㄏ 選「會」）每個字都加很多分，一長串就把「哈哈哈」這種詞拆成「會會會」
