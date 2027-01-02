@@ -105,7 +105,7 @@ final class WalkerTests: XCTestCase {
         }
     }
 
-    /// 倉鼠固定在最右邊：打字輪子往一邊轉、刪字反過來、停了輪子也停；腳架一直不動
+    /// 倉鼠和別隻一樣，打一個字往前一步、刪字往回走，滾輪跟著一起走；停了輪子也停，腳架不轉
     func testHamsterRunsInTheWheel() throws {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.isHidden = false
@@ -118,24 +118,27 @@ final class WalkerTests: XCTestCase {
         let layers = try XCTUnwrap(v.layer.sublayers)
         XCTAssertEqual(layers.count, 3, "腳架、倉鼠、輪子")
         let stand = layers[0], hamster = layers[1], wheel = layers[2]
-        XCTAssertEqual(wheel.position.x, 390 - 8 - 16, accuracy: 0.1)
+        XCTAssertEqual(wheel.position.x, 20, accuracy: 0.1, "從最左邊出發")
         XCTAssertEqual(wheel.position, stand.position)
         XCTAssertEqual(hamster.position.x, wheel.position.x, accuracy: 0.1, "倉鼠在輪子正中間")
         if UIAccessibility.isReduceMotionEnabled { throw XCTSkip("這台模擬器關掉了動態效果") }
         v.update(context: "早安呀大家", composing: 0, animated: true)
         pump(0.3)
-        XCTAssertLessThan(v.wheelAngle, 0)
-        XCTAssertEqual(hamster.position.x, wheel.position.x, accuracy: 0.1, "跑的時候位置不動")
+        XCTAssertGreaterThan(v.wheelAngle, 0, "往右跑，輪子往右滾")
+        XCTAssertEqual(hamster.position.x, wheel.position.x, accuracy: 0.1, "一起走")
+        XCTAssertEqual(stand.position.x, wheel.position.x, accuracy: 0.1)
         XCTAssertTrue(CATransform3DIsIdentity(stand.transform), "腳架不轉")
         pump(3)
         XCTAssertEqual(hamster.transform.m11, 1)
+        XCTAssertEqual(wheel.position.x, 20 + 5 * CGFloat(CatWalk.stride), accuracy: 0.5, "五個字走五步")
         let stopped = v.wheelAngle
         pump(0.5)
         XCTAssertEqual(v.wheelAngle, stopped, "停了就不再轉")
         v.update(context: "早安呀大", composing: 0, animated: true)
-        pump(0.15)
-        XCTAssertGreaterThan(v.wheelAngle, stopped, "刪字反著跑")
-        XCTAssertEqual(hamster.transform.m11, -1)
+        pump(0.25)
+        XCTAssertEqual(hamster.transform.m11, -1, "刪字反著跑")
+        pump(2)
+        XCTAssertEqual(wheel.position.x, 20 + 4 * CGFloat(CatWalk.stride), accuracy: 0.5, "刪一個字往回一步")
         v.setArt(nil)
         XCTAssertNil(wheel.superlayer); XCTAssertNil(stand.superlayer)
         XCTAssertFalse(v.isAnimating)

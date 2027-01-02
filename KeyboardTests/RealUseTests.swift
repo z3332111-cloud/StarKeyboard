@@ -221,7 +221,7 @@ final class RealUseTests: XCTestCase {
         pump(4)
         let ours = KeyboardViewController.aliveBoards - baseBoards, left = KeyboardViewController.leftBoards
         print("REAL 底板對照 空的系統底板留著=\(PlainBoard.alive)／6 我們的留著=\(ours)／18 裡面還有東西=\(left.notEmpty)")
-        stall.stop()   // 下面這個會等外部工具，不是鍵盤卡住
+        stall?.stop()   // 下面這個會等外部工具，不是鍵盤卡住
         if let a = left.address { HostTools.ask("leaks", "stall-board", a) }
         XCTAssertEqual(left.notEmpty, 0, "留著的底板裡還有我們的東西")
         if PlainBoard.alive == 0 { XCTAssertEqual(ours, 0, "系統的底板都放掉了，我們的還留著") }

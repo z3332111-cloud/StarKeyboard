@@ -145,7 +145,7 @@ final class WalkerView: UIView {
     private var wheel: CALayer?, stand: CALayer?
     private var art: WalkerArt?
     /// 滾輪一邊多大、離右邊多遠、在倉鼠那一格的哪裡（點）；輪子滾的那一圈的半徑
-    private static let wheelSide: CGFloat = 32, wheelMargin: CGFloat = 8, wheelInset: CGFloat = 4, wheelRadius = 42.71 / 3
+    private static let wheelSide: CGFloat = 32, wheelInset: CGFloat = 4, wheelRadius = 42.71 / 3
     private var link: CADisplayLink?
     private var idleTimer: Timer?
     private var idleTick = 0
@@ -322,7 +322,7 @@ final class WalkerView: UIView {
         if (body.contents as AnyObject?) !== strip.image { body.contents = strip.image }
         body.contentsRect = strip.rect(i)
         let w = WalkerArt.size.width
-        let left = wheel == nil ? CGFloat(walk.position(catWidth: Double(w))) : bounds.width - Self.wheelMargin - Self.wheelSide - Self.wheelInset
+        let left = CGFloat(walk.position(catWidth: Double(w)))   // 倉鼠連著滾輪一起往前
         body.position = CGPoint(x: left + w / 2, y: bounds.height - WalkerArt.size.height / 2)
         if let wheel, let stand {
             stand.position = CGPoint(x: left + Self.wheelInset + Self.wheelSide / 2, y: bounds.height - Self.wheelSide / 2)

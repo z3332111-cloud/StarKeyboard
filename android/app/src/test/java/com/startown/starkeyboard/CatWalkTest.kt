@@ -81,6 +81,8 @@ class CatWalkTest {
         val c = CatWalk(); c.onWheel = true; c.jump()
         c.update("你好早安大家", false); c.run(5.0)
         assertTrue(c.rolled > 20)
+        assertTrue("往右跑，輪子順時針", c.wheelAngle(1e9) > 0)
+        assertEquals("和別隻一樣往前走", 6 * CatWalk.STRIDE, c.position(40.0), 0.01)
         assertFalse("停了就不用再重畫", c.isLively)
         val stopped = c.rolled
         c.run(1.0); assertEquals(stopped, c.rolled, 0.0)

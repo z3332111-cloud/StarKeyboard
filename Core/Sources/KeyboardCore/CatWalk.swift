@@ -58,8 +58,8 @@ struct CatWalk {
     private(set) var rolled = 0.0
     private var rollSpeed = 0.0
     static let coastTime = 0.3
-    /// 輪子轉了多少（弧度）。腳往右踩，輪子上面往右、下面往左
-    func wheelAngle(radius: Double) -> Double { radius > 0 ? -(rolled / radius).truncatingRemainder(dividingBy: 2 * .pi) : 0 }
+    /// 輪子轉了多少（弧度，正的是順時針）：往右跑，輪子也往右滾
+    func wheelAngle(radius: Double) -> Double { radius > 0 ? (rolled / radius).truncatingRemainder(dividingBy: 2 * .pi) : 0 }
 
     private var composing = false
     private var sinceKey = 0.0

@@ -845,6 +845,27 @@ class KeyboardServiceTest : KeyboardHarness() {
         assertEquals("你好", field.sent)
     }
 
+    /** 字典卡住時排了好幾個刪除，使用者這時選了另一段正文：刪除只能改正在打的那串，選起來的字一個都不能少 */
+    @Test fun queuedDeletesNeverTouchNewlySelectedText() {
+        for (underlined in listOf(true, false)) for (deletes in 1..6) {
+            call("resetComposition"); attach(Field()); ime.onStartInputView(EditorInfo(), false)
+            field.commitText("早安朋友", 1); ime.onUpdateSelection(0, 0, 4, 4, -1, -1)
+            type("ㄋㄧˇ"); moved(4, 5, 4, 5)
+            assertEquals("早安朋友你", field.text)
+            slow {
+                press(KeyAction.Zhuyin('ㄏ')); press(KeyAction.Return)
+                assertTrue("要真的排隊", get("holding"))
+                repeat(deletes) { press(KeyAction.Backspace) }
+                if (!underlined) field.finishComposingText()   // 有的 App 一點別的地方底線就沒了
+                field.setSelection(0, 2)
+                ime.onUpdateSelection(5, 5, 0, 2, if (underlined) 4 else -1, if (underlined) 5 else -1)
+            }
+            settle()
+            assertTrue("底線=$underlined 刪 $deletes 下：${field.text}", field.text.startsWith("早安朋友"))
+            assertFalse("注音留在文章裡：${field.text}", field.text.any { Bopomofo.kind(it) != null })
+        }
+    }
+
     @Test fun oldCandidateFromAnotherFieldIsNotRemoved() {
         type("ㄋㄧˇㄏㄠˇ")
         val old = get<Any>("shown")

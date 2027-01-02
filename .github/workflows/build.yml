@@ -233,7 +233,7 @@ jobs:
     needs: prepare
     if: github.event_name == 'workflow_dispatch' && !inputs.quick
     runs-on: macos-15-intel
-    timeout-minutes: 50
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -374,6 +374,8 @@ jobs:
             echo
             echo "下載 StarKeyboard.ipa，用 Sideloadly 直接裝（不要先刪掉舊的，設定和資料會保留）。"
           } > release_notes.md
+          # 有特別寫給大家看的說明就用那份（tools/release_notes/iphone-版本.md）
+          if [ "$GITHUB_REF_NAME" = main ] && [ -f "tools/release_notes/iphone-$APP_VERSION.md" ]; then cp "tools/release_notes/iphone-$APP_VERSION.md" release_notes.md; fi
           cat release_notes.md
 
       # develop 發成「預發佈」的 dev-數字，不會變成 latest，App 的新版提醒只看 main 的 build-數字。

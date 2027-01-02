@@ -169,8 +169,7 @@ class WalkerView(context: Context) : View(context) {
         c.save()
         c.clipRect(0, 0, width, height)
         c.scale(u, u)
-        val lane = width / u
-        val left = if (a.wheel == null) walk.position(CatWalk.BODY_WIDTH).toFloat() else lane - WHEEL_MARGIN - WHEEL - WHEEL_INSET
+        val left = walk.position(CatWalk.BODY_WIDTH).toFloat()   // 倉鼠連著滾輪一起往前
         a.stand?.let { part(c, it, 0, 1, left + WHEEL_INSET, 0f, WHEEL, WHEEL) }
         a.item?.let { drawLure(c, a.walker.kind, it) }
         val strip: Bitmap
@@ -220,7 +219,6 @@ class WalkerView(context: Context) : View(context) {
         private const val HOLD = 14
         private const val WHEEL = 32f
         private const val RIM = 95f / 3
-        private const val WHEEL_MARGIN = 8f
         private const val WHEEL_INSET = 4f
         private const val WHEEL_RADIUS = 42.71 / 3
         internal val loader = Executors.newSingleThreadExecutor { Thread(it, "walker-art").apply { isDaemon = true; priority = Thread.MIN_PRIORITY } }

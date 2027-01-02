@@ -36,8 +36,8 @@ class CatWalk {
     var onWheel = false
     var rolled = 0.0; private set
     private var rollSpeed = 0.0
-    /** 輪子轉了多少（弧度） */
-    fun wheelAngle(radius: Double) = if (radius > 0) -(rolled / radius) % (2 * PI) else 0.0
+    /** 輪子轉了多少（弧度，正的是順時針）：往右跑，輪子也往右滾 */
+    fun wheelAngle(radius: Double) = if (radius > 0) (rolled / radius) % (2 * PI) else 0.0
 
     private var composing = false
     private var sinceKey = 0.0

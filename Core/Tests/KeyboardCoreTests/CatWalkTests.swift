@@ -21,6 +21,7 @@ final class CatWalkTests: XCTestCase {
         c.update(context: "你好早安大家", composing: 0)
         run(1)
         XCTAssertGreaterThan(c.rolled - slow, slow * 1.5, "送出時跑得快")
+        XCTAssertGreaterThan(c.wheelAngle(radius: 1e9), 0, "往右跑，輪子順時針")
         run(4)
         XCTAssertFalse(c.isLively, "停了就不用再重畫")
         XCTAssertEqual(c.sit, 1)

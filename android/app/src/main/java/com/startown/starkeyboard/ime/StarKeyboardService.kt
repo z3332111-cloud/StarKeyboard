@@ -519,7 +519,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         val ic = currentInputConnection   // 等的時候可能已經換了一欄
         val info = here
         if (!isComposing) {
-            if (composingShown.isEmpty() || ic != null && clearComposing(ic)) return ""
+            if (composingShown.isEmpty() || ic != null && (if (start != null) replaceShown(ic, start, "") else clearComposing(ic))) return ""
             leave(composingShown)
             return null
         }
@@ -893,7 +893,8 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         stopHolding()
         for (h in rest) if (h.quiet?.invoke() == true) {
             patient = false
-            try { h.run() } finally { patient = true; again = false }
+            leaving = true   // 只改正在打的那串，不寫輸入框：游標已經在別的地方，寫了會蓋掉使用者剛選的字
+            try { h.run() } finally { patient = true; again = false; leaving = false }
         }
         if (rest.any { it.quiet == null }) toast("剛剛點了別的地方，還沒送出的先收著")
     }
@@ -1466,7 +1467,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         when (val from = source) {
             is Source.None -> {
                 shown = Shown(emptyList(), emptyList(), from, session)
-                currentInputConnection?.setComposingText("", 1)
+                if (!leaving) currentInputConnection?.setComposingText("", 1)
                 closeCandidatePanel()
                 showNew()
             }
@@ -2009,7 +2010,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             if (before == typing || !composingSeen) return
             dropHeld()
             // 底線沒了、游標也不在那裡：已經放進去的留在原地，還沒放進去的不能跟著不見
-            if (candidatesAreOld || compositionText != typing) {
+            if (isComposing && (candidatesAreOld || compositionText != typing)) {
                 keepDraft(keys = tailKeys() ?: composer.keys.toList())
                 if (fieldKey(here) == null) toast("剛剛最後幾個字沒放進去：⚙ › 其他 ›「放回沒送出的字」")
             }
@@ -2025,7 +2026,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             val at = from - (now?.startOffset ?: 0)
             val all = now?.text
             if (all == null || at < 0 || at + typing.length > all.length || all.substring(at, at + typing.length) != typing) {
-                if (candidatesAreOld || compositionText != typing) keepDraft()
+                if (isComposing && (candidatesAreOld || compositionText != typing)) keepDraft()
                 resetComposition()
                 offerDraft(here)
                 refreshTopBar()

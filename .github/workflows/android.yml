@@ -123,6 +123,8 @@ jobs:
             echo
             echo "在 Android 手機下載 StarKeyboard.apk，點開後按「更新」，直接蓋過舊版就好，不要先移除舊版（移除會把設定、照片、剪貼簿一起刪掉）。從 v0.7.6 以前的舊版更新的這一次才需要先在鍵盤裡匯出剪貼簿、移除再裝。"
           } > release_notes.md
+          # 有特別寫給大家看的說明就用那份（tools/release_notes/android-版本.md）
+          if [ -f "tools/release_notes/android-$(cat VERSION).md" ]; then cp "tools/release_notes/android-$(cat VERSION).md" release_notes.md; fi
           cat release_notes.md
 
       # 拉取請求只跑測試並上傳安裝檔，不發佈，避免蓋掉 android-latest。
