@@ -14,7 +14,10 @@ enum CrashTrail {
     /// 離系統把鍵盤關掉還剩多少記憶體（MB）。每支手機、每個 App 裡都不一樣（紀錄看過 100MB 就被關、也看過 170MB 還活著；
     /// iPhone16,2 的系統紀錄是 177MB 被關）
     /// 系統沒給這個數字時是 0：當成不知道
-    static func remainingMB() -> Double {
+    static func remainingMB() -> Double { remainingForTest ?? systemRemainingMB() }
+    /// 測試用：假裝還剩這麼多
+    static var remainingForTest: Double?
+    private static func systemRemainingMB() -> Double {
         Double(os_proc_available_memory()) / 1_048_576
     }
 
@@ -101,6 +104,7 @@ enum CrashTrail {
         }
         watch.onBack = { seconds in
             screens.stuck(nil)
+            guard seconds > 0 else { return }
             screens.note(String(format: "主畫面又動了，這次停了 %.1f 秒", seconds))
         }
         watch.start()

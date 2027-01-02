@@ -50,10 +50,39 @@ final class GuardedFile {
 
     init(_ url: URL?) { self.url = url }
 
+    /// 改過、但還沒存進檔案（空間滿了、手機鎖著）：留在記憶體裡，之後補存
+    private(set) var needsSave = false
+
+    /// 上次自己讀或寫完時檔案的樣子。不一樣就是別人改過（例如舊的鍵盤程式還沒結束），要先合在一起再寫
+    private var seen: String?
+    private func look() -> String? {
+        guard let url = url else { return nil }
+        return url.withUnsafeFileSystemRepresentation { path in
+            guard let path = path else { return nil }
+            var info = stat()
+            guard lstat(path, &info) == 0 else { return nil }
+            #if os(Linux)
+            let t = info.st_mtim
+            #else
+            let t = info.st_mtimespec
+            #endif
+            return "\(info.st_ino) \(info.st_size) \(t.tv_sec).\(t.tv_nsec)"
+        }
+    }
+    private var changedElsewhere: Bool { let now = look(); return now != nil && now != seen }
+
+    /// 存檔。ready：讀得到原本的內容、也合在一起了。沒存成就記著，回傳有沒有存好
+    func save<T: Encodable>(_ value: @autoclosure () -> T, ready: Bool) -> Bool {
+        needsSave = true
+        guard ready, (try? write(value())) != nil else { return false }
+        return true
+    }
+
     /// 讀內容。沒有檔案、讀不到、壞掉都回傳 nil；壞掉的那份改名留著，不刪
     func read(_ canRead: (Data) -> Bool) -> Data? {
         isLocked = false
         guard let url = url else { return nil }
+        seen = look()   // 先看樣子再讀：讀的時候被改了，下次會再讀一次
         switch SafeFile.read(url) {
         case .missing: break
         case .unreadable: isLocked = true
@@ -64,19 +93,24 @@ final class GuardedFile {
         return nil
     }
 
-    /// 之前讀不到：再讀一次，交給 merge 合併並存檔。合併後存不進去就繼續鎖著，原檔不動，下次再試
+    /// 之前讀不到、或被別人改過：再讀一次，交給 merge 合併並存檔。合併後存不進去就繼續鎖著，原檔不動，下次再試
     func unlock(_ canRead: (Data) -> Bool, merge: (Data) throws -> Void) -> Bool {
-        guard isLocked else { return true }
+        guard isLocked || changedElsewhere else { return true }
         guard let data = read(canRead) else { return !isLocked }
         do { try merge(data) } catch { isLocked = true }
         return !isLocked
     }
+
+    /// 剛剛沒存成的改動已經取消了，沒有東西要補存
+    func nothingToSave() { needsSave = false }
 
     func write<T: Encodable>(_ value: T) throws {
         guard let url = url else { return }
         guard !isLocked else { throw BackupFailure.unreadable }
         try beforeWrite?()
         try JSONFile.write(value, to: url)
+        seen = look()
+        needsSave = false
     }
 }
 
@@ -234,11 +268,13 @@ final class ClipboardStore {
 
     /// Folder changes are committed atomically with their contents. Deleting a folder never deletes text.
     func addCategory(_ raw: String) throws {
+        reloadIfLocked()
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !categories.contains(name) else { throw ClipboardArchive.Failure.duplicateCategory }
         try commitFolders(items, try ClipboardArchive.validateCategories(categories + [name]))
     }
     func renameCategory(_ old: String, to raw: String) throws {
+        reloadIfLocked()
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard categories.contains(old) else { throw ClipboardArchive.Failure.invalid }
         guard name == old || !categories.contains(name) else { throw ClipboardArchive.Failure.duplicateCategory }
@@ -246,9 +282,11 @@ final class ClipboardStore {
         try commitFolders(items.map { item in var copy = item; if copy.category == old { copy.category = name }; return copy }, names)
     }
     func deleteCategory(_ name: String) throws {
+        reloadIfLocked()
         try commitFolders(items.map { item in var copy = item; if copy.category == name { copy.category = nil }; return copy }, categories.filter { $0 != name })
     }
     func assign(_ id: UUID, to category: String?) throws {
+        reloadIfLocked()
         guard category == nil || categories.contains(category!) else { throw ClipboardArchive.Failure.invalid }
         try commitFolders(items.map { item in var copy = item; if copy.id == id { copy.category = category }; return copy }, categories)
     }
@@ -275,11 +313,13 @@ final class ClipboardStore {
     }
 
     func remove(_ id: UUID) {
+        reloadIfLocked()
         items.removeAll { $0.id == id }
         save()
     }
 
     func clearUnpinned() {
+        reloadIfLocked()
         items.removeAll { !$0.pinned && $0.category == nil }
         save()
     }
@@ -294,10 +334,13 @@ final class ClipboardStore {
         }
     }
 
-    private func save() {
-        guard reloadIfLocked() else { return }   // 還讀不到：先記在記憶體裡
-        try? file.write(Snapshot(items: items, categories: categories))
+    @discardableResult
+    private func save() -> Bool {
+        let ready = reloadIfLocked()   // 還讀不到：先記在記憶體裡
+        return file.save(Snapshot(items: items, categories: categories), ready: ready)
     }
+    /// 剛剛沒存成的再存一次
+    func saveAgain() -> Bool { !file.needsSave || save() }
 }
 
 // MARK: - 我的表符、自製貼圖、最近使用
@@ -409,6 +452,7 @@ final class EmoticonStore {
     }
 
     func removeCustom(_ text: String) {
+        reloadIfLocked()
         contents.custom.removeAll { $0 == text }
         save()
     }
@@ -429,6 +473,7 @@ final class EmoticonStore {
     }
 
     func removeSymbol(_ text: String) {
+        reloadIfLocked()
         contents.symbols = customSymbols.filter { $0 != text }
         save()
     }
@@ -467,6 +512,7 @@ final class EmoticonStore {
 
     /// 移除分類：裡面的貼圖不會刪掉，回到「全部」
     func removeStickerFolder(_ name: String) {
+        reloadIfLocked()
         contents.stickerFolders = stickerFolders.filter { $0 != name }
         for i in contents.stickers.indices where contents.stickers[i].category == name {
             contents.stickers[i].category = nil
@@ -482,30 +528,50 @@ final class EmoticonStore {
         save()
     }
 
+    /// 圖和清單都存好才算加好；有一個存不進去就回傳 nil，圖也不留
     @discardableResult
     func addSticker(pngData: Data, folder: String? = nil) -> StickerRef? {
         guard let dir = stickerDirectory else { return nil }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let inFolder = folder.flatMap { stickerFolders.contains($0) ? $0 : nil }
         let ref = StickerRef(id: UUID(), file: UUID().uuidString + ".png", category: inFolder)
+        let url = dir.appendingPathComponent(ref.file)
         do {
-            try pngData.write(to: dir.appendingPathComponent(ref.file))
+            #if os(iOS)
+            try pngData.write(to: url, options: [.atomic, .completeFileProtection])
+            #else
+            try pngData.write(to: url, options: .atomic)
+            #endif
         } catch {
             return nil
         }
+        let waiting = file.needsSave
         contents.stickers.insert(ref, at: 0)
-        save()
-        return ref
+        if save() { return ref }
+        contents.stickers.removeAll { $0.id == ref.id }
+        if !waiting { file.nothingToSave() }
+        try? FileManager.default.removeItem(at: url)
+        return nil
     }
 
     func stickerURL(_ ref: StickerRef) -> URL? {
         stickerDirectory?.appendingPathComponent(ref.file)
     }
 
-    func removeSticker(_ ref: StickerRef) {
-        if let url = stickerURL(ref) { try? FileManager.default.removeItem(at: url) }
-        contents.stickers.removeAll { $0.id == ref.id }
-        save()
+    /// 先存好少了這張的清單，才刪圖。清單存不進去就什麼都不動，回傳 false
+    @discardableResult
+    func removeSticker(_ ref: StickerRef) -> Bool {
+        reloadIfLocked()
+        guard let i = contents.stickers.firstIndex(where: { $0.id == ref.id }) else { return true }
+        let waiting = file.needsSave
+        let gone = contents.stickers.remove(at: i)
+        guard save() else {
+            contents.stickers.insert(gone, at: min(i, contents.stickers.count))
+            if !waiting { file.nothingToSave() }
+            return false
+        }
+        if let url = stickerURL(gone) { try? FileManager.default.removeItem(at: url) }
+        return true
     }
 
     /// 備份檔裡的表符和貼圖清單看不看得懂
@@ -567,8 +633,11 @@ final class EmoticonStore {
         save()
     }
 
-    private func save() {
-        guard reloadIfLocked() else { return }
-        try? file.write(contents)
+    @discardableResult
+    private func save() -> Bool {
+        let ready = reloadIfLocked()
+        return file.save(contents, ready: ready)
     }
+    /// 剛剛沒存成的再存一次
+    func saveAgain() -> Bool { !file.needsSave || save() }
 }

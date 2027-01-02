@@ -236,7 +236,10 @@ final class EmojiPanelView: UIView {
         }
         options.append(("🗑 刪除這張貼圖", { [weak self] in
             guard let self = self else { return }
-            self.store.removeSticker(ref)
+            guard self.store.removeSticker(ref) else {
+                self.onMessage?("現在存不進去（空間不夠或手機剛鎖上），貼圖沒有刪")
+                return
+            }
             self.images.removeObject(forKey: ref.id as NSUUID)
             self.reloadKeepingEdit()
         }))

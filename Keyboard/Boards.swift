@@ -8,18 +8,27 @@ enum Boards {
     private static let named = DispatchQueue(label: "nuonuo.board.named", qos: .userInitiated)
     /// 還在等回答的：同一種不要再問，不會越排越長
     private static var waiting = Set<String>()
+    /// 鍵盤打開、收起都換一號。自動讀一般剪貼簿的，輪到時鍵盤已經收起來就不讀（使用者可能已經去做別的事）
+    private static let lock = NSLock()
+    private static var number = 0
+    static func newSession() { lock.lock(); number += 1; lock.unlock() }
+    private static var session: Int { lock.lock(); defer { lock.unlock() }; return number }
     /// 測試用：假裝系統要這麼多秒才回答
     static var testDelay = 0.0
+    /// 測試用：自動紀錄真的讀了幾次內容
+    static var contentReads = 0
 
-    /// 在主執行緒叫。shared：一般剪貼簿（別的 App 也看得到的）
+    /// 在主執行緒叫。work 在背景做，then 回主執行緒。shared：一般剪貼簿（別的 App 也看得到的）
     static func ask<T>(_ kind: String, shared: Bool = false, _ work: @escaping () -> T, then: @escaping (T) -> Void) {
+        let mine = session
         guard waiting.insert(kind).inserted else { return }
         let delay = testDelay
         (shared ? general : named).async {
             if delay > 0 { Thread.sleep(forTimeInterval: delay) }
-            let value = autoreleasepool(invoking: work)
+            let value: T? = shared && session != mine ? nil : autoreleasepool(invoking: work)
             DispatchQueue.main.async {
                 waiting.remove(kind)
+                guard let value, !shared || session == mine else { return }
                 then(value)
             }
         }

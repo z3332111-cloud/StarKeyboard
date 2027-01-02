@@ -218,7 +218,9 @@ final class ZhuyinSession {
     /// 換鍵盤、或必須先把組字區清掉時。整句送出也記進學習。
     /// context：游標前面的字。最後一個鍵打完還沒查過候選、或前文變了，會照它重查一次再送：
     /// 不能送上一拍的字（打 ㄋㄧ 看到「你」，馬上補 ㄠ 再按標點，要送「鳥」不是「你」）
+    /// 字典還沒載好：查不到字不代表沒有字，打的注音要留著（以前會整串清掉）
     func commitAll(context: String? = nil) -> String {
+        if engine == nil, composer.isComposing { return "" }
         if composer.isComposing, !isFresh(after: context ?? lastContext), engine != nil { refresh(context: context ?? lastContext) }
         let readings = composer.readings
         let text = committedSentence()
@@ -431,9 +433,9 @@ final class ZhuyinSession {
 
     private func commitOverflow() -> String {
         let count = composer.syllables.count - Self.keepTail
-        guard count > 0 else { return "" }
+        guard count > 0, let engine else { return "" }   // 字典還沒好：先全部留著
         let readings = Array(composer.readings.prefix(count))
-        let text = PhoneticText.commit(engine?.bestSegments(readings).map { $0.text }.joined() ?? "")
+        let text = PhoneticText.commit(engine.bestSegments(readings).map { $0.text }.joined())
         composer.removeFirst(count)
         picks = []
         lastWord = nil

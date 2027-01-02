@@ -41,7 +41,9 @@ final class ScreenLog {
     /// 這次啟動的編號：同一個程式裡的畫面都一樣
     let run: String
     private(set) var showing: [Int] = []
-    private var handoff: [Int] = []
+    /// 每個畫面出現時，有哪些舊畫面還沒說收起（記是第幾次出現，之後又重新打開的不算）
+    private var handoff: [Int: [Int: Int]] = [:]
+    private var times: [Int: Int] = [:]
     private var isFirst = true
     private var background = false
     private var left = 0.0
@@ -87,22 +89,26 @@ final class ScreenLog {
             if let ending { note("上一個程式 \(old["run"] as? String ?? "?")：\(ending.text)") }
         }
         // 舊畫面可能只是晚一點才說收起，先記著，過幾秒再看
-        handoff = showing.filter { $0 != id }
+        let others = showing.filter { $0 != id }
+        handoff[id] = Dictionary(uniqueKeysWithValues: others.map { ($0, times[$0, default: 0]) })
+        times[id, default: 0] += 1
         background = false
         stuck = nil
         showing.removeAll { $0 == id }
         showing.append(id)
-        note("畫面\(id) 出現" + (handoff.isEmpty ? "" : "（畫面\(handoff.map(String.init).joined(separator: "、")) 還沒說收起）"))
+        note("畫面\(id) 出現" + (others.isEmpty ? "" : "（畫面\(others.map(String.init).joined(separator: "、")) 還沒說收起）"))
         save()
         return ending
     }
 
-    /// 出現幾秒後再看：舊畫面到現在都沒說收起，就是被系統換掉了
-    func settle(_ id: Int) -> Ending? {
+    /// 出現幾秒後再看：舊畫面到現在都沒說收起、也真的看不到了，就是被系統換掉了。
+    /// 只有最新的畫面可以判斷；visible：那個畫面現在是不是還真的在用
+    func settle(_ id: Int, visible: (Int) -> Bool = { _ in false }) -> Ending? {
         lock.lock(); defer { lock.unlock() }
-        let lost = handoff.filter { showing.contains($0) }
-        handoff = []
-        guard showing.contains(id), !lost.isEmpty else { return nil }
+        let before = handoff.removeValue(forKey: id) ?? [:]
+        guard showing.last == id else { return nil }
+        let lost = before.filter { showing.contains($0.key) && times[$0.key] == $0.value && !visible($0.key) }.keys.sorted()
+        guard !lost.isEmpty else { return nil }
         showing.removeAll { lost.contains($0) }
         note("畫面\(lost.map(String.init).joined(separator: "、")) 沒說收起就換成畫面\(id)，程式還在")
         save()
@@ -176,7 +182,8 @@ final class MainWatch {
 
     func start() {
         guard timer == nil else { return }
-        lock.lock(); asked = nil; reported = false; lastTick = 0; lock.unlock()
+        forget()
+        lock.lock(); lastTick = 0; lock.unlock()
         let t = DispatchSource.makeTimerSource(queue: queue)
         t.schedule(deadline: .now() + limit / 2, repeating: limit / 2, leeway: .milliseconds(50))
         t.setEventHandler { [weak self] in self?.tick(now: ProcessInfo.processInfo.systemUptime) }
@@ -184,7 +191,15 @@ final class MainWatch {
         timer = t
     }
 
-    func stop() { timer?.cancel(); timer = nil }
+    func stop() { timer?.cancel(); timer = nil; forget() }
+    /// 不再等了：記過「卡住」的要說一聲已經結束，不然下次會被當成上次的死因
+    private func forget() {
+        lock.lock()
+        let was = reported
+        asked = nil; reported = false
+        lock.unlock()
+        if was { onBack?(0) }
+    }
     deinit { timer?.cancel() }
 
     /// 這段時間最久卡了幾秒；讀完歸零
@@ -193,8 +208,9 @@ final class MainWatch {
     func tick(now: Double) {
         lock.lock()
         // 這個計時器自己也停了：是整個程式被系統暫停，不是主執行緒卡住
-        if lastTick > 0, now - lastTick > limit * 1.5 { asked = nil; reported = false }
+        let paused = lastTick > 0 && now - lastTick > limit * 1.5
         lastTick = now
+        if paused { lock.unlock(); forget(); lock.lock() }
         if let from = asked {
             let late = now - from > limit && !reported
             if late { reported = true }

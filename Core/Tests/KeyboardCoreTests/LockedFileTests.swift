@@ -261,4 +261,70 @@ final class LockedFileTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: backup), Data("舊備份".utf8))
         XCTAssertTrue(String(decoding: try Data(contentsOf: url), as: UTF8.self).contains("晚"))
     }
+
+    private func pictures() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("stickers").path)) ?? []).sorted()
+    }
+
+    /// 清單存不進去：不能說加好了，圖也不要留著佔空間
+    func testStickerIsNotAddedWhenTheListCannotBeSaved() throws {
+        let store = EmoticonStore(directory: dir)
+        let old = try XCTUnwrap(store.addSticker(pngData: Data([1])))
+        store.file.beforeWrite = { throw Full() }
+        XCTAssertNil(store.addSticker(pngData: Data([2])))
+        XCTAssertEqual(store.stickers, [old])
+        XCTAssertEqual(pictures(), [old.file])
+        store.file.beforeWrite = nil
+        XCTAssertNotNil(store.addSticker(pngData: Data([3])))
+        XCTAssertEqual(EmoticonStore(directory: dir).stickers.count, 2)
+    }
+
+    /// 刪貼圖：清單沒存成就什麼都不動（以前圖先刪掉，重開後清單裡還在、圖卻沒了）
+    func testStickerStaysWhenTheListCannotBeSaved() throws {
+        let store = EmoticonStore(directory: dir)
+        let a = try XCTUnwrap(store.addSticker(pngData: Data([1]))), b = try XCTUnwrap(store.addSticker(pngData: Data([2])))
+        var pictureWhenSaving: Bool?
+        store.file.beforeWrite = { [unowned store] in
+            pictureWhenSaving = FileManager.default.fileExists(atPath: store.stickerURL(a)!.path)
+            throw Full()
+        }
+        XCTAssertFalse(store.removeSticker(a))
+        XCTAssertEqual(pictureWhenSaving, true, "清單還沒存好，圖不能先刪")
+        XCTAssertEqual(store.stickers, [b, a])
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(store.stickerURL(a))), Data([1]))
+        XCTAssertEqual(EmoticonStore(directory: dir).stickers, [b, a])
+        store.file.beforeWrite = nil
+        XCTAssertTrue(store.removeSticker(a))
+        XCTAssertEqual(EmoticonStore(directory: dir).stickers, [b])
+        XCTAssertEqual(pictures(), [b.file])
+    }
+
+    /// 存檔失敗的其他改動留在記憶體裡，之後補存；不會安靜地不見
+    func testFailedSavesAreRetried() throws {
+        let clips = dir.appendingPathComponent("clipboard.json"), codes = dir.appendingPathComponent("shortcuts.json")
+        let clip = ClipboardStore(fileURL: clips), short = ShortcutStore(fileURL: codes), emo = EmoticonStore(directory: dir)
+        for f in [clip.file, short.file, emo.file] { f.beforeWrite = { throw Full() } }
+        clip.add("甲"); short.add(code: "早", phrase: "早安"); emo.addCustom("(甲)")
+        XCTAssertTrue(clip.file.needsSave && short.file.needsSave && emo.file.needsSave)
+        XCTAssertFalse(clip.saveAgain() || short.saveAgain() || emo.saveAgain())
+        for f in [clip.file, short.file, emo.file] { f.beforeWrite = nil }
+        XCTAssertTrue(clip.saveAgain() && short.saveAgain() && emo.saveAgain())
+        XCTAssertEqual(ClipboardStore(fileURL: clips).items.map { $0.text }, ["甲"])
+        XCTAssertEqual(ShortcutStore(fileURL: codes).items.map { $0.code }, ["早"])
+        XCTAssertTrue(EmoticonStore(directory: dir).custom.contains("(甲)"))
+    }
+
+    /// 別人（另一個還活著的鍵盤程式）改過檔案：合在一起，不能用自己舊的蓋掉
+    func testFileChangedBySomeoneElseIsMergedNotOverwritten() throws {
+        let clips = dir.appendingPathComponent("clipboard.json"), codes = dir.appendingPathComponent("shortcuts.json")
+        let clipA = ClipboardStore(fileURL: clips), clipB = ClipboardStore(fileURL: clips)
+        clipA.add("A 加的"); clipB.add("B 加的"); clipA.add("A 又加的")
+        XCTAssertEqual(Set(ClipboardStore(fileURL: clips).items.map { $0.text }), ["A 加的", "B 加的", "A 又加的"])
+        let shortA = ShortcutStore(fileURL: codes), shortB = ShortcutStore(fileURL: codes)
+        shortA.add(code: "一", phrase: "1"); shortB.add(code: "二", phrase: "2")
+        XCTAssertEqual(Set(ShortcutStore(fileURL: codes).items.map { $0.code }), ["一", "二"])
+        let emoA = EmoticonStore(directory: dir), emoB = EmoticonStore(directory: dir)
+        let a = try XCTUnwrap(emoA.addSticker(pngData: Data([1]))), b = try XCTUnwrap(emoB.addSticker(pngData: Data([2])))
+        XCTAssertEqual(Set(EmoticonStore(directory: dir).stickers.map { $0.file }), [a.file, b.file])
+    }
 }

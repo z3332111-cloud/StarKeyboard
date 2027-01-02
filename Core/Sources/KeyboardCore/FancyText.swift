@@ -147,6 +147,7 @@ final class ShortcutStore {
     }
 
     func remove(_ item: Item) {
+        reloadIfLocked()
         items.removeAll { $0 == item }
         save()
     }
@@ -173,8 +174,11 @@ final class ShortcutStore {
         return items.filter { $0.code.caseInsensitiveCompare(t) == .orderedSame }.map { $0.phrase }
     }
 
-    private func save() {
-        guard reloadIfLocked() else { return }
-        try? file.write(items)
+    @discardableResult
+    private func save() -> Bool {
+        let ready = reloadIfLocked()
+        return file.save(items, ready: ready)
     }
+    /// 剛剛沒存成的再存一次
+    func saveAgain() -> Bool { !file.needsSave || save() }
 }

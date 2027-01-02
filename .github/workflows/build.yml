@@ -169,8 +169,8 @@ jobs:
       fail-fast: false
       matrix:
         order:
-          - RealUseTests/testReopenQuicklyWhileLoading FirstKeysTests/testNormal RealUseTests/testNeverRestartsWhileAScreenIsShowing RealUseTests/testOpenCloseAndPanels
-          - FirstKeysTests/testNormal RealUseTests/testReopenQuicklyWhileLoading RealUseTests/testOpenCloseAndPanels:font RealUseTests/testOpenCloseAndPanels:photo
+          - UnsentFieldTests RealUseTests/testReopenQuicklyWhileLoading FirstKeysTests/testNormal RealUseTests/testNeverRestartsWhileAScreenIsShowing RealUseTests/testOpenCloseAndPanels
+          - FirstKeysTests/testSettingsPanelAlone FirstKeysTests/testNormal RealUseTests/testReopenQuicklyWhileLoading RealUseTests/testOpenCloseAndPanels:font RealUseTests/testOpenCloseAndPanels:photo
           - RealUseTests/testRealUseForALongTime
     steps:
       - uses: actions/checkout@v4
@@ -187,7 +187,7 @@ jobs:
           ORDER: ${{ matrix.order }}
           MINUTES: ${{ inputs.soak }}
         run: |
-          set -o pipefail
+          set +e
           xcrun simctl list devices available --json > "$RUNNER_TEMP/sims.json"
           SIM=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print([v["udid"] for r, ds in d["devices"].items() if "iOS-26" in r for v in ds if v["name"].startswith("iPhone")][0])' "$RUNNER_TEMP/sims.json")
           curl -fsSL -o /tmp/nuonuo-chenyu.ttf https://github.com/z3332111-cloud/nuonuo-keyboard/releases/download/font-pack/chenyu.ttf || echo '沒拿到字體'
@@ -201,10 +201,12 @@ jobs:
             xcrun simctl bootstatus "$SIM" -b > /dev/null
             echo "=== $item"
             case $t in *LongTime) export TEST_RUNNER_SOAK_MINUTES="${MINUTES:-60}";; esac
-            TEST_RUNNER_QUICK_DIAG=1 xcodebuild test-without-building "${ARGS[@]}" -only-testing:StarKeyboardThemeTests/$t 2>&1 | tee "$RUNNER_TEMP/${t//\//-}.log" | grep -E "^FIRST|^REAL|error:|Executed" || bad=1
+            TEST_RUNNER_QUICK_DIAG=1 xcodebuild test-without-building "${ARGS[@]}" -only-testing:StarKeyboardThemeTests/$t > "$RUNNER_TEMP/${item//[:\/]/-}.log"; code=$?
+            grep -E "^FIRST|^REAL|error:|Executed 1|Executed [0-9]+ tests" "$RUNNER_TEMP/${item//[:\/]/-}.log" || true
+            echo "RESULT $item exit=$code"; [ $code = 0 ] || bad=1
             for f in /tmp/nuonuo-trace/stall-*.txt; do
               [ -f "$f" ] || continue
-              echo "--- 卡住時停在哪裡 $(basename "$f")"; grep -A70 "main-thread" "$f" | cut -c1-190 | head -75; mv "$f" "$f.${t//\//-}"
+              echo "--- 卡住時停在哪裡 $(basename "$f")"; { grep -A70 "main-thread" "$f" || head -40 "$f"; } | cut -c1-190 | head -75; mv "$f" "$f.${t//\//-}"
             done
           done
           exit $bad

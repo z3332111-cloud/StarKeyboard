@@ -1,0 +1,187 @@
+import UIKit
+import XCTest
+
+/// 打到一半換輸入框、收起來、字典還沒好：字不能不見，也不能自己跑進別的輸入框
+@MainActor
+final class UnsentFieldTests: XCTestCase {
+    private func pump(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    private func all<T>(_ type: T.Type, in v: UIView) -> [T] { ((v as? T).map { [$0] } ?? []) + v.subviews.flatMap { all(type, in: $0) } }
+    private var window: UIWindow!
+
+    override func setUp() {
+        KeyboardViewController.allowsRestart = false
+        KeyboardViewController.forgetParked()
+        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.isHidden = false
+    }
+    override func tearDown() {
+        window.isHidden = true; window = nil
+        Boards.testDelay = 0
+        CrashTrail.remainingForTest = nil
+        KeyboardViewController.forgetParked()
+        KeyboardViewController.allowsRestart = true
+    }
+
+    private func show(_ vc: KeyboardViewController) {
+        vc.loadViewIfNeeded()
+        vc.view.frame = CGRect(x: 0, y: 500, width: 390, height: 320)
+        vc.beginAppearanceTransition(true, animated: false)
+        window.addSubview(vc.view)
+        vc.endAppearanceTransition()
+        vc.view.layoutIfNeeded()
+    }
+    private func hide(_ vc: KeyboardViewController) {
+        vc.beginAppearanceTransition(false, animated: false)
+        vc.view.removeFromSuperview()
+        vc.endAppearanceTransition()
+    }
+    private func type(_ vc: KeyboardViewController, _ s: String) { for c in s { press(vc, .zhuyin(c)) } }
+    private func press(_ vc: KeyboardViewController, _ a: KeyAction) { all(KeyboardGridView.self, in: vc.view).first?.onKey?(KeySpec(face: .text(""), action: a)) }
+    private func chips(_ vc: KeyboardViewController) -> [String] {
+        vc.view.layoutIfNeeded()
+        return all(TopBarView.self, in: vc.view).flatMap { all(UIButton.self, in: $0) }.filter { !$0.isHidden }.compactMap { $0.title(for: .normal) }
+    }
+
+    func testReturnAndPunctuationWaitForTheDictionary() {
+        let vc = HostedKeyboard()
+        show(vc)
+        XCTAssertFalse(vc.dictionaryReady, "這裡沒有放字典")
+        type(vc, "ㄋㄧˇㄏㄠˇ")
+        press(vc, .returnKey); press(vc, .text("，")); press(vc, .text("「"))
+        XCTAssertEqual(vc.host.text, "", "注音還沒變成字，標點不能先跑進去")
+        XCTAssertEqual(vc.typedReadings.count, 2, "打的不能不見")
+        hide(vc)
+    }
+
+    func testUnsentTextDoesNotFollowIntoAnotherField() {
+        let vc = HostedKeyboard()
+        show(vc)
+        let first = vc.host.documentIdentifier
+        type(vc, "ㄋㄧˇㄏㄠˇ")
+        vc.host.documentIdentifier = UUID()
+        vc.textDidChange(nil)
+        XCTAssertEqual(vc.typedReadings, [], "新的輸入框從空的開始")
+        XCTAssertTrue(chips(vc).contains { $0.contains("沒送出") }, "\(chips(vc))")
+        type(vc, "ㄇㄚ")
+        XCTAssertEqual(vc.typedReadings.count, 1)
+        press(vc, .backspace); press(vc, .backspace)
+        vc.host.documentIdentifier = first
+        vc.textDidChange(nil)
+        XCTAssertEqual(vc.typedReadings.count, 2, "回到原本那一欄，自動放回來")
+        XCTAssertEqual(vc.host.text, "")
+        hide(vc)
+    }
+
+    /// App 沒通知就換了輸入框，直接按下一個鍵
+    func testFieldChangedWithoutAnyNotice() {
+        let vc = HostedKeyboard()
+        show(vc)
+        type(vc, "ㄋㄧˇ")
+        vc.host.documentIdentifier = UUID()
+        press(vc, .returnKey)
+        XCTAssertEqual(vc.typedReadings, [])
+        XCTAssertEqual(vc.host.text.trimmingCharacters(in: .newlines), "")
+        hide(vc)
+    }
+
+    /// 有的 App 每次問都給不一樣的編號：不能害人打不了字
+    func testUnstableFieldNumberDoesNotBreakTyping() {
+        final class Odd: KeyboardViewController {
+            final class Host: NSObject, UITextDocumentProxy {
+                var documentIdentifier: UUID { UUID() }
+                var documentContextBeforeInput: String?, documentContextAfterInput: String?, selectedText: String?
+                var documentInputMode: UITextInputMode? { nil }
+                var hasText: Bool { false }
+                func adjustTextPosition(byCharacterOffset offset: Int) {}
+                func insertText(_ text: String) {}
+                func deleteBackward() {}
+                func setMarkedText(_ markedText: String, selectedRange: NSRange) {}
+                func unmarkText() {}
+            }
+            let host = Host()
+            override var textDocumentProxy: UITextDocumentProxy { host }
+        }
+        let vc = Odd()
+        show(vc)
+        type(vc, "ㄋㄧˇㄏㄠˇㄇㄚ˙")
+        XCTAssertEqual(vc.typedReadings.count, 3)
+        hide(vc)
+    }
+
+    /// 收起來再打開，iOS 換了一個新畫面，還是同一個輸入框
+    func testUnsentTextSurvivesANewScreen() {
+        let a = HostedKeyboard()
+        show(a); type(a, "ㄋㄧˇㄏㄠˇ"); hide(a)
+        let b = HostedKeyboard()
+        b.host.documentIdentifier = a.host.documentIdentifier
+        show(b)
+        XCTAssertEqual(b.typedReadings.count, 2)
+        hide(b)
+    }
+
+    /// 排隊等剪貼簿的時候收起鍵盤或關掉紀錄：內容連讀都不能讀
+    func testClipboardIsNotReadAfterHidingOrTurningOff() {
+        let settings = KeyboardSettings.shared, old = settings.clipboardHistoryEnabled, count = settings.lastPasteboardChange
+        defer { settings.clipboardHistoryEnabled = old; settings.lastPasteboardChange = count }
+        for off in [false, true] {
+            settings.clipboardHistoryEnabled = true
+            settings.lastPasteboardChange = -5
+            UIPasteboard.general.string = "測試用假資料"
+            Boards.testDelay = 0.6
+            let vc = RealUseTests.FullKeyboard()
+            show(vc)
+            Boards.contentReads = 0
+            if off { settings.clipboardHistoryEnabled = false } else { hide(vc) }
+            pump(3)
+            XCTAssertEqual(Boards.contentReads, 0, off ? "關掉紀錄之後還讀了內容" : "收起來之後還讀了內容")
+            if off { hide(vc) }
+            Boards.testDelay = 0
+            pump(0.5)
+        }
+    }
+
+    /// 打字中記憶體一路變少再變多：打的字都要在
+    func testTypingSurvivesLowMemory() {
+        let vc = HostedKeyboard()
+        show(vc)
+        var n = 0
+        for left in [70.0, 55, 39, 24, 24, 80, 30] {
+            CrashTrail.remainingForTest = left
+            type(vc, "ㄋㄧˇ"); n += 1
+            vc.checkMemoryNow()
+            pump(0.05)
+            XCTAssertEqual(vc.typedReadings.count, n, "剩 \(Int(left))MB 時字不見了")
+        }
+        hide(vc)
+    }
+
+    /// 設定面板關掉後滑桿都要放掉（高度那條以前自己抓著自己，開一次就多留一條）；單獨的滑桿當對照
+    func testSlidersAreReleased() {
+        struct Weak { weak var s: UISlider? }
+        var alone: [Weak] = [], panel: [Weak] = []
+        for _ in 0..<20 {
+            autoreleasepool {
+                let s = UISlider(frame: CGRect(x: 0, y: 0, width: 200, height: 30))
+                window.addSubview(s); s.layoutIfNeeded(); alone.append(Weak(s: s)); s.removeFromSuperview()
+            }
+        }
+        let vc = HostedKeyboard()
+        show(vc)
+        for _ in 0..<20 {
+            autoreleasepool {
+                let bar = all(TopBarView.self, in: vc.view).first
+                bar?.onToolbar?(.settings); vc.view.layoutIfNeeded(); pump(0.02)
+                panel += all(UISlider.self, in: vc.view).map { Weak(s: $0) }
+                bar?.onToolbar?(.settings)
+            }
+            pump(0.02)
+        }
+        pump(1)
+        let a = alone.filter { $0.s != nil }.count, b = panel.filter { $0.s != nil }.count
+        print("REAL 滑桿 單獨留著=\(a)／20 面板看過=\(panel.count) 留著=\(b)")
+        XCTAssertGreaterThan(panel.count, 20)
+        XCTAssertEqual(a, 0)
+        XCTAssertEqual(b, 0)
+        hide(vc)
+    }
+}

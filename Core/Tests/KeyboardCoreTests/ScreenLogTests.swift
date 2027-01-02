@@ -101,4 +101,28 @@ final class ScreenLogTests: XCTestCase {
         wait(for: [saw], timeout: 5)
         real.stop()
     }
+
+    /// 三個畫面連續快速切換：舊畫面的檢查晚到，不能把後來的、還在用的畫面刪掉
+    func testThreeScreensSwitchedQuickly() {
+        let a = ScreenLog(defaults: d, run: "A")
+        _ = a.appear(1); _ = a.appear(2); _ = a.appear(3)
+        XCTAssertNil(a.settle(1)); XCTAssertNil(a.settle(2), "不是最新的畫面，不能下判斷")
+        XCTAssertEqual(a.showing, [1, 2, 3])
+        XCTAssertNil(a.settle(3, visible: { _ in true }), "還看得到的不算被換掉")
+        _ = a.appear(1)
+        a.disappear(2); a.disappear(3)
+        XCTAssertNil(a.settle(1))
+        XCTAssertEqual(a.showing, [1])
+    }
+
+    /// 卡住的時候被收起來：不能留著「正在卡住」，下次會當成死因
+    func testStuckIsClearedWhenHiddenOrPaused() {
+        var back = 0
+        let w = MainWatch(limit: 1, post: { _ in })
+        w.onBack = { _ in back += 1 }
+        w.tick(now: 10); w.tick(now: 10.5); w.tick(now: 11.2)
+        w.stop(); XCTAssertEqual(back, 1)
+        w.tick(now: 20); w.tick(now: 20.5); w.tick(now: 21.2)
+        w.tick(now: 60); XCTAssertEqual(back, 2, "整個程式被暫停")
+    }
 }

@@ -1,6 +1,9 @@
 package com.startown.starkeyboard
 
 import com.startown.starkeyboard.core.Bopomofo
+import android.view.inputmethod.EditorInfo
+import com.startown.starkeyboard.core.ZhuyinEngine
+import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
@@ -55,4 +58,67 @@ class RealDictionaryTest : KeyboardHarness() {
     @Test fun tenThousandKeysSeed6() = run(6)
     @Test fun tenThousandKeysSeed7() = run(7)
     @Test fun tenThousandKeysSeed8() = run(8)
+
+    /** 一句一句打進輸入框、按送出，和答案比。格式：句子<Tab>每個字的注音<Tab>分類。回傳每一題的對錯和錯幾個字，不含內容 */
+    private fun sentences(name: String, file: File, tones: Boolean): List<String> {
+        val rows = file.readLines().filter { it.isNotBlank() }.map { it.trimEnd('\r').split("\t") }
+        val groups = java.util.TreeMap<String, IntArray>()
+        var chars = 0; var wrong = 0; var right = 0
+        val result = rows.mapIndexed { n, row ->
+            val sentence = row[0]; val readings = row[1].trim().split(" ")
+            assertEquals("第 ${n + 1} 行的字數和注音數不一樣", sentence.codePointCount(0, sentence.length), readings.size)
+            assertNull(get<ZhuyinEngine>("engine").resetLearning())   // 前一句不能影響這一句
+            attach(Field())
+            ime.onStartInputView(EditorInfo(), false)
+            for (r in readings) {
+                for (c in r) if (tones || Bopomofo.TONES.indexOf(c) < 0) { key(c); clock(150) }
+                if (tones && r.none { Bopomofo.TONES.indexOf(it) >= 0 }) { call("space"); clock(150) }
+            }
+            settle()
+            call("commitAll", false); settle()
+            val off = distance(field.sent, sentence)
+            chars += sentence.length; wrong += off; if (off == 0) right++
+            if (row.size > 2) groups.getOrPut(row[2]) { IntArray(2) }.let { it[1]++; if (off == 0) it[0]++ }
+            (if (off == 0) "OK" else "BAD") + "\t" + off
+        }
+        val label = "ANDROID blind $name tones=${if (tones) "yes" else "no"}"
+        println("$label sentences=${rows.size} commit_exact=%.3f commit_chars=%.3f".format(right.toDouble() / rows.size, 1 - wrong.toDouble() / chars))
+        for ((g, n) in groups) println("$label $g ${n[0]}/${n[1]}")
+        return result
+    }
+
+    private fun distance(a: String, b: String): Int {
+        var row = IntArray(b.length + 1) { it }
+        for (i in a.indices) {
+            val next = IntArray(b.length + 1); next[0] = i + 1
+            for (j in b.indices) next[j + 1] = minOf(if (a[i] == b[j]) row[j] else row[j] + 1, row[j + 1] + 1, next[j] + 1)
+            row = next
+        }
+        return row[b.length]
+    }
+
+    /** 別人封存的驗收句，用 tools/blind_check.sh 跑。只印總分，不印哪一句、不印內容 */
+    @Test fun sentenceFile() {
+        val env = System.getenv()
+        val file = env["SWEEP_FILE"]
+        assumeTrue("沒有指定外部句子檔", file != null)
+        for (tones in listOf(true, false)) {
+            val now = sentences("external", File(file!!), tones)
+            val name = "android-${if (tones) "tones" else "plain"}.tsv"
+            env["SWEEP_BASE"]?.let { File(it, name) }?.takeIf { it.exists() }?.let { old ->
+                fun rank(s: String) = s.split("\t").let { (if (it[0] == "OK") 0 else 1000) + it[1].toInt() }
+                val pairs = old.readLines().zip(now).map { (a, b) -> rank(b) - rank(a) }
+                println("ANDROID blind external tones=$tones 和另一版比 better=${pairs.count { it < 0 }} worse=${pairs.count { it > 0 }} same=${pairs.count { it == 0 }}")
+            }
+            env["SWEEP_OUT"]?.let { File(it, name).writeText(now.joinToString("\n")) }
+        }
+    }
+
+    /** 工具自己的檢查：成績裡不能有句子 */
+    @Test fun sentenceReportHasNoContent() {
+        val f = File.createTempFile("sentences", ".txt")
+        f.writeText("你好嗎\tㄋㄧˇ ㄏㄠˇ ㄇㄚ˙\t聊天\r\n今天天氣很好\tㄐㄧㄣ ㄊㄧㄢ ㄊㄧㄢ ㄑㄧˋ ㄏㄣˇ ㄏㄠˇ\t聊天\n")
+        val out = sentences("self", f, true)
+        assertEquals(listOf("OK\t0", "OK\t0"), out)
+    }
 }
