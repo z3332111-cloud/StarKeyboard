@@ -42,6 +42,72 @@ enum CrashTrail {
         return text
     }
 
+    /// 記憶體明細：整個程式的每一塊記憶體照用途加起來（改過的＋被壓縮的才算用掉）。
+    /// 我們自己數得到的圖只是一部分，這個連系統替我們留著的也看得到。要一塊一塊問，在背景做
+    static func regions() -> String {
+        var address: vm_address_t = 0, depth: natural_t = 0
+        var sum: [UInt32: Double] = [:]
+        let page = Double(vm_kernel_page_size) / 1_048_576
+        for _ in 0..<20_000 {
+            var size: vm_size_t = 0
+            var info = vm_region_submap_info_data_64_t()
+            var count = mach_msg_type_number_t(MemoryLayout<vm_region_submap_info_data_64_t>.size / MemoryLayout<natural_t>.size)
+            let result = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: Int32.self, capacity: Int(count)) {
+                    vm_region_recurse_64(mach_task_self_, &address, &size, &depth, $0, &count)
+                }
+            }
+            guard result == KERN_SUCCESS, size > 0 else { break }
+            if info.is_submap == 0 {
+                sum[info.user_tag, default: 0] += Double(info.pages_dirtied + info.pages_swapped_out) * page
+            }
+            let next = address.addingReportingOverflow(size)   // 系統共用的那一大塊（submap）整個跳過
+            guard !next.overflow else { break }
+            address = next.partialValue
+        }
+        // 用途編號照系統的 vm_statistics.h；不認得的寫編號
+        func name(_ tag: UInt32) -> String {
+            switch tag {
+            case 0: return "沒標"
+            case 1...9, 11, 12, 13: return "資料"
+            case 30: return "堆疊"
+            case 33, 60, 61: return "程式庫"
+            case 41: return "Foundation"
+            case 42, 54, 55, 58: return "繪圖"
+            case 50: return "字型"
+            case 51: return "圖層"
+            case 52: return "圖片"
+            case 57: return "畫布"
+            case 62: return "資料庫"
+            case 68: return "影像"
+            case 70: return "解圖"
+            case 88: return "畫面"
+            default: return "#\(tag)"
+            }
+        }
+        var named: [String: Double] = [:]
+        for (tag, mb) in sum { named[name(tag), default: 0] += mb }
+        return named.filter { $0.value >= 1 }.sorted { $0.value > $1.value }.prefix(9).map { "\($0.key) \(Int($0.value.rounded()))" }.joined(separator: "、")
+    }
+
+    private static let stages = StageLog(url: Storage.logs.appendingPathComponent("memory-stages.txt"))
+    /// 現在有幾個畫面、幾張背景照片（鍵盤畫面自己來改）
+    static var screenCount = 0, photoCount = 0
+
+    /// 做到哪一步、當時用了多少。載入大東西的前後各記一次；不要放在每個按鍵都會走的地方
+    static func stage(_ name: String) {
+        stages.add("\(clock.string(from: Date())) 程式\(screens.run) \(name)：共 \(Int(footprintMB()))、剩 \(Int(remainingMB()))、\(breakdown())、畫面 \(screenCount)、照片 \(photoCount)")
+    }
+
+    /// 比較花時間的明細，在背景算
+    static func detail(_ title: String, _ ours: String) {
+        DispatchQueue.global(qos: .utility).async {
+            let peak = vmInfo().map { Int(Double($0.ledger_phys_footprint_peak) / 1_048_576) } ?? 0
+            stages.add("\(clock.string(from: Date())) 程式\(screens.run) 明細（\(title)）：共 \(Int(footprintMB()))、最高 \(peak)、\(ours)；系統分類 \(regions())")
+        }
+    }
+    static var lastStages: [String] { stages.last(60) }
+
     static func footprintMB() -> Double { vmInfo().map { Double($0.phys_footprint) / 1_048_576 } ?? -1 }
 
     private static func vmInfo() -> task_vm_info_data_t? {
@@ -193,8 +259,10 @@ enum CrashTrail {
 
     /// 給使用者複製的當掉紀錄（沒有就是 nil）
     static var lastReport: String? {
-        let list = d.stringArray(forKey: lastKey) ?? [], events = screens.events
-        guard !list.isEmpty || !events.isEmpty else { return nil }
-        return ((list.isEmpty ? ["（沒有看到不正常的結束）"] : list) + ["—— 最近的鍵盤畫面 ——"] + events).joined(separator: "\n")
+        let list = d.stringArray(forKey: lastKey) ?? [], events = screens.events, details = lastStages
+        guard !list.isEmpty || !events.isEmpty || !details.isEmpty else { return nil }
+        return ((list.isEmpty ? ["（沒有看到不正常的結束）"] : list)
+            + (details.isEmpty ? [] : ["—— 每一步的記憶體（MB）——"] + details)
+            + ["—— 最近的鍵盤畫面 ——"] + events).joined(separator: "\n")
     }
 }

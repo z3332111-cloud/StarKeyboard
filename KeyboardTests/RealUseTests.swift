@@ -1,5 +1,6 @@
 import UIKit
 import XCTest
+import ImageIO
 
 /// 照真的用法用：夜肺主題＋背景照片＋chenyu 字體，iOS 同時留著好幾個畫面，換輸入框、換 App、開面板、打字混著來。
 /// 只在快速診斷（QUICK_DIAG）和長時間測試（SOAK_MINUTES）時跑，每一項都從剛啟動的程式開始
@@ -19,7 +20,7 @@ final class RealUseTests: XCTestCase {
     private func all<T>(_ type: T.Type, in v: UIView) -> [T] { ((v as? T).map { [$0] } ?? []) + v.subviews.flatMap { all(type, in: $0) } }
     private func now() -> Double { ProcessInfo.processInfo.systemUptime }
     private var window: UIWindow!
-    private var oldTheme = "", oldFont = "", oldPhoto = false, photos: [String] = []
+    private var oldTheme = "", oldFont = "", oldPhoto = false, oldSpace = "", photos: [String] = []
 
     override func setUpWithError() throws {
         try XCTSkipUnless(env["QUICK_DIAG"] == "1" || env["SOAK_MINUTES"] != nil, "只在診斷時跑")
@@ -29,7 +30,7 @@ final class RealUseTests: XCTestCase {
             .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("zhuyin.sqlite").path) }, "要用正式字典")
         KeyboardViewController.allowsRestart = false
         let fm = FileManager.default, settings = KeyboardSettings.shared
-        (oldTheme, oldFont, oldPhoto) = (settings.themeID, settings.fontID, settings.themePhoto)
+        (oldTheme, oldFont, oldPhoto, oldSpace) = (settings.themeID, settings.fontID, settings.themePhoto, settings.spaceStyle)
         let packs = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("docs/theme-packs")
         let themes = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("ThemePacks")
         try fm.createDirectory(at: themes, withIntermediateDirectories: true)
@@ -45,7 +46,15 @@ final class RealUseTests: XCTestCase {
             try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
             try fm.copyItem(at: font, to: to)
         }
-        if FontPacks.isReady("chenyu") { settings.fontID = "chenyu" } else { print("REAL 沒有 chenyu 字體，這次用系統字體") }
+        // 沒拿到、或讀了卻退回系統字，量到的記憶體就不算數：直接失敗，不要悄悄換成系統字體
+        XCTAssertTrue(FontPacks.isReady("chenyu"), "沒有 chenyu 字體，這次的數字不能用")
+        settings.fontID = "chenyu"
+        XCTAssertNotEqual(KeyFonts.font("chenyu", text: "ㄅ", size: 20).familyName, UIFont.rounded(20, .regular).familyName, "字體沒有真的載入")
+        // 空白鍵放自己的動圖（存的時候不縮，打開時最多 48 格）
+        try SpaceArt.save(gifData: try gif(frames: 60, side: 300))
+        settings.spaceStyle = "image"
+        XCTAssertGreaterThan(SpaceArt.image()?.images?.count ?? 0, 20, "空白鍵的動圖沒有載入")
+        SpaceArt.trim()
         // 手機拍的那種大照片，三張輪流
         let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -73,7 +82,9 @@ final class RealUseTests: XCTestCase {
     override func tearDown() {
         guard window != nil else { return }
         let settings = KeyboardSettings.shared
-        settings.themeID = oldTheme; settings.fontID = oldFont; settings.themePhoto = oldPhoto
+        settings.themeID = oldTheme; settings.fontID = oldFont; settings.themePhoto = oldPhoto; settings.spaceStyle = oldSpace
+        SpaceArt.clear()
+        CrashTrail.remainingForTest = nil
         for f in photos { if let i = settings.photos.firstIndex(where: { $0.file == f }) { settings.removePhoto(at: i) } }
         Boards.testDelay = 0
         CrashTrail.stuckForTest = nil
@@ -81,6 +92,23 @@ final class RealUseTests: XCTestCase {
         KeyboardViewController.allowsRestart = true
         window.isHidden = true
         window = nil
+    }
+
+    private func gif(frames: Int, side: CGFloat) throws -> Data {
+        let data = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(data, "com.compuserve.gif" as CFString, frames, nil))
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        for i in 0..<frames {
+            autoreleasepool {
+                let img = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { c in
+                    UIColor(hue: CGFloat(i) / CGFloat(frames), saturation: 0.7, brightness: 0.9, alpha: 1).setFill()
+                    c.cgContext.fillEllipse(in: CGRect(x: CGFloat(i), y: 20, width: side / 2, height: side / 2))
+                }
+                CGImageDestinationAddImage(dest, img.cgImage!, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.05]] as CFDictionary)
+            }
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return data as Data
     }
 
     private func show(_ vc: KeyboardViewController) {
@@ -217,6 +245,92 @@ final class RealUseTests: XCTestCase {
     }
     private final class PlainController: UIInputViewController {
         override func loadView() { view = PlainBoard(frame: .zero, inputViewStyle: .keyboard) }
+    }
+
+    /// 一打開就快滿了（真機紀錄：剩 17MB）：先用省記憶體的樣子，能打字、選字對、字不掉、大東西都不載；清出空間才換回來
+    func testOpeningWithAlmostNoRoom() {
+        let settings = KeyboardSettings.shared
+        let look = (settings.themeID, settings.fontID, settings.spaceStyle, settings.keyEffect)
+        let first = FullKeyboard()
+        show(first)
+        for _ in 0..<60 where !first.dictionaryReady { pump(0.5) }
+        for _ in 0..<20 where !first.holdsPhoto { pump(0.5) }
+        XCTAssertTrue(first.dictionaryReady); XCTAssertTrue(first.holdsPhoto, "平常要看得到照片")
+        XCTAssertGreaterThan(SpaceArt.megabytes, 1); XCTAssertGreaterThan(FoxLetterWatercolor.megabytes, 1)
+        var old = first
+        for left in [17.0, 24, 39, 55] {
+            let full = CrashTrail.footprintMB()
+            CrashTrail.remainingForTest = left
+            hide(old)
+            let decoded = KeyboardViewController.photoDecodes.all
+            let vc = FullKeyboard()
+            show(vc)
+            let note = "剩 \(Int(left))MB"
+            XCTAssertTrue(KeyboardViewController.lowLoad, note)
+            func nothingBig(_ when: String) {
+                XCTAssertFalse(vc.holdsPhoto, "\(note) \(when) 不能放照片")
+                XCTAssertEqual(SpaceArt.megabytes, 0, "\(note) \(when) 不能讀空白鍵圖")
+                XCTAssertEqual(FoxLetterWatercolor.megabytes, 0, "\(note) \(when) 不能讀鍵帽圖")
+                XCTAssertEqual(KeyFonts.count, 0, "\(note) \(when) 不能做自訂字體")
+                XCTAssertEqual(KeyboardViewController.photoDecodes.all, decoded, "\(note) \(when) 不能解照片")
+            }
+            nothingBig("剛打開")
+            for c in "ㄋㄧˇㄏㄠˇ" { press(vc, .zhuyin(c)) }
+            XCTAssertEqual(vc.typedReadings.count, 2, note)
+            pump(1)
+            press(vc, .returnKey)
+            pump(0.3)
+            XCTAssertEqual(vc.host.text, "你好", note)
+            // 打到一半不換樣子，字也不能不見
+            for c in "ㄇㄚ" { press(vc, .zhuyin(c)) }
+            for _ in 0..<3 { vc.checkMemoryNow(); pump(0.7) }
+            XCTAssertEqual(vc.typedReadings.count, 1, note)
+            nothingBig("打字中")
+            let after = CrashTrail.footprintMB()
+            print("REAL 快滿時打開 \(note) 原本=\(Int(full)) 省記憶體的樣子=\(Int(after)) " + CrashTrail.breakdown())
+            XCTAssertLessThan(after, full + 3, "\(note) 沒有降下來")
+            press(vc, .backspace); press(vc, .backspace)
+            if left < KeyboardViewController.enoughForLook {
+                pump(4)
+                XCTAssertTrue(KeyboardViewController.lowLoad, "\(note) 還不夠，不能換回來")
+                nothingBig("還不夠")
+                CrashTrail.remainingForTest = 110
+            }
+            for _ in 0..<24 where !vc.holdsPhoto { pump(0.5) }
+            XCTAssertFalse(KeyboardViewController.lowLoad, note)
+            XCTAssertTrue(vc.holdsPhoto, "\(note) 夠了要把照片放回來")
+            XCTAssertGreaterThan(SpaceArt.megabytes, 1, "\(note) 夠了要把空白鍵圖放回來")
+            XCTAssertEqual(vc.host.text, "你好", note)
+            old = vc
+        }
+        XCTAssertEqual(settings.themeID, look.0); XCTAssertEqual(settings.fontID, look.1)
+        XCTAssertEqual(settings.spaceStyle, look.2); XCTAssertEqual(settings.keyEffect, look.3)
+        hide(old)
+        pump(1)
+        for line in CrashTrail.lastStages.suffix(40) { print("REAL 每一步 \(line)") }
+        XCTAssertTrue(CrashTrail.lastStages.contains { $0.contains("背景清完") })
+        XCTAssertTrue(CrashTrail.lastStages.contains { $0.contains("系統分類") && $0.contains("資料") }, "明細要有系統分類")
+    }
+
+    /// 收起後被暫停，「重新開始」的檢查拖到下次打開才輪到：不能在打開的那一刻結束程式
+    func testALateCheckDoesNotRestart() {
+        KeyboardViewController.forgetParked()
+        var restarts = 0
+        KeyboardViewController.onRestart = { restarts += 1 }
+        KeyboardViewController.pretendHigh = true
+        KeyboardViewController.allowsRestart = true
+        defer {
+            KeyboardViewController.restartLateness = 2
+            KeyboardViewController.pretendHigh = false; KeyboardViewController.onRestart = nil; KeyboardViewController.allowsRestart = false
+        }
+        let vc = FullKeyboard()
+        show(vc); pump(3.5)
+        KeyboardViewController.restartLateness = -1   // 每次都算晚到
+        hide(vc); pump(7)
+        XCTAssertEqual(restarts, 0)
+        KeyboardViewController.restartLateness = 2
+        show(vc); pump(0.5); hide(vc); pump(7)
+        XCTAssertGreaterThan(restarts, 0, "準時輪到還是要做")
     }
 
     /// 記憶體偏高時的「自己重新開始」：任何畫面在顯示、或剛剛還在打字都不可以；還有沒送出的字也不可以，都送出、存好了才可以

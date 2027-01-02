@@ -17,6 +17,10 @@ enum FoxLetterWatercolor {
     }
     static var version = 0
 
+    /// 收起來、記憶體又偏高：全部放掉，下次打開再讀小圖
+    static func trim() { images = [:]; version += 1 }
+    static var megabytes: Double { images.values.reduce(0) { $0 + $1.megabytes } }
+
     static func image(_ name: String) -> UIImage? {
         if let image = images[name] { return image }
         let bundle = Bundle(for: FoxLetterArtworkView.self)

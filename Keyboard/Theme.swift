@@ -614,6 +614,22 @@ struct KeyboardStyle {
     var keyDepth: CGFloat = 1
     var barTranslucent = false
 
+    /// 記憶體快滿時先用的樣子：顏色照舊，不用下載的字體、插畫、特效和動畫
+    var light: KeyboardStyle {
+        var s = self
+        if isIllustrated {
+            // 換個編號就不會去讀這個主題的圖；只有顏色
+            s.theme = KeyboardTheme(id: "light-" + theme.id, name: theme.name, backgroundTop: theme.backgroundTop, backgroundBottom: theme.backgroundBottom,
+                                    key: theme.key, keyText: theme.keyText, specialKey: theme.specialKey, specialText: theme.specialText,
+                                    accent: theme.accent, accentText: theme.accentText, shadow: theme.shadow, decoration: "", isDark: theme.isDark)
+        }
+        s.fontID = KeyFont.system.rawValue
+        s.keyEffect = KeyEffect.none.rawValue
+        s.motion = KeyMotion.none.rawValue
+        s.finish = .flat
+        return s
+    }
+
     /// 選字膠囊：底色和上面字的顏色
     var candidatePill: (fill: UIColor, text: UIColor) {
         Self.pill(fill: candidateColor, text: candidateTextColor, theme: theme)
@@ -1072,6 +1088,7 @@ enum KeyFonts {
     static func trim() {
         instances.removeAll()
     }
+    static var count: Int { instances.count }
 
     /// 每個字體、每個字只檢查一次
     private static var drawable: [String: [Character: Bool]] = [:]
@@ -1125,6 +1142,8 @@ enum KeyFonts {
     private static func postScriptName(_ id: String) -> String? {
         if let n = names[id] { return n }
         guard let url = fontURL(id) else { return nil }
+        CrashTrail.stage("讀字體前")
+        defer { CrashTrail.stage("讀字體後") }
         if let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor],
            let name = descriptors.first.flatMap({ CTFontDescriptorCopyAttribute($0, kCTFontNameAttribute) as? String }) {
             var error: Unmanaged<CFError>?
@@ -1193,6 +1212,8 @@ enum SpaceArt {
     private static var gif: URL { dir.appendingPathComponent("space.gif") }
     static let maxBytes = 3 * 1024 * 1024
     private static var cache: (String, UIImage?)?
+    static func trim() { cache = nil }
+    static var megabytes: Double { cache?.1?.megabytes ?? 0 }
 
     static var hasImage: Bool { FileManager.default.fileExists(atPath: png.path) || FileManager.default.fileExists(atPath: gif.path) }
 
@@ -1240,6 +1261,8 @@ enum SpaceArt {
     static func image() -> UIImage? {
         let v = version
         if let c = cache, c.0 == v { return c.1 }
+        CrashTrail.stage("讀空白鍵圖前")
+        defer { CrashTrail.stage("讀空白鍵圖後") }
         var result: UIImage?
         if FileManager.default.fileExists(atPath: gif.path), let src = CGImageSourceCreateWithURL(gif as CFURL, nil) {
             // 每格都要放在記憶體裡：最多 48 格、128 像素（以前 80 格 160 像素，要 8MB）
@@ -1529,6 +1552,7 @@ final class KeyboardSettings {
     /// 照片的小縮圖（設定面板用）
     /// 設定裡的照片小圖：記在記憶體和小檔案裡，打開 ⚙、每改一個設定就不用再把每張大照片解開一次（以前照片多會卡好幾秒甚至閃退）
     private static let thumbCache = NSCache<NSString, UIImage>()
+    static func trimThumbs() { thumbCache.removeAllObjects() }
 
     func thumbnail(_ p: BgPhoto) -> UIImage? {
         if let hit = Self.thumbCache.object(forKey: p.file as NSString) { return hit }
@@ -1844,6 +1868,12 @@ final class KeyboardSettings {
 }
 
 enum Storage {
+    /// 除錯紀錄（只有步驟和大小）：手機鎖著時也要寫得進去，所以不放在受保護的資料夾
+    static let logs: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base
+    }()
     static let directory: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("StarKeyboard", isDirectory: true)
@@ -1879,6 +1909,11 @@ extension UIImage {
         return UIGraphicsImageRenderer(size: newSize, format: format).image { _ in
             draw(in: CGRect(origin: .zero, size: newSize))
         }
+    }
+
+    /// 解開後佔多少記憶體（動圖每一格都算）
+    var megabytes: Double {
+        (images ?? [self]).reduce(0) { $0 + Double(($1.cgImage?.bytesPerRow ?? 0) * ($1.cgImage?.height ?? 0)) } / 1_048_576
     }
 
     /// 直接讀成小圖，不先把整張解開。手機照片整張解開要 40～50MB，鍵盤只有 60MB 左右可以用，會直接閃退。

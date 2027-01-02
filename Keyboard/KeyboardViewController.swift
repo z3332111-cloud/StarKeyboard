@@ -187,7 +187,9 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     /// 快速翻譯：直接把輸入框裡的字換成翻譯（original 原文、current 現在輸入框裡的字）
     private var quick: (original: String, current: String)?
     private var lastReturnTitle = ""
-    private var backgroundImage: UIImage?
+    private var backgroundImage: UIImage? {
+        didSet { CrashTrail.photoCount += (backgroundImage == nil ? 0 : 1) - (oldValue == nil ? 0 : 1) }
+    }
     private var clipboardTimer: Timer?
     private var heightConstraint: NSLayoutConstraint?
     private let layoutDiagnostics = KeyboardLayoutDiagnostics()
@@ -224,7 +226,74 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     private var handwritingView: HandwritingView?
     private let toastLabel = UILabel()
 
-    private var style: KeyboardStyle { settings.style() }
+    private var style: KeyboardStyle { Self.lowLoad ? settings.style().light : settings.style() }
+
+    /// 一打開就快滿了：先用最省的樣子打字（系統字、沒有圖、不動），設定不改；真的清出空間才換回來
+    private(set) static var lowLoad = false
+    /// 清完、再量過了
+    private static var lowCleaned = false
+    private static var lowTold = false
+    /// 剩這麼多就把外觀換回來；照片再等一下、要更多才放
+    static let enoughForLook = 45.0, enoughForPhoto = 50.0
+
+    /// 建立畫面、讀任何大東西之前先看還剩多少。以前是邊清邊照常載入，清完之前就可能被系統關掉
+    private func checkRoomFirst() {
+        guard CrashTrail.remainingBelow(Self.lowRemainingMB) else { Self.lowLoad = false; return }
+        guard !Self.lowLoad else { return }   // 載入時剛看過
+        Self.lowLoad = true
+        dropPhoto()
+        for s in Self.screens.allObjects where s !== self && s.isViewLoaded && !s.viewIsShowing { s.releaseHidden() }
+        Self.releaseShared()
+        KeyFonts.trim()
+        URLCache.shared.removeAllCachedResponses()
+        CrashTrail.stage("快滿了，先用省記憶體的樣子")
+        cleanThenMeasure()
+    }
+
+    /// 引擎可能正在查字，要在背景等它查完才能清；清完才再量一次
+    private func cleanThenMeasure() {
+        Self.lowCleaned = false
+        trimEngines {
+            Self.lowCleaned = true
+            CrashTrail.stage("背景清完")
+            Self.noteMemoryDetail("一打開就偏高，清完")
+        }
+    }
+
+    /// 每秒看一次：清完了、夠了、手停下來了，才把原本的樣子換回來
+    private func restoreLook() {
+        guard Self.lowLoad, Self.lowCleaned, viewIsShowing else { return }
+        guard CrashTrail.remainingMB() >= Self.enoughForLook else {
+            if !Self.lowTold { Self.lowTold = true; toast("記憶體快滿了，先用簡單的樣子，打字不受影響") }
+            return
+        }
+        guard !isComposing, panelView == nil, CACurrentMediaTime() - lastKeyTime > 1.5 else { return }
+        Self.lowLoad = false
+        CrashTrail.stage("夠了，換回原本的樣子前")
+        applyStyle()
+        rebuildKeys()
+        refreshTopBar()
+        CrashTrail.stage("換回原本的樣子後")
+        // 照片、字表、聲音下一秒再看一次才放
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.viewIsShowing, !Self.lowLoad, !CrashTrail.remainingBelow(Self.enoughForPhoto) else { return }
+            self.loadGlideWords()
+            self.prepareKeySound()
+            self.refreshCat()
+            self.loadBackground(inBackground: true)
+        }
+    }
+
+    private func dropPhoto() {
+        photoLoading = false
+        photoGeneration += 1
+        photoTicket.cancel()
+        backgroundImage = nil
+        backgroundImageView.image = nil
+        loadedPhoto = nil
+        skippedPhoto = true
+        glassKey = ""
+    }
 
     /// 注音或日文正在組字
     private var isComposing: Bool { composer.isComposing || !kanaBuffer.isEmpty || !pinyinBuffer.isEmpty }
@@ -303,6 +372,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     deinit {
         if counted {
             Self.alive -= 1
+            CrashTrail.screenCount = Self.alive
+            if backgroundImage != nil { CrashTrail.photoCount -= 1 }
             CrashTrail.screens.released(screenID)
         }
         // 就算系統還抓著底板，裡面的按鍵、圖片也要跟著放掉
@@ -370,6 +441,9 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         Self.alive += 1
         Self.screens.add(self)
         Self.lastLoad = CACurrentMediaTime()
+        CrashTrail.screenCount = Self.alive
+        CrashTrail.stage("建立畫面前")
+        checkRoomFirst()
         CrashTrail.screens.note("畫面\(screenID) 載入（\(Int(CrashTrail.footprintMB()))MB，畫面 \(Self.alive) 個、底板 \(Self.aliveBoards) 個）")
         guardFoxLaunch()
         listenToHost()
@@ -440,6 +514,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         applyStyle()
         rebuildKeys()
         refreshTopBar()
+        CrashTrail.stage("建立畫面後")
         preloadDictionary()
     }
 
@@ -495,6 +570,9 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             }
         }
         appearedAt = CACurrentMediaTime()
+        Self.opens += 1
+        CrashTrail.stage("第 \(Self.opens) 次打開")
+        checkRoomFirst()
         Boards.newSession()
         isLight = false
         if engine == nil { preloadDictionary() }   // 之前沒載成功的再試；正在載的不會重複載
@@ -513,14 +591,13 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         if others > 0 {
             CrashTrail.mark("其他畫面 \(others) 個：這次放掉 \(lightened) 個、還掛在畫面上 \(inWindow) 個")
         }
-        // 一打開就已經用很多記憶體（前一個鍵盤畫面還沒放掉）：先丟掉可以重讀的暫存，不要等到被系統關掉
-        if Self.memoryIsHigh {
-            // 在背景清：引擎正在查字時要等它查完，不能讓打開鍵盤等
-            let engines = [engine, pinyinEngineStore?.engine].compactMap { $0 }
-            candidateQueue.async { engines.forEach { $0.trimCaches() } }
+        if Self.lowLoad {
+            CrashTrail.mark("記憶體偏高，先清暫存、先用省記憶體的樣子（\(CrashTrail.breakdown())）")
+            cleanThenMeasure()   // 上面又放掉了舊畫面，再清一次才量得準
+        } else if Self.memoryIsHigh {
+            // 系統沒說還剩多少，只知道用得偏多：照常顯示，在背景清
+            trimEngines()
             URLCache.shared.removeAllCachedResponses()
-            CrashTrail.giveBackFreed()
-            CrashTrail.mark("記憶體偏高，先清暫存（\(CrashTrail.breakdown())）")
         }
         layoutDiagnostics.record("viewWillAppear.beforeUpdates", force: true)
         loadGlideWords()
@@ -549,6 +626,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         laidOutSinceAppear = false
         sameField(.appeared)
         CrashTrail.mark("準備好了")
+        CrashTrail.stage("準備好了")
     }
 
     /// 出現後第一次排版（當掉紀錄用：知道是排版前還是排版後出事）
@@ -948,6 +1026,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         let left = CrashTrail.remainingMB()
         guard left > 0 else { return }
         CrashTrail.screens.remaining(left)
+        restoreLook()
         // 三段：剩不到 60 先清可以重算的，不到 40 再拿掉照片，不到 25 關掉面板裡的圖。打字中絕不自己結束程式
         if left > 70 { easedMemory = false }
         if left > 35 { easedPanel = false }
@@ -960,6 +1039,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             URLCache.shared.removeAllCachedResponses()
             CrashTrail.giveBackFreed()
             CrashTrail.screens.note("使用中記憶體只剩 \(Int(left))MB，先清暫存（\(CrashTrail.breakdown())）")
+            Self.noteMemoryDetail("使用中變少")
         }
         let now = CrashTrail.remainingMB()
         if now < 25, !easedPanel {
@@ -969,14 +1049,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             KeyFonts.trim()
         }
         if now < 40, backgroundImage != nil || photoLoading {
-            photoLoading = false
-            photoGeneration += 1
-            photoTicket.cancel()
-            backgroundImage = nil
-            backgroundImageView.image = nil
-            loadedPhoto = nil
-            skippedPhoto = true
-            glassKey = ""
+            dropPhoto()
             updateGlass()
             CrashTrail.screens.note("使用中記憶體只剩 \(Int(CrashTrail.remainingMB()))MB，先拿掉背景照片")
         }
@@ -1071,23 +1144,60 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     private func didHide() {
         let before = CrashTrail.footprintMB()
+        CrashTrail.stage("收起，清之前")
         releaseHidden()
         // 選字的暫存、做好的字體：下次打開再做，收起來時不要一直佔著
         KeyFonts.trim()
         let id = screenID
+        hiddenAt = CACurrentMediaTime()
+        let high = Self.memoryIsHigh
+        if high, !Self.screens.allObjects.contains(where: { $0.viewIsShowing }) { Self.releaseShared() }
         trimEngines {
             CrashTrail.screens.note("畫面\(id) 收好了：放掉前 \(Int(before))MB、放掉後 \(Int(CrashTrail.footprintMB()))MB，還剩 \(Int(CrashTrail.remainingMB()))MB")
+            CrashTrail.stage("收起，背景清完")
+            if high { Self.noteMemoryDetail("收起並放掉後") }
         }
         CrashTrail.mark("收起後放掉照片和按鍵（畫面 \(Self.alive) 個，本來 \(Int(before))MB；\(CrashTrail.breakdown())）")
         // 5 秒後看一次，20 秒後再看一次（剛收起來時 iOS 有時還在收尾）。
         // 已經很高（剩不到 40MB）：1 秒後就看，下一次打開很可能撐不住
-        let urgent = CrashTrail.remainingBelow(Self.urgentRemainingMB)
-        for delay in (urgent ? [1.0] : []) + [5.0, 20.0] {
+        for delay in (Self.memoryIsUrgent ? [1.0, 2.5] : []) + [5.0, 20.0] {
+            let due = Date().addingTimeInterval(delay)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                self?.restartIfHeavy()
+                self?.restartIfHeavy(due: due)
             }
         }
-        if Self.memoryIsHigh { Self.stayAwake(seconds: 6) }
+        if high { Self.stayAwake(seconds: 6) }
+    }
+    private var hiddenAt: CFTimeInterval = 0
+
+    /// 大家共用、可以重讀的圖。記憶體偏高而且全部都收起來了才放：平常留著，下次打開不用等
+    private static func releaseShared() {
+        FoxLetterWatercolor.trim()
+        SpaceArt.trim()
+        KeyboardSettings.trimThumbs()
+        if GlassBackdrop.image != nil { GlassBackdrop.image = nil; GlassBackdrop.version += 1 }
+    }
+
+    private static let startedAt = Date()
+    private static var opens = 0
+    /// 我們自己數得到的：照片、鍵帽圖、空白鍵圖、畫面上的圖層（每個畫面、每張圖只算一次）
+    private static func noteMemoryDetail(_ title: String) {
+        var photos = 0.0, layers = 0, pixels = 0.0
+        var seen = Set<ObjectIdentifier>()
+        func add(_ layer: CALayer) {
+            layers += 1
+            if let c = layer.contents as AnyObject?, seen.insert(ObjectIdentifier(c)).inserted {
+                if CFGetTypeID(c) == CGImage.typeID { let i = c as! CGImage; pixels += Double(i.bytesPerRow * i.height) }
+                else { pixels += Double(layer.bounds.width * layer.bounds.height * layer.contentsScale * layer.contentsScale) * 4 }
+            }
+            layer.sublayers?.forEach(add)
+        }
+        for s in screens.allObjects {
+            photos += s.backgroundImage?.megabytes ?? 0
+            if let v = s.viewIfLoaded { add(v.layer) }
+        }
+        let f = { (x: Double) in String(format: "%.1f", x) }
+        CrashTrail.detail(title, "第 \(opens) 次打開、程式開了 \(Int(Date().timeIntervalSince(startedAt) / 60)) 分、畫面 \(alive)、底板 \(aliveBoards)、照片 \(f(photos))、鍵帽圖 \(f(FoxLetterWatercolor.megabytes))、空白鍵圖 \(f(SpaceArt.megabytes))、圖層 \(layers) 個 \(f(pixels / 1_048_576))、字體 \(KeyFonts.count) 份")
     }
 
     /// 收起來後 iOS 常常馬上把鍵盤暫停，上面的 5 秒永遠走不完，記憶體就一直留著
@@ -1099,6 +1209,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { done.signal() }
         ProcessInfo.processInfo.performExpiringActivity(withReason: "nuonuo.release-memory") { expired in
+            // 真機上系統到底給不給時間，只有紀錄看得出來
+            CrashTrail.screens.note(expired ? "收起後系統不給時間了" : "收起後系統答應多等一下")
             if expired {
                 done.signal()
             } else {
@@ -1114,8 +1226,17 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     /// 收起來 5 秒後記憶體還是很高（字體、字典、系統的暫存一天下來越積越多，紀錄看過 158MB）：
     /// 趁沒人在用的時候讓鍵盤自己重新開始，下次打開是乾淨的（大約 20MB），不要等到打字打到一半被系統關掉。
     /// 只在完全沒有畫面在顯示、也沒有在加貼圖時做
-    private func restartIfHeavy() {
+    private func restartIfHeavy(due: Date) {
         guard !viewIsShowing, Self.allowsRestart else { return }
+        // 收起後鍵盤常常馬上被系統暫停，這個檢查就會拖到「下次打開的那一刻」才輪到，
+        // 這時候結束，使用者看到的就是一打開就消失。晚到就不做，等下次收起來
+        func late() -> Bool {
+            let seconds = Date().timeIntervalSince(due)
+            guard abs(seconds) > Self.restartLateness else { return false }
+            CrashTrail.mark("重新開始的檢查晚了 \(Int(seconds)) 秒才輪到，這次不做")
+            return true
+        }
+        guard !late() else { return }
         let mb = CrashTrail.footprintMB()
         // 以前只看「超過 100MB」：紀錄裡有支手機收起來一直 95～100MB 都沒重新開始，打開到 102MB 就被系統關掉。
         // 現在超過 70MB（剛開始大約 20～30MB），或是離被關掉剩不到 60MB，就趁收起來時重新開始
@@ -1132,7 +1253,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             let saved = models.allSatisfy { $0.flushAndCheck() }
             DispatchQueue.main.async {
                 Self.checkingRestart = false
-                guard Self.allowsRestart else { return }
+                guard Self.allowsRestart, !late() else { return }
                 // 等的時候可能又打開、又打了字：再看一次
                 if let reason = saved ? self.whyNotRestart() : "選過的字還沒存好" {
                     CrashTrail.mark("記憶體 \(Int(mb))MB 偏高，但\(reason)，先不重新開始")
@@ -1143,6 +1264,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         }
     }
     private static var checkingRestart = false
+    static var restartLateness = 2.0
 
     private func whyNotRestart() -> String? {
         // 以前還多看「畫面還掛在視窗上」就不重新開始：但 iOS 收起來的畫面常常還掛著，
@@ -1151,7 +1273,9 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         if !Self.downloading.isEmpty { reason = "還在下載" }
         if CACurrentMediaTime() - Self.lastLoad < 3 { reason = "剛打開新畫面" }
         // 打字才是最確定「還在用」的證據，不管畫面自己怎麼說
-        if Self.screens.allObjects.contains(where: { CACurrentMediaTime() - $0.lastKeyTime < 5 }) { reason = "剛剛還在打字" }
+        // （畫面說收起了，之後卻還有按鍵：其實還在用）。快滿的時候不能等 5 秒，系統常常不給那麼久
+        let quiet = Self.memoryIsUrgent ? 0.8 : 5.0
+        if Self.screens.allObjects.contains(where: { $0.lastKeyTime > $0.hiddenAt || CACurrentMediaTime() - $0.lastKeyTime < quiet }) { reason = "剛剛還在打字" }
         for s in Self.screens.allObjects {
             if s.viewIsShowing { reason = "有畫面正在顯示" }
             if s.stickerBatchRunning { reason = "正在加貼圖" }
@@ -1181,6 +1305,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         let left = CrashTrail.remainingMB()
         return left > 0 ? left < lowRemainingMB : CrashTrail.footprintMB() > heavyMB
     }
+    private static var memoryIsUrgent: Bool { CrashTrail.remainingBelow(urgentRemainingMB) }
     /// 不知道還剩多少時，用了這麼多就算偏高（剛開始大約 20～30MB）
     static let heavyMB = 70.0
     /// 離系統把鍵盤關掉剩不到這麼多，就算偏高
@@ -2130,7 +2255,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     /// 打開鍵盤、改設定時：該出現就把圖讀進來，關掉就放掉
     private func refreshCat() {
-        let wanted = settings.walker
+        let wanted = Self.lowLoad ? nil : settings.walker
         if wanted != catView.kind { catView.setArt(wanted.flatMap { WalkerArt.load($0) }) }
         updateCat(animated: false)
     }
@@ -2561,7 +2686,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     // MARK: - 英文滑行輸入
 
     private func loadGlideWords() {
-        guard glide == nil, !glideLoading, let url = Self.resource("glide_words", "txt") else { return }
+        guard !Self.lowLoad, glide == nil, !glideLoading, let url = Self.resource("glide_words", "txt") else { return }
         glideLoading = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let decoder = (try? String(contentsOf: url, encoding: .utf8)).map { GlideDecoder(text: $0) }
@@ -3793,7 +3918,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         let need = url.map { backgroundMaxSide(url: $0) } ?? 0
         // 記憶體快滿了：解開照片會突然多用十幾 MB，鍵盤會馬上被系統關掉。這次先不放照片，能打字比較重要；
         // 收起來後鍵盤會重新開始，下次打開照片就回來
-        if url != nil, backgroundImage == nil, CrashTrail.remainingBelow(Self.photoNeedsMB) {
+        if url != nil, backgroundImage == nil, Self.lowLoad || CrashTrail.remainingBelow(Self.photoNeedsMB) {
             if !skippedPhoto { CrashTrail.mark("記憶體快滿了，這次先不放背景照片") }
             skippedPhoto = true
             return
@@ -3824,6 +3949,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             // 排隊時鍵盤已經收起來、或換了別張：不要再解開（每張要十幾 MB）
             let stale = ticket.cancelled
             if stale { return }
+            if !tight { CrashTrail.stage("解開照片前") }
             let image = tight ? nil : autoreleasepool { UIImage.downsampled(url: url, maxSide: need) }
             DispatchQueue.main.async { Self.photoDecodes.all += 1; if stale { Self.photoDecodes.stale += 1 } }
             DispatchQueue.main.async {
@@ -3838,6 +3964,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
                 }
                 self.backgroundImage = image
                 CrashTrail.mark("照片讀好了（\(Int(need))）")
+                CrashTrail.stage("照片讀好後")
                 // 鍵盤已經收起來就不放上去（收起來時會放掉照片）
                 if self.viewIsShowing { self.showBackgroundImage() } else { self.backgroundImage = nil; self.loadedPhoto = nil }
             }
@@ -4152,7 +4279,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     private var spaceTitle: String {
         switch settings.spaceStyle {
         // 圖片：按鍵自己畫圖，這裡的字只用來讓換圖時按鍵重畫（看不到）
-        case "image" where SpaceArt.hasImage: return KeySpec.spaceArtMark + SpaceArt.version
+        case "image" where SpaceArt.hasImage && !Self.lowLoad: return KeySpec.spaceArtMark + SpaceArt.version
         case "emoji": return settings.spaceEmoji
         case "text": return mode.title
         default:
@@ -4317,7 +4444,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     }
 
     private func prepareKeySound() {
-        guard hasFullAccess, settings.keySound,
+        guard !Self.lowLoad, hasFullAccess, settings.keySound,
               let sound = KeySound(rawValue: settings.keySoundStyle) else { return }
         if !SoundPacks.isReady(sound) {
             downloadSound(sound)
@@ -4604,6 +4731,7 @@ private final class SharedEngines {
                 }
                 return
             }
+            CrashTrail.stage("讀字典前")
             let index = PhraseIndex.load(from: db)
             let zhuyinUser = UserPhraseModel(fileURL: Storage.url("learned.json"), asynchronousWrites: true)
             let zhuyin = ZhuyinEngine(db: db, userModel: zhuyinUser, sharedIndex: index)
@@ -4614,6 +4742,7 @@ private final class SharedEngines {
                                        radicals: Radicals.load(from: db), prefixes: zhuyin.syllablePrefixes(),
                                        fullSyllables: zhuyin.completeSyllables(), learning: [zhuyinUser, pinyinUser],
                                        emoji: KeyboardViewController.resource("emoji_zh", "txt").flatMap { EmojiSearch(url: $0) })
+            CrashTrail.stage("讀字典後")
             DispatchQueue.main.async {
                 loaded = shared
                 loading = false
