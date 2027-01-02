@@ -379,8 +379,25 @@ final class RealUseTests: XCTestCase {
         for c in "ㄋㄧˇ" { press(b, .zhuyin(c)) }
         pump(0.5); press(b, .returnKey); pump(0.5)
         XCTAssertEqual(b.host.text, "你")
-        hide(b); pump(0.95)
-        XCTAssertGreaterThan(restarts, 0, "收起來不到 1 秒也要清")
+        // 同一時間量這台機器繞一圈要多久：低優先權、一般優先權各從半秒後開始，和鍵盤自己的檢查一樣
+        let began = CACurrentMediaTime()
+        func since() -> Int { Int((CACurrentMediaTime() - began) * 1000) }
+        var restartAt: Int?, hops: [String] = []
+        KeyboardViewController.onRestart = { restarts += 1; if restartAt == nil { restartAt = since() } }
+        for (name, qos) in [("低", DispatchQoS.QoSClass.utility), ("一般", .userInitiated)] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                let start = since()
+                DispatchQueue.global(qos: qos).async { let back = since(); DispatchQueue.main.async { hops.append("\(name)優先權 輪到 \(start)、背景 \(back)、回來 \(since())") } }
+            }
+        }
+        hide(b)
+        let hidden = since()
+        pump(0.95)
+        let inTime = restarts
+        if inTime == 0 { pump(6) }
+        print("REAL 收起後重新開始 收起花了 \(hidden)ms 重新開始在 \(restartAt.map { "\($0)ms" } ?? "沒有") \(hops)")
+        if inTime == 0 { for e in (UserDefaults.standard.stringArray(forKey: "crashTrail") ?? []).suffix(14) + CrashTrail.screens.events.suffix(8) { print("REAL 收起後重新開始 紀錄 \(e)") } }
+        XCTAssertGreaterThan(inTime, 0, "收起來不到 1 秒也要清")
     }
 
     /// 這個程式現在開著哪些資料庫檔；連結數 0 表示檔案在開著的時候被刪掉或換掉了
