@@ -383,6 +383,41 @@ final class RealUseTests: XCTestCase {
         XCTAssertGreaterThan(restarts, 0, "收起來不到 1 秒也要清")
     }
 
+    /// 收起約半秒又打開、換輸入框時還有沒送出的字、存檔還在進行：不能在畫面出現時結束，字都要在
+    func testReopeningAroundTheRestart() {
+        KeyboardViewController.forgetParked()
+        var restarts = 0, wrong = 0
+        let a = FullKeyboard(), b = FullKeyboard()
+        KeyboardViewController.onRestart = { restarts += 1; if a.showingNow || b.showingNow { wrong += 1 } }
+        KeyboardViewController.allowsRestart = true
+        CrashTrail.remainingForTest = 20
+        defer { CrashTrail.remainingForTest = nil; KeyboardViewController.onRestart = nil; KeyboardViewController.allowsRestart = false; KeyboardViewController.forgetParked() }
+        show(a)
+        for _ in 0..<60 where !a.dictionaryReady { pump(0.5) }
+        pump(3.5)
+        XCTAssertTrue(KeyboardViewController.lowLoad)
+        var text = ""
+        for gap in [0.1, 0.3, 0.4, 0.45, 0.5, 0.55, 0.6, 0.8] {
+            // 剛送出就收起來：選過的字正在存
+            for c in "ㄋㄧˇ" { press(a, .zhuyin(c)) }
+            pump(0.3); press(a, .returnKey); text += "你"
+            pump(0.45)
+            let before = restarts
+            hide(a); pump(gap); show(a); pump(0.7)
+            print("REAL 收起 \(gap) 秒再打開 重新開始=\(restarts - before) 出現時結束=\(wrong)")
+            if gap < 0.45 { XCTAssertEqual(restarts, before, "\(gap) 秒就打開，還沒輪到") }
+            XCTAssertEqual(a.host.text, text, "\(gap)")
+        }
+        XCTAssertEqual(wrong, 0, "畫面已經出現就不能結束")
+        // 還有沒送出的字：換輸入框慢了 0.8 秒也不能結束
+        let before = restarts
+        for c in "ㄏㄠˇ" { press(a, .zhuyin(c)) }
+        hide(a); pump(0.8); show(b); pump(1)
+        XCTAssertEqual(restarts, before, "還有沒送出的字")
+        XCTAssertTrue(KeyboardViewController.parkedCount > 0 || !a.typedReadings.isEmpty || !b.typedReadings.isEmpty, "沒送出的字要留著")
+        hide(b)
+    }
+
     /// 記憶體偏高時的「自己重新開始」：任何畫面在顯示、或剛剛還在打字都不可以；還有沒送出的字也不可以，都送出、存好了才可以
     func testNeverRestartsWhileAScreenIsShowing() {
         KeyboardViewController.forgetParked()
