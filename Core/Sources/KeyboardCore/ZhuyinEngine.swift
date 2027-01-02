@@ -295,7 +295,7 @@ final class ZhuyinEngine {
         }
         let result = list.map { $0.1 }
         // 快取要有上限：打字打久了會越存越多，iPhone 鍵盤記憶體很少會被系統關掉
-        if cache.count >= 256 { cache.removeAll() }
+        if cache.count >= 1024 { cache.removeAll() }
         cache[key] = result
         return result
     }
@@ -350,7 +350,7 @@ final class ZhuyinEngine {
             return $0.1.score != $1.1.score ? $0.1.score > $1.1.score : $0.0 < $1.0
         }
         let result = list.map { $0.1 }
-        if fuzzyCache.count >= 128 { fuzzyCache.removeAll() }
+        if fuzzyCache.count >= 512 { fuzzyCache.removeAll() }
         fuzzyCache[key] = result
         return result
     }
@@ -1251,12 +1251,24 @@ final class ZhuyinEngine {
             return [r.hasSuffix("~") ? String(r.dropLast()) : r]
         }
         guard !used.isEmpty, used.count == text.count, used.count <= Self.maxPhraseLength else { return }
+        let trims = userModel.trimmed
         userModel.record(reading: used.joined(separator: "-"), phrase: text, tier: tier)
         clearSegmentations()
         contextCache.removeAll()
-        cache.removeAll()
-        fuzzyCache.removeAll()
-        alternativeCache.removeAll()
+        // 學一個詞只會影響一樣多字的讀音：其他的留著，很長的句子從中間選字才不用整句重查。
+        // 拼音的長詞要看單字學過沒有、舊詞被擠掉時什麼都可能變，這兩種全部清掉
+        if column == "plain" || userModel.trimmed != trims {
+            cache.removeAll()
+            fuzzyCache.removeAll()
+        } else {
+            func affected(_ key: String) -> Bool {
+                key.contains("~") || key.utf8.reduce(1) { $0 + ($1 == UInt8(ascii: "-") ? 1 : 0) } == used.count
+            }
+            cache = cache.filter { !affected($0.key) }
+            fuzzyCache = fuzzyCache.filter { !affected($0.key) }
+        }
+        // 「這個音有沒有字」只有學到字典沒有的音才會變
+        if column == "plain" || used.count == 1 && lookup(used[0]).isEmpty { alternativeCache.removeAll() }
     }
 
     /// 記憶體快不夠時：丟掉查過的暫存（之後要用再重查，不會壞）
@@ -1781,6 +1793,9 @@ final class UserPhraseModel {
         save()
     }
 
+    /// 擠掉舊詞的次數：變了就表示別的詞也可能跟著變
+    private(set) var trimmed = 0
+
     private func trim() {
         var entries: [(reading: String, phrase: String, count: Int, when: Int)] = []
         for (reading, phrases) in counts where !reading.isEmpty {
@@ -1789,6 +1804,7 @@ final class UserPhraseModel {
             }
         }
         guard entries.count > entryLimit else { return }
+        trimmed += 1
         func level(_ e: (reading: String, phrase: String, count: Int, when: Int)) -> Tier { tier(e.reading, e.phrase) }
         entries.sort { a, b in
             let la = level(a), lb = level(b)

@@ -118,6 +118,16 @@ extension StressTests {
             }
             i += 1
         }
+        // 一段一段從前面選字（每選一次就學一次）：剩下的句子重新算要多久
+        var picks: [Double] = []
+        while s.composer.readings.count > 40, picks.count < 12 {
+            _ = s.pick(min(1, s.candidates.count - 1), learn: true)
+            let t = ProcessInfo.processInfo.systemUptime
+            s.refresh(context: "")
+            picks.append((ProcessInfo.processInfo.systemUptime - t) * 1000)
+        }
+        let sorted = picks.sorted()
+        print(String(format: "STRESS pick in long sentence n=%d p50=%.0fms max=%.0fms", picks.count, sorted.isEmpty ? 0 : sorted[sorted.count / 2], sorted.last ?? 0))
         for (g, v) in groups.sorted(by: { $0.key < $1.key }) {
             let x = v.sorted()
             XCTAssertLessThan(x[x.count / 2], 1000, "句子長到 \(g * 10) 個字時跟不上打字")
@@ -156,5 +166,30 @@ extension StressTests {
             XCTAssertEqual(warm.commitAll(), cold.commitAll())
         }
         XCTAssertGreaterThan(steps, 60)
+        // 長句一段一段選字、邊選邊學：留著沒受影響的暫存，結果要和全部清掉重算一樣
+        for keys in ["ㄨㄛˇㄇㄣ˙ㄐㄧㄣㄊㄧㄢㄨㄢˇㄕㄤˋㄑㄩˋㄔㄈㄢˋ", "ㄨㄛㄕㄨㄛㄉㄜㄕㄨㄎㄜㄋㄞㄏㄜㄅㄨㄏㄠㄏㄜ", "ㄇㄍㄒㄋㄏㄨㄇ"] {
+            for c in keys {
+                now += 0.15
+                _ = warm.type(c)
+                _ = cold.type(c)
+                warm.refresh(context: "")
+            }
+            cold.refresh(context: "")
+            var n = 0
+            while warm.composer.isComposing, n < 20 {
+                // 挑短的（一、兩個字），才會一直從中間接著算
+                guard let i = warm.candidates.firstIndex(where: { $0.span <= 1 + n % 2 }) ?? warm.candidates.indices.last else { break }
+                let x = warm.pick(i, learn: true), y = cold.pick(i, learn: true)
+                XCTAssertEqual(x, y)
+                coldEngine.trimCaches()
+                warm.refresh(context: x)
+                cold.refresh(context: y)
+                XCTAssertEqual(warm.candidates.map { $0.text }, cold.candidates.map { $0.text }, "\(keys) 第 \(n) 次選字後")
+                n += 1
+            }
+            _ = warm.commitAll()
+            _ = cold.commitAll()
+            XCTAssertGreaterThan(n, 1)
+        }
     }
 }

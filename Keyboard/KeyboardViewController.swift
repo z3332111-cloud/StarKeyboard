@@ -234,6 +234,7 @@ final class KeyboardViewController: UIInputViewController {
     var dictionaryReady: Bool { zhuyinEngineStore != nil }
     var candidateCount: Int { candidates.count }
     var panelIsOpen: Bool { panelView != nil }
+    var openPanelView: UIView? { panelView }
     /// 所有還活著的鍵盤畫面（不會讓它們多活）。當掉紀錄看過 iOS 留著 6 個、158MB：
     /// 新的畫面出現時，叫其他沒在顯示的畫面把大東西都放掉
     private static let screens = NSHashTable<KeyboardViewController>.weakObjects()

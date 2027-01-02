@@ -595,6 +595,11 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         return row
     }
 
+    private static let thumbTag = 71
+    private static func thumbs(in row: UIStackView) -> [UIButton] {
+        row.arrangedSubviews.compactMap { $0.tag == thumbTag ? $0 as? UIButton : nil }
+    }
+
     /// 背景照片的縮圖：點一下換成那張，選中的有框；右邊的 ✕ 拿掉目前這張
     private func photoRow() -> UIView {
         let scroll = UIScrollView()
@@ -613,11 +618,12 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
             row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             row.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
         ])
-        var thumbs: [UIButton] = []
-        func paint() {
+        // 閉包掛在這一排裡面的按鈕上：要用的時候再從這一排拿按鈕，不能抓著按鈕，不然面板關掉也放不掉
+        let paint: () -> Void = { [weak self, weak row] in
+            guard let self = self, let row = row else { return }
             let n = self.settings.photos.count
             let cur = n == 0 ? -1 : ((self.settings.photoIndex % n) + n) % n
-            for (i, b) in thumbs.enumerated() {
+            for (i, b) in Self.thumbs(in: row).enumerated() {
                 b.layer.borderWidth = i == cur ? 3 : 0
                 b.layer.borderColor = self.style.theme.accent.cgColor
             }
@@ -632,13 +638,13 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
             b.clipsToBounds = true
             b.widthAnchor.constraint(equalToConstant: 56).isActive = true
             b.heightAnchor.constraint(equalToConstant: 56).isActive = true
-            b.addAction(UIAction { [weak self, weak b] _ in
-                guard let self = self, let b = b, let i = thumbs.firstIndex(of: b) else { return }
+            b.tag = Self.thumbTag
+            b.addAction(UIAction { [weak self, weak b, weak row] _ in
+                guard let self = self, let b = b, let row = row, let i = Self.thumbs(in: row).firstIndex(of: b) else { return }
                 self.settings.photoIndex = i
                 paint()
                 self.onChange?()
             }, for: .touchUpInside)
-            thumbs.append(b)
             row.addArrangedSubview(b)
         }
         let remove = UIButton(type: .system)
@@ -648,13 +654,14 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         remove.backgroundColor = style.theme.specialKey
         remove.layer.cornerRadius = 12
         remove.contentEdgeInsets = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-        remove.addAction(UIAction { [weak self] _ in
-            guard let self = self else { return }
+        remove.addAction(UIAction { [weak self, weak row] _ in
+            guard let self = self, let row = row else { return }
             let n = self.settings.photos.count
             guard n > 0 else { return }
             let cur = ((self.settings.photoIndex % n) + n) % n
             self.settings.removePhoto(at: cur)
-            thumbs.remove(at: cur).removeFromSuperview()
+            let all = Self.thumbs(in: row)
+            if all.indices.contains(cur) { all[cur].removeFromSuperview() }
             paint()
             self.onChange?()
         }, for: .touchUpInside)
@@ -680,12 +687,14 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
             row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             row.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
         ])
-        var buttons: [UIButton] = []
-        func paint(_ sel: Int) {
-            for (j, b) in buttons.enumerated() {
+        // 閉包掛在這一排的按鈕上：從這一排拿按鈕，不能抓著按鈕，不然面板關掉也放不掉（每開一次設定就多佔一份）
+        let theme = style.theme
+        let paint: (Int) -> Void = { [weak row] sel in
+            for (j, v) in (row?.arrangedSubviews ?? []).enumerated() {
+                guard let b = v as? UIButton else { continue }
                 let on = j == sel
-                b.backgroundColor = on ? self.style.theme.accent : self.style.theme.key.withAlphaComponent(0.6)
-                b.setTitleColor(on ? self.style.theme.accentText : self.style.theme.keyText, for: .normal)
+                b.backgroundColor = on ? theme.accent : theme.key.withAlphaComponent(0.6)
+                b.setTitleColor(on ? theme.accentText : theme.keyText, for: .normal)
                 b.titleLabel?.font = .rounded(14, on ? .bold : .regular)
             }
         }
@@ -698,7 +707,6 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
                 paint(i)
                 onSelect(i)
             }, for: .touchUpInside)
-            buttons.append(b)
             row.addArrangedSubview(b)
         }
         paint(selected)
@@ -901,7 +909,8 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
             preview.widthAnchor.constraint(equalToConstant: 150),
         ])
         column.addArrangedSubview(previewBox)
-        func paintPreview() {
+        let paintPreview: () -> Void = { [weak preview] in
+            guard let preview = preview else { return }
             let pill = current()
             if target == .keyText {
                 preview.backgroundColor = theme.key
@@ -922,17 +931,21 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         let hueRow = gradientSlider("色相", value: Float(hue))
         let satRow = gradientSlider("鮮豔", value: Float(sat))
         let briRow = gradientSlider("明暗", value: Float(bri))
-        func paintTracks() {
-            hueRow.track.image = trackImage((0...6).map { UIColor(hue: CGFloat($0) / 6, saturation: max(sat, 0.6), brightness: max(bri, 0.75), alpha: 1) })
-            satRow.track.image = trackImage([UIColor(hue: hue, saturation: 0, brightness: bri, alpha: 1), UIColor(hue: hue, saturation: 1, brightness: bri, alpha: 1)])
-            briRow.track.image = trackImage([.black, UIColor(hue: hue, saturation: sat, brightness: 1, alpha: 1)])
+        let tracks = (hue: hueRow.track, sat: satRow.track, bri: briRow.track)
+        let sliders = (hue: hueRow.slider, sat: satRow.slider, bri: briRow.slider)
+        let paintTracks: () -> Void = { [weak hueTrack = tracks.hue, weak satTrack = tracks.sat, weak briTrack = tracks.bri] in
+            hueTrack?.image = Self.trackImage((0...6).map { UIColor(hue: CGFloat($0) / 6, saturation: max(sat, 0.6), brightness: max(bri, 0.75), alpha: 1) })
+            satTrack?.image = Self.trackImage([UIColor(hue: hue, saturation: 0, brightness: bri, alpha: 1), UIColor(hue: hue, saturation: 1, brightness: bri, alpha: 1)])
+            briTrack?.image = Self.trackImage([.black, UIColor(hue: hue, saturation: sat, brightness: 1, alpha: 1)])
         }
         paintTracks()
         let editingText = target != .candidateFill
-        let changed: () -> Void = {
-            hue = CGFloat(hueRow.slider.value)
-            sat = CGFloat(satRow.slider.value)
-            bri = CGFloat(briRow.slider.value)
+        // 這個閉包掛在三條滑桿上：滑桿只能弱弱地抓
+        let changed: () -> Void = { [weak hueSlider = sliders.hue, weak satSlider = sliders.sat, weak briSlider = sliders.bri] in
+            guard let hueSlider = hueSlider, let satSlider = satSlider, let briSlider = briSlider else { return }
+            hue = CGFloat(hueSlider.value)
+            sat = CGFloat(satSlider.value)
+            bri = CGFloat(briSlider.value)
             let value = KeyboardTheme.hex(UIColor(hue: hue, saturation: sat, brightness: bri, alpha: 1))
             Self.setColor(value, target, in: store)
             paintTracks()
@@ -1005,7 +1018,7 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
         return (row, slider, track)
     }
 
-    private func trackImage(_ colors: [UIColor]) -> UIImage {
+    private static func trackImage(_ colors: [UIColor]) -> UIImage {
         let size = CGSize(width: 240, height: 14)
         return UIGraphicsImageRenderer(size: size).image { ctx in
             guard let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors.map { $0.cgColor } as CFArray, locations: nil) else { return }
