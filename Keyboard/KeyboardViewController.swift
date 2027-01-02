@@ -819,6 +819,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        pastePending = nil   // 開始收起來就不貼了，不要等到收完
         super.viewWillDisappear(animated)
         CrashTrail.finish()
         settings.foxLaunches = 0
@@ -1075,6 +1076,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         if !hangulShown.isEmpty && !(textDocumentProxy.documentContextBeforeInput ?? "").hasSuffix(hangulShown) {
             finishHangul()
         }
+        if pastePending != nil, documentID != pastePendingDocument { cancelPendingPaste() }
         // 注音打到一半，App 自己改了字、或換了輸入框：選字要照新的前文重查，還在背景算的舊結果不要了
         if !composer.readings.isEmpty, pinyinBuffer.isEmpty, kanaBuffer.isEmpty,
            documentID != askedDocument || !zhuyin.isFresh(after: candidateContext) {
@@ -1086,12 +1088,15 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     }
 
     /// 選字看的前文
-    private var candidateContext: String { settings.associations ? (editorText ?? textDocumentProxy.documentContextBeforeInput ?? "") : "" }
+    private var candidateContext: String { settings.associations ? (editorText ?? WaitTrace.part("讀前文") { textDocumentProxy.documentContextBeforeInput } ?? "") : "" }
     private var askedDocument: UUID?
 
     /// 現在是哪一個輸入框。沒有輸入框接著時系統會給空值，直接讀 documentIdentifier 會閃退，所以繞一下
     private var documentID: UUID? {
-        let p = textDocumentProxy, s = #selector(getter: UITextDocumentProxy.documentIdentifier)
+        Self.documentID(of: textDocumentProxy)
+    }
+    static func documentID(of p: NSObjectProtocol) -> UUID? {
+        let s = #selector(getter: UITextDocumentProxy.documentIdentifier)
         guard p.responds(to: s) else { return nil }
         return p.perform(s)?.takeUnretainedValue() as? UUID
     }
@@ -1240,10 +1245,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     private func handle(_ spec: KeySpec) {
         lastKeyTime = CACurrentMediaTime()
-        if pastePending != nil {   // 貼上還在確認位置就按了別的鍵：以新按的為準
-            pastePending = nil
-            toast("剛才還沒貼上，要貼請再按一次")
-        }
+        cancelPendingPaste()
         keysSinceMark += 1
         if keysSinceMark >= 30 {
             keysSinceMark = 0
@@ -1628,12 +1630,14 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     /// 送進文章的字都走這裡：又打了別的東西，就不是「剛打完一組空的符號」了
     private func insertDirectly(_ s: String) {
-        textDocumentProxy.insertText(s)
+        cancelPendingPaste()
+        WaitTrace.part("送字到輸入框") { textDocumentProxy.insertText(s) }
         Self.lastPair = nil
     }
 
     /// 刪文章的字都走這裡：刪過字，剛打的那組空符號就不算數了
     private func deleteDirectly() {
+        cancelPendingPaste()
         textDocumentProxy.deleteBackward()
         Self.lastPair = nil
     }
@@ -1784,8 +1788,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             return
         }
         if !composer.readings.isEmpty {
-            // 查的期間組字區或前文變了：照現在的重查
-            guard ZhuyinSession.tail(found.context) == ZhuyinSession.tail(candidateContext), zhuyin.apply(found) else {
+            // 查的期間組字區、前文或輸入框變了：照現在的重查
+            guard askedDocument == documentID, ZhuyinSession.tail(found.context) == ZhuyinSession.tail(candidateContext), zhuyin.apply(found) else {
                 scheduleCandidateRefresh()
                 return
             }
@@ -1984,7 +1988,10 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             }
             _ = nextCandidateGeneration()
             onCandidateQueue {}
-            let text = zhuyin.pick(i, learn: learn)
+            // 點的就是看到的那個字，照送；前文或輸入框換了的話，學習要照現在的，不能和別的地方打的字接成一個詞
+            let document = documentID
+            zhuyin.contextMoved(to: candidateContext, elsewhere: document != nil && askedDocument != nil && document != askedDocument)
+            let text = WaitTrace.part("選字和學習") { zhuyin.pick(i, learn: learn) }
             if !text.isEmpty { output(text) }
             candidates = zhuyin.candidates
             if composer.readings.count > Self.longSentence {
@@ -2115,7 +2122,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         let context = before.hasSuffix(text) ? before : before + text
         if settings.associations, editorText == nil, mode == .zhuyin || mode == .handwriting, let engine = engine {
-            suggestions = engine.associations(after: context)
+            suggestions = WaitTrace.part("算聯想") { engine.associations(after: context) }
         } else if settings.associations, editorText == nil, mode == .pinyin, let p = pinyinEngine {
             // 拼音：用繁體原文查，結果再轉簡體
             var seen = Set<String>()
@@ -2127,7 +2134,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         if editorText == nil, mode == .zhuyin || mode == .handwriting || mode == .pinyin {
             let punctuation = PunctuationSuggestions.after(context)
             // 先露出兩個聯想詞，再放其餘標點，避免四個符號擋住所有詞。
-            let emoji = emojiSearch?.suggest(after: context) ?? EmojiSuggestions.after(context)
+            let emoji = WaitTrace.part("找表情") { emojiSearch?.suggest(after: context) ?? EmojiSuggestions.after(context) }
             suggestions = Array(punctuation.prefix(1)) + Array(suggestions.prefix(2)) + emoji +
                 Array(punctuation.dropFirst()) + Array(suggestions.dropFirst(2))
         }
@@ -2143,6 +2150,10 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     private func refreshTopBar() {
         guard topBar != nil else { return }
+        WaitTrace.part("更新選字列") { updateTopBar() }
+    }
+
+    private func updateTopBar() {
         updateCatSoon()
         folderNameBox.isHidden = !(namingFolder || editingClipBox || searchingClip || searchingEmoji)
         if searchingClip {
@@ -2535,7 +2546,15 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     private static var lastPair: PairPaste?
     /// 正在確認位置、還沒貼出去的那一次
     private var pastePending: Int?
+    private var pastePendingDocument: UUID?
     private var pasteCount = 0
+
+    /// 貼上還在確認位置，又按了別的鍵、從工具列送了字、換了輸入框：以新的為準，這次不貼
+    private func cancelPendingPaste() {
+        guard pastePending != nil else { return }
+        pastePending = nil
+        toast("剛才還沒貼上，要貼請再按一次")
+    }
 
     private var pasteKey: TopBarView.PasteKey {
         // 已經放了「📋 貼上剛複製的」、或正在看翻譯結果：不用再多一顆
@@ -2568,6 +2587,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
                 proxy.adjustTextPosition(byCharacterOffset: -back)
                 pasteCount += 1
                 pastePending = pasteCount
+                pastePendingDocument = document
                 pasteInside(pair, s, token: pasteCount, tries: 8)
                 return
             }
@@ -2587,7 +2607,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
             // 取消了、或已經是下一次的貼上：這筆不能再動任何東西
             guard let self = self, self.pastePending == token else { return }
-            guard self.viewIsShowing, let document = self.documentID else { self.pastePending = nil; return }
+            guard self.viewIsShowing else { self.pastePending = nil; return }
+            guard let document = self.documentID else { self.cancelPendingPaste(); return }   // 不知道是哪個輸入框：不貼
             let proxy = self.textDocumentProxy
             let untouched = self.editorText == nil && Self.lastPair == pair   // 等的時候沒有再打字
             if untouched, pair.isInside(document: document, before: proxy.documentContextBeforeInput,
@@ -3540,7 +3561,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     }
 
     private func refreshReturnTitle() {
-        if returnTitle != lastReturnTitle { rebuildKeys() }
+        let title = WaitTrace.part("讀換行鍵") { returnTitle }
+        if title != lastReturnTitle { WaitTrace.part("重排按鍵") { rebuildKeys() } }
     }
 
     private func rebuildKeys() {
@@ -3781,6 +3803,10 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     /// big：空白、換行、刪除這類大鍵，機械軸會用比較低沉的聲音
     private func feedback(big: Bool = false) {
+        WaitTrace.part("聲音震動") { playFeedback(big: big) }
+    }
+
+    private func playFeedback(big: Bool) {
         guard hasFullAccess else { return }
         if settings.keySound { playKeySound(big: big) }
         if settings.haptics {

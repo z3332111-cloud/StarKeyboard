@@ -33,7 +33,8 @@ final class ZhuyinSession {
     /// 前文只看最後幾個字（引擎也只用到這麼多）。系統給的前文長度會變，不能整段比
     static func tail(_ context: String) -> String { String(context.suffix(3)) }
     /// 候選是照現在打的注音查的（查完之後沒有再打字或刪字）
-    var isFresh: Bool { candidateKeys == composer.keys }
+    /// 長句選字後會先清空、在背景重算：空的也算還沒查好
+    var isFresh: Bool { candidateKeys == composer.keys && !(candidates.isEmpty && composer.isComposing) }
     /// 前文也沒有變（App 自己插了字、換了輸入框，同樣的注音選的字會不一樣）
     func isFresh(after context: String) -> Bool { isFresh && candidateContext == Self.tail(context) }
     var engine: ZhuyinEngine?
@@ -297,6 +298,16 @@ final class ZhuyinSession {
     private func placeCursor(_ c: Int) {
         let n = composer.keys.count
         cursor = c >= n ? nil : max(0, c)
+    }
+
+    /// 選字前：前文可能在查完之後變了。elsewhere：換到別的輸入框，前面選過的字不能和這裡的接成一個詞
+    func contextMoved(to context: String, elsewhere: Bool) {
+        lastContext = context
+        if elsewhere {
+            picks = []
+            lastWord = nil
+            explicitOnly = false
+        }
     }
 
     func pick(_ index: Int, learn: Bool) -> String {

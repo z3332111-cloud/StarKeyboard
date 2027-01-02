@@ -10,6 +10,12 @@ final class FakeTextHost: NSObject, UITextDocumentProxy {
     /// 系統拒絕移動游標
     var refusesToMove = false
     var documentIdentifier = UUID()
+    /// 系統不給輸入框編號
+    var hidesIdentifier = false
+    override func responds(to s: Selector!) -> Bool {
+        if hidesIdentifier, s == #selector(getter: UITextDocumentProxy.documentIdentifier) { return false }
+        return super.responds(to: s)
+    }
     var selectedText: String?
     var documentInputMode: UITextInputMode? { nil }
     var hasText: Bool { !text.isEmpty }

@@ -24,6 +24,10 @@ final class KeyboardStressTests: XCTestCase {
         return Double(t.tv_sec) * 1000 + Double(t.tv_nsec) / 1_000_000
     }
     private struct Slow { let ms: Double; let text: String }
+    private struct Screen {
+        weak var vc: KeyboardViewController?
+        var address: String? { autoreleasepool { vc.map { String(UInt(bitPattern: Unmanaged.passUnretained($0).toOpaque()), radix: 16) } } }
+    }
 
     private func percentiles(_ times: [Double]) -> String {
         let s = times.sorted()
@@ -80,7 +84,7 @@ final class KeyboardStressTests: XCTestCase {
             let began = now(), firstKey = keys
             func timed(_ what: String, _ f: () -> Void) {
                 let length = vc.typedReadings.count, t = now(), c = cpu(), w = WaitTrace.totals
-                f()
+                autoreleasepool { f() }   // 真的鍵盤每按一下就會清一次
                 let ms = (now() - t) * 1000, d = WaitTrace.totals - w
                 times.append(ms)
                 byAction[what, default: []].append(ms)
@@ -117,6 +121,7 @@ final class KeyboardStressTests: XCTestCase {
             print("STRESS typing \(label) candidate_wait " + percentiles(waits))
             for (what, list) in byAction.sorted(by: { $0.key < $1.key }) { print("STRESS action \(label) \(what) n=\(list.count) " + percentiles(list)) }
             for (n, x) in slow.sorted(by: { $0.ms > $1.ms }).prefix(6).enumerated() { print("STRESS slowest \(label) \(n + 1)：" + x.text) }
+            print("STRESS parts \(label) " + WaitTrace.takeParts().prefix(10).map { String(format: "%@ %.0fms／%d次", $0.name, $0.ms, $0.n) }.joined(separator: "、"))
             press(.returnKey)
         }
         typing(vc, "A沒接輸入框", seconds: 60)
@@ -149,11 +154,15 @@ final class KeyboardStressTests: XCTestCase {
         // 二、狂切面板（表情、貼圖、顏文字、符號、剪貼簿、設定…）
         let panels: [ToolbarItem] = [.emoji, .kaomoji, .symbols, .stickers, .clipboard, .settings]
         var panelTimes: [Double] = [], panelCurve: [Double] = [], opened = 0
+        HostTools.ask("heap", "typing-before-panels")
         for round in 0..<12 {
             for item in panels {
                 let t = now()
-                autoreleasepool { all(TopBarView.self, in: vc.view).first?.onToolbar?(item) }
-                vc.view.layoutIfNeeded()
+                // 排版也要包進來：真的鍵盤每按一下就會清一次，不包的話用過的格子會留到整個測試結束
+                autoreleasepool {
+                    all(TopBarView.self, in: vc.view).first?.onToolbar?(item)
+                    vc.view.layoutIfNeeded()
+                }
                 panelTimes.append((now() - t) * 1000)
                 if vc.panelIsOpen { opened += 1 }
                 pump(0.05)
@@ -165,6 +174,7 @@ final class KeyboardStressTests: XCTestCase {
         }
         print("STRESS panels opens=\(panelTimes.count) " + percentiles(panelTimes) + " curve=\(panelCurve.map { Int($0) }) " + CrashTrail.breakdown())
 
+        HostTools.ask("heap", "typing-after-panels")
         XCTAssertEqual(opened, panelTimes.count, "每一次都要真的打開面板")
 
         // 三、反覆收起、打開，中間也打幾個字
@@ -284,12 +294,16 @@ final class KeyboardStressTests: XCTestCase {
             XCTAssertGreaterThan(before, 1)
             let peak = Peak()
             var screens: [KeyboardViewController] = []
+            var seen: [Screen] = []
             for _ in 0..<8 {
-                let vc = KeyboardViewController()
-                screens.append(vc)
-                appear(vc, true)
+                autoreleasepool {
+                    let vc = KeyboardViewController()
+                    screens.append(vc)
+                    seen.append(Screen(vc: vc))
+                    appear(vc, true)
+                }
                 pump(0.01)
-                appear(vc, false)
+                appear(screens[screens.count - 1], false)
             }
             for i in 0..<40 {   // 在這 8 個畫面之間很快地開開關關
                 appear(screens[i % 8], true)
@@ -298,7 +312,7 @@ final class KeyboardStressTests: XCTestCase {
             }
             pump(4)
             let top = peak.stop(), after = CrashTrail.footprintMB()
-            let glide = screens.filter { $0.holding.glide }.count, photo = screens.filter { $0.holding.photo }.count
+            let (glide, photo) = autoreleasepool { (screens.filter { $0.holding.glide }.count, screens.filter { $0.holding.photo }.count) }
             print(String(format: "STRESS screens %d before=%.1f peak=%.1f after=%.1f holding_glide=%d holding_photo=%d photo_decodes=%d stale=%d ", round,
                          before, top, after, glide, photo, KeyboardViewController.photoDecodes.all, KeyboardViewController.photoDecodes.stale) + CrashTrail.breakdown())
             XCTAssertEqual(glide, 0, "收起來的畫面不能還拿著滑行字表")
@@ -309,6 +323,10 @@ final class KeyboardStressTests: XCTestCase {
             // 沒過的話再等最多 10 秒，看是晚放還是真的漏（只是記下來，標準還是上面的 2 秒）
             let released = now()
             while KeyboardViewController.alive > alive, now() - released < 10 { pump(0.1) }
+            // 真的有漏：請外面的工具查是誰還抓著它
+            for (i, s) in seen.enumerated() {
+                if let address = s.address { HostTools.ask("leaks", "screen-\(round)-\(i)", address) }
+            }
             print(String(format: "STRESS screens %d released=%.1f alive=%d waited=%.1fs", round, CrashTrail.footprintMB(), KeyboardViewController.alive - alive, now() - released))
         }
     }

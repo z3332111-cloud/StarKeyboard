@@ -82,6 +82,11 @@ final class PanelReleaseTests: XCTestCase {
                 panel.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
                 panel.layoutIfNeeded()
                 let height = settings.candidateBarHeight, color = settings.candidateColor, text = settings.candidateTextColor, key = settings.keyTextColor
+                // 每一段平常是收起來的：先全部展開
+                @MainActor func header(_ state: String) -> UIButton? { allViews(panel).compactMap { $0 as? UIButton }.first { $0.accessibilityValue == state } }
+                for _ in 0..<40 { guard let b = header("已收起") else { break }; b.sendActions(for: .touchUpInside) }
+                XCTAssertNil(header("已收起"))
+                panel.layoutIfNeeded()
                 let sliders = allViews(panel).compactMap { $0 as? UISlider }
                 XCTAssertGreaterThan(sliders.count, 6)
                 // 調色盤的滑桿：預覽和漸層要照樣跟著變
@@ -94,6 +99,8 @@ final class PanelReleaseTests: XCTestCase {
                 XCTAssertEqual(photos.count, settings.photos.count)
                 photos.last?.sendActions(for: .touchUpInside)
                 XCTAssertEqual(photos.last?.layer.borderWidth, 3)
+                // 展開了哪幾段會記著：收回去，不影響別的測試
+                for _ in 0..<40 { guard let b = header("已展開") else { break }; b.sendActions(for: .touchUpInside) }
             }
             pump(0.5)
             XCTAssertNil(gone)
@@ -107,7 +114,9 @@ final class PanelReleaseTests: XCTestCase {
                 pump(0.5)
                 let start = CrashTrail.footprintMB()
                 XCTAssertGreaterThan(start, 1)
-                var at20 = 0.0, peak = start, times: [Double] = []
+                var at20 = 0.0, peak = start, times: [Double] = [], curve: [Int] = []
+                let suspect = item == .kaomoji || item == .symbols
+                if suspect { HostTools.ask("vmmap", "\(item.rawValue)-before") }
                 for i in 1...100 {
                     let t = ProcessInfo.processInfo.systemUptime
                     toggle(item, vc)
@@ -117,10 +126,13 @@ final class PanelReleaseTests: XCTestCase {
                     toggle(item, vc)
                     pump(0.01)
                     if i == 20 { at20 = CrashTrail.footprintMB() }
+                    if i % 10 == 0 { curve.append(Int(CrashTrail.footprintMB())) }
                 }
                 pump(0.5)
                 let end = CrashTrail.footprintMB(), sorted = times.sorted()
                 print(String(format: "PANEL memory %@ start=%.1f after20=%.1f after100=%.1f peak=%.1f open_p50=%.0fms p95=%.0fms ", item.rawValue, start, at20, end, peak, sorted[50], sorted[95]) + CrashTrail.breakdown())
+                print("PANEL curve \(item.rawValue) \(curve)")
+                if suspect { HostTools.ask("vmmap", "\(item.rawValue)-after") }
                 XCTAssertLessThan(end - start, 8, "\(item.rawValue) 開關 100 次後一直漲")
             }
         } }
@@ -233,6 +245,34 @@ final class PanelReleaseTests: XCTestCase {
         try run({ vc, _, _ in
             allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: .text("，")))
         }, "他說「，」", "按了別的鍵")
+        try run({ vc, _, _ in vc.viewWillDisappear(false) }, "他說「」", "開始收起來")
+        try run({ vc, host, _ in host.documentIdentifier = UUID(); vc.textDidChange(nil) }, "他說「」", "系統說換了輸入框")
+        try run({ _, host, _ in host.hidesIdentifier = true }, "他說「」", "中途不知道是哪個輸入框")
+    }
+
+    /// 輸入框編號是空值（系統沒有接著輸入框）：不能閃退，當成「不知道」，照游標的位置貼
+    func testUnknownDocumentIsHandled() throws {
+        final class Empty: NSObject { @objc var documentIdentifier: NSUUID? }
+        final class Nothing: NSObject {}
+        XCTAssertNil(KeyboardViewController.documentID(of: Empty()))
+        XCTAssertNil(KeyboardViewController.documentID(of: Nothing()))
+        let host = FakeTextHost()
+        XCTAssertEqual(KeyboardViewController.documentID(of: host), host.documentIdentifier)
+        let board = UIPasteboard.general, saved = board.string
+        defer { board.string = saved }
+        board.string = "內容"
+        let keyboard = HostedKeyboard()
+        try withKeyboard(keyboard) { vc in
+            let host = keyboard.host
+            host.hidesIdentifier = true
+            allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: .text("「」")))
+            XCTAssertEqual(host.text, "「」")
+            host.place("「」", cursor: 2)
+            vc.textDidChange(nil)
+            allViews(vc.view).compactMap { $0 as? TopBarView }.first?.onPaste?()
+            pump(0.4)
+            XCTAssertEqual(host.text, "「」內容")
+        }
     }
 
     /// 注音打到一半，App 自己插了字：選字要照新的前文重查
@@ -440,9 +480,10 @@ final class PanelReleaseTests: XCTestCase {
                 vc.showClipboardTransfer()
                 overlay = vc.view.subviews.first { !before.contains(ObjectIdentifier($0)) }
             }
-            XCTAssertNotNil(overlay)
+            autoreleasepool { XCTAssertNotNil(overlay?.superview) }
         }
+        autoreleasepool { XCTAssertNil(overlay?.superview, "收起來當下就要拿掉") }
         pump(0.5)
-        XCTAssertNil(overlay)
+        autoreleasepool { XCTAssertNil(overlay, "整份內容要放掉") }
     }
 }
