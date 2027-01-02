@@ -27,17 +27,22 @@ final class PanelReleaseTests: XCTestCase {
         window.isHidden = false
         defer { KeyboardViewController.allowsRestart = true; window.isHidden = true }
         let vc = given ?? KeyboardViewController()
-        vc.loadViewIfNeeded()
-        vc.view.frame = CGRect(x: 0, y: 500, width: 390, height: 320)
-        vc.beginAppearanceTransition(true, animated: false)
-        window.addSubview(vc.view)
-        vc.endAppearanceTransition()
-        vc.view.layoutIfNeeded()
+        // 真的鍵盤每處理完一個動作就清一次；測試不清的話，收掉的畫面會留到整個測試結束
+        autoreleasepool {
+            vc.loadViewIfNeeded()
+            vc.view.frame = CGRect(x: 0, y: 500, width: 390, height: 320)
+            vc.beginAppearanceTransition(true, animated: false)
+            window.addSubview(vc.view)
+            vc.endAppearanceTransition()
+            vc.view.layoutIfNeeded()
+        }
         pump(0.5)
         try body(vc)
-        vc.beginAppearanceTransition(false, animated: false)
-        vc.view.removeFromSuperview()
-        vc.endAppearanceTransition()
+        autoreleasepool {
+            vc.beginAppearanceTransition(false, animated: false)
+            vc.view.removeFromSuperview()
+            vc.endAppearanceTransition()
+        }
     }
 
     private func toggle(_ item: ToolbarItem, _ vc: KeyboardViewController) {
@@ -554,6 +559,10 @@ final class PanelReleaseTests: XCTestCase {
         }
         autoreleasepool { XCTAssertNil(overlay?.superview, "收起來當下就要拿掉") }
         pump(0.5)
+        // 還在的話，看是誰抓著
+        if let address = autoreleasepool(invoking: { overlay.map { String(UInt(bitPattern: Unmanaged.passUnretained($0).toOpaque()), radix: 16) } }) {
+            HostTools.ask("leaks", "screen-import", address)
+        }
         autoreleasepool { XCTAssertNil(overlay, "整份內容要放掉") }
     }
 }

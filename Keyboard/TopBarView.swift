@@ -202,8 +202,8 @@ final class TopBarView: UIView {
     func show(_ newContent: Content) {
         // 同一次更新完成文字與版面，避免快速輸入時按鈕標題淡出再出現。
         UIView.performWithoutAnimation {
-            applyContent(newContent)
-            layoutIfNeeded()
+            WaitTrace.part("換候選字") { applyContent(newContent) }
+            WaitTrace.part("排候選字") { layoutIfNeeded() }
         }
     }
 
@@ -346,8 +346,10 @@ final class TopBarView: UIView {
         let ch = candidateScroll.bounds.height
         for (i, b) in candidateButtons.enumerated() {
             b.titleLabel?.font = KeyFonts.font(style.fontID, text: b.title(for: .normal), size: candidateFontSize, weight: i == 0 ? .heavy : .semibold)
-            let textW = ((b.title(for: .normal) ?? "") as NSString)
-                .size(withAttributes: [.font: b.titleLabel?.font ?? UIFont.systemFont(ofSize: 20)]).width
+            let text = b.title(for: .normal) ?? ""
+            let textW = WaitTrace.part(text.unicodeScalars.contains { $0.properties.isEmojiPresentation } ? "量表情寬度" : "量字寬") {
+                (text as NSString).size(withAttributes: [.font: b.titleLabel?.font ?? UIFont.systemFont(ofSize: 20)]).width
+            }
             let bw = max(40, ceil(textW) + 22)
             if i == 0 {
                 // 膠囊：上下留一點空，左右也留一點才不會跟下一個字黏在一起
