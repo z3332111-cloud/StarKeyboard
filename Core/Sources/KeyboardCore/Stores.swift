@@ -71,10 +71,24 @@ final class GuardedFile {
     }
     private var changedElsewhere: Bool { let now = look(); return now != nil && now != seen }
 
+    /// 每一種東西的名字
+    typealias Names = [String: Set<String>]
+    /// 上次自己讀或寫完時檔案裡有哪些。nil：還沒讀到過
+    private var known: Names?
+    func remember(_ names: Names) { if !isLocked { known = names } }
+
+    /// 檔案被別人改過，兩邊合在一起。上次有、現在其中一邊沒有的，是那一邊刪掉的，不要讓它回來
+    func combine<T>(_ kind: String, mine: [T], theirs: [T], name: (T) -> String) -> [T] {
+        let before = known?[kind] ?? [], has = Set(theirs.map(name))
+        var all = Set(mine.map(name))
+        return mine.filter { has.contains(name($0)) || !before.contains(name($0)) }
+            + theirs.filter { !before.contains(name($0)) && all.insert(name($0)).inserted }
+    }
+
     /// 存檔。ready：讀得到原本的內容、也合在一起了。沒存成就記著，回傳有沒有存好
-    func save<T: Encodable>(_ value: @autoclosure () -> T, ready: Bool) -> Bool {
+    func save<T: Encodable>(_ value: @autoclosure () -> T, _ names: @autoclosure () -> Names, ready: Bool) -> Bool {
         needsSave = true
-        guard ready, (try? write(value())) != nil else { return false }
+        guard ready, (try? write(value(), names())) != nil else { return false }
         return true
     }
 
@@ -93,23 +107,26 @@ final class GuardedFile {
         return nil
     }
 
-    /// 之前讀不到、或被別人改過：再讀一次，交給 merge 合併並存檔。合併後存不進去就繼續鎖著，原檔不動，下次再試
-    func unlock(_ canRead: (Data) -> Bool, merge: (Data) throws -> Void) -> Bool {
+    /// 之前讀不到、或被別人改過：再讀一次，交給 merge 在記憶體裡合好。這裡不寫檔，
+    /// 和接下來的改動一次寫進去（分兩次寫，第二次失敗就會只改一半）。回傳現在能不能寫
+    func absorb(_ canRead: (Data) -> Bool, merge: (Data) -> Names) -> Bool {
         guard isLocked || changedElsewhere else { return true }
         guard let data = read(canRead) else { return !isLocked }
-        do { try merge(data) } catch { isLocked = true }
-        return !isLocked
+        known = merge(data)
+        needsSave = true
+        return true
     }
 
     /// 剛剛沒存成的改動已經取消了，沒有東西要補存
     func nothingToSave() { needsSave = false }
 
-    func write<T: Encodable>(_ value: T) throws {
+    func write<T: Encodable>(_ value: T, _ names: Names) throws {
         guard let url = url else { return }
         guard !isLocked else { throw BackupFailure.unreadable }
         try beforeWrite?()
         try JSONFile.write(value, to: url)
         seen = look()
+        known = names
         needsSave = false
     }
 }
@@ -147,12 +164,39 @@ final class ClipboardStore {
                 items = saved.items; categories = saved.categories
             } else if let legacy = try? JSONDecoder().decode([ClipItem].self, from: data) { items = legacy }
         }
+        file.remember(Self.names(items, categories))
+    }
+
+    private static func names(_ items: [ClipItem], _ categories: [String]) -> GuardedFile.Names {
+        ["文字": Set(items.map { $0.text }), "分類": Set(categories)]
+    }
+
+    /// 檔案裡有這裡不知道的：合進來，不寫檔
+    private func absorb() -> Bool {
+        file.absorb(Self.canRead) { data in
+            let saved = (try? JSONDecoder().decode(Snapshot.self, from: data))
+                ?? Snapshot(items: (try? JSONDecoder().decode([ClipItem].self, from: data)) ?? [], categories: [])
+            let theirs = Dictionary(saved.items.map { ($0.text, $0) }, uniquingKeysWith: { a, _ in a })
+            let names = file.combine("分類", mine: categories, theirs: saved.categories) { $0 }
+            var ids = Set<UUID>()
+            let all = file.combine("文字", mine: items, theirs: saved.items) { $0.text }.map { item -> ClipItem in
+                var item = item
+                // 釘選、分類兩邊都留，免得被當成暫存清掉
+                if let other = theirs[item.text] { item.pinned = item.pinned || other.pinned; item.category = item.category ?? other.category }
+                if let c = item.category, !names.contains(c) { item.category = nil; item.pinned = true }
+                if !ids.insert(item.id).inserted { item.id = UUID(); ids.insert(item.id) }
+                return item
+            }
+            items = all.enumerated().sorted { $0.element.date != $1.element.date ? $0.element.date > $1.element.date : $0.offset < $1.offset }.map { $0.element }
+            categories = names
+            return Self.names(saved.items, saved.categories)
+        }
     }
 
     /// 之前讀不到：再讀一次，讀到就和這段時間新加的合在一起。回傳現在能不能正常存檔
     @discardableResult
     func reloadIfLocked() -> Bool {
-        file.unlock(Self.canRead) { _ = try mergeBackup($0) }
+        absorb() && (!file.needsSave || file.save(Snapshot(items: items, categories: categories), Self.names(items, categories), ready: true))
     }
 
     /// 釘選的在最上面，其餘照時間
@@ -183,6 +227,7 @@ final class ClipboardStore {
         let mergedCategories = try ClipboardArchive.validateCategories(categories + incoming + entries.compactMap { $0.category })
         guard entries.count <= ClipboardArchive.maxEntries else { throw ClipboardArchive.Failure.tooMany }
         guard entries.allSatisfy({ $0.text.unicodeScalars.count <= Self.maxTextLength }) else { throw ClipboardArchive.Failure.tooLong }
+        _ = absorb()
         var existing = items
         var unique: [ClipboardArchive.Entry] = []
         var index: [String: Int] = [:]
@@ -210,7 +255,7 @@ final class ClipboardStore {
             added.append(ClipItem(id: UUID(), text: entry.text, pinned: entry.pinned, date: Date(), category: entry.category))
         }
         let merged = added + existing
-        try file.write(Snapshot(items: merged, categories: mergedCategories))
+        try file.write(Snapshot(items: merged, categories: mergedCategories), Self.names(merged, mergedCategories))
         items = merged
         categories = mergedCategories
         return ImportResult(added: added.count, duplicates: duplicates, skipped: skipped)
@@ -228,6 +273,7 @@ final class ClipboardStore {
         if let s = try? JSONDecoder().decode(Snapshot.self, from: data) { snap = s }
         else if let old = try? JSONDecoder().decode([ClipItem].self, from: data) { snap = Snapshot(items: old, categories: []) }
         else { throw BackupFailure.damaged }
+        _ = absorb()
         var names = categories
         for name in snap.categories + snap.items.compactMap({ $0.category }) where !names.contains(name) {
             if let more = try? ClipboardArchive.validateCategories(names + [name]) { names = more }
@@ -268,13 +314,13 @@ final class ClipboardStore {
 
     /// Folder changes are committed atomically with their contents. Deleting a folder never deletes text.
     func addCategory(_ raw: String) throws {
-        reloadIfLocked()
+        _ = absorb()
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !categories.contains(name) else { throw ClipboardArchive.Failure.duplicateCategory }
         try commitFolders(items, try ClipboardArchive.validateCategories(categories + [name]))
     }
     func renameCategory(_ old: String, to raw: String) throws {
-        reloadIfLocked()
+        _ = absorb()
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard categories.contains(old) else { throw ClipboardArchive.Failure.invalid }
         guard name == old || !categories.contains(name) else { throw ClipboardArchive.Failure.duplicateCategory }
@@ -282,16 +328,16 @@ final class ClipboardStore {
         try commitFolders(items.map { item in var copy = item; if copy.category == old { copy.category = name }; return copy }, names)
     }
     func deleteCategory(_ name: String) throws {
-        reloadIfLocked()
+        _ = absorb()
         try commitFolders(items.map { item in var copy = item; if copy.category == name { copy.category = nil }; return copy }, categories.filter { $0 != name })
     }
     func assign(_ id: UUID, to category: String?) throws {
-        reloadIfLocked()
+        _ = absorb()
         guard category == nil || categories.contains(category!) else { throw ClipboardArchive.Failure.invalid }
         try commitFolders(items.map { item in var copy = item; if copy.id == id { copy.category = category }; return copy }, categories)
     }
     private func commitFolders(_ changed: [ClipItem], _ names: [String]) throws {
-        try file.write(Snapshot(items: changed, categories: names))
+        try file.write(Snapshot(items: changed, categories: names), Self.names(changed, names))
         items = changed; categories = names
     }
 
@@ -313,13 +359,13 @@ final class ClipboardStore {
     }
 
     func remove(_ id: UUID) {
-        reloadIfLocked()
+        _ = absorb()
         items.removeAll { $0.id == id }
         save()
     }
 
     func clearUnpinned() {
-        reloadIfLocked()
+        _ = absorb()
         items.removeAll { !$0.pinned && $0.category == nil }
         save()
     }
@@ -336,8 +382,8 @@ final class ClipboardStore {
 
     @discardableResult
     private func save() -> Bool {
-        let ready = reloadIfLocked()   // 還讀不到：先記在記憶體裡
-        return file.save(Snapshot(items: items, categories: categories), ready: ready)
+        let ready = absorb()   // 還讀不到：先記在記憶體裡
+        return file.save(Snapshot(items: items, categories: categories), Self.names(items, categories), ready: ready)
     }
     /// 剛剛沒存成的再存一次
     func saveAgain() -> Bool { !file.needsSave || save() }
@@ -390,13 +436,42 @@ final class EmoticonStore {
             // 只是暫時讀不到：不要放內建的，不然合併時使用者刪掉的又會跑回來
             contents = Contents(custom: file.isLocked ? [] : Self.defaultCustom, stickers: [], recents: [:])
         }
+        file.remember(Self.names(contents))
+    }
+
+    private static func names(_ c: Contents) -> GuardedFile.Names {
+        ["表符": Set(c.custom), "符號": Set(c.symbols ?? []), "分類": Set(c.stickerFolders ?? []), "貼圖": Set(c.stickers.map { $0.file })]
+    }
+
+    /// 檔案裡有這裡不知道的：合進來，不寫檔。圖檔一時看不到也留在清單裡
+    private func absorb() -> Bool {
+        file.absorb(Self.canRead) { data in
+            guard let saved = try? JSONDecoder().decode(Contents.self, from: data) else { return [:] }
+            var next = contents
+            next.custom = file.combine("表符", mine: contents.custom, theirs: saved.custom) { $0 }
+            next.symbols = file.combine("符號", mine: contents.symbols ?? [], theirs: saved.symbols ?? []) { $0 }
+            let folders = file.combine("分類", mine: contents.stickerFolders ?? [], theirs: saved.stickerFolders ?? []) { $0 }
+            next.stickerFolders = folders
+            var ids = Set<UUID>()
+            next.stickers = file.combine("貼圖", mine: contents.stickers, theirs: saved.stickers) { $0.file }.map { ref in
+                var ref = ref
+                if let c = ref.category, !folders.contains(c) { ref.category = nil }
+                if !ids.insert(ref.id).inserted { ref.id = UUID(); ids.insert(ref.id) }
+                return ref
+            }
+            for (kind, list) in saved.recents {
+                let now = next.recents[kind] ?? []
+                next.recents[kind] = Array((now + list.filter { !now.contains($0) }).prefix(40))
+            }
+            contents = next
+            return Self.names(saved)
+        }
     }
 
     /// 之前讀不到：再讀一次，讀到就和這段時間新加的合在一起。回傳現在能不能正常存檔
     @discardableResult
     func reloadIfLocked() -> Bool {
-        guard let files = stickerDirectory else { return true }   // 沒有資料夾（測試用）就沒有檔案可鎖
-        return file.unlock(Self.canRead) { _ = try mergeBackup($0, files: files) }
+        absorb() && (!file.needsSave || file.save(contents, Self.names(contents), ready: true))
     }
 
     var custom: [String] { contents.custom }
@@ -452,7 +527,7 @@ final class EmoticonStore {
     }
 
     func removeCustom(_ text: String) {
-        reloadIfLocked()
+        _ = absorb()
         contents.custom.removeAll { $0 == text }
         save()
     }
@@ -473,7 +548,7 @@ final class EmoticonStore {
     }
 
     func removeSymbol(_ text: String) {
-        reloadIfLocked()
+        _ = absorb()
         contents.symbols = customSymbols.filter { $0 != text }
         save()
     }
@@ -512,7 +587,7 @@ final class EmoticonStore {
 
     /// 移除分類：裡面的貼圖不會刪掉，回到「全部」
     func removeStickerFolder(_ name: String) {
-        reloadIfLocked()
+        _ = absorb()
         contents.stickerFolders = stickerFolders.filter { $0 != name }
         for i in contents.stickers.indices where contents.stickers[i].category == name {
             contents.stickers[i].category = nil
@@ -561,7 +636,7 @@ final class EmoticonStore {
     /// 先存好少了這張的清單，才刪圖。清單存不進去就什麼都不動，回傳 false
     @discardableResult
     func removeSticker(_ ref: StickerRef) -> Bool {
-        reloadIfLocked()
+        _ = absorb()
         guard let i = contents.stickers.firstIndex(where: { $0.id == ref.id }) else { return true }
         let waiting = file.needsSave
         let gone = contents.stickers.remove(at: i)
@@ -580,6 +655,7 @@ final class EmoticonStore {
     /// 全部備份還原：表符、符號、分類、貼圖都只加沒有的。files 是備份裡放貼圖檔的資料夾；圖檔不見的那張跳過
     func mergeBackup(_ data: Data, files: URL) throws -> (emoticons: Int, stickers: Int, missing: Int) {
         guard let saved = try? JSONDecoder().decode(Contents.self, from: data) else { throw BackupFailure.damaged }
+        _ = absorb()
         var next = contents
         // 剛裝好、還沒動過（只有內建那幾個）：直接照備份的順序
         let mine = next.custom == Self.defaultCustom ? [] : next.custom
@@ -615,7 +691,7 @@ final class EmoticonStore {
             }
         }
         let added = max(0, next.custom.count - contents.custom.count) + moreSymbols.count
-        try file.write(next)
+        try file.write(next, Self.names(next))
         contents = next
         return (added, stickers, missing)
     }
@@ -635,8 +711,8 @@ final class EmoticonStore {
 
     @discardableResult
     private func save() -> Bool {
-        let ready = reloadIfLocked()
-        return file.save(contents, ready: ready)
+        let ready = absorb()
+        return file.save(contents, Self.names(contents), ready: ready)
     }
     /// 剛剛沒存成的再存一次
     func saveAgain() -> Bool { !file.needsSave || save() }

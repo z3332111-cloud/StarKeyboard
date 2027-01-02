@@ -97,7 +97,7 @@ final class LockedFileTests: XCTestCase {
         clip.add("新的")
         short.add(code: "早", phrase: "早安")
         emo.pushRecent("😀", kind: "emoji")
-        XCTAssertTrue(files.allSatisfy { $0.isLocked }, "還沒存好就不能放行")
+        XCTAssertTrue(files.allSatisfy { $0.needsSave }, "還沒存好就要記著")
         XCTAssertEqual(ClipboardStore(fileURL: clips).items.map { $0.text }, ["原本的"], "原檔要好好的")
 
         for f in files { f.beforeWrite = nil }
@@ -326,5 +326,50 @@ final class LockedFileTests: XCTestCase {
         let emoA = EmoticonStore(directory: dir), emoB = EmoticonStore(directory: dir)
         let a = try XCTUnwrap(emoA.addSticker(pngData: Data([1]))), b = try XCTUnwrap(emoB.addSticker(pngData: Data([2])))
         XCTAssertEqual(Set(EmoticonStore(directory: dir).stickers.map { $0.file }), [a.file, b.file])
+    }
+
+    /// 兩邊合在一起時，任何一邊刪掉的都不能再跑回來
+    func testDeletedItemsDoNotComeBack() throws {
+        let clips = dir.appendingPathComponent("clipboard.json"), codes = dir.appendingPathComponent("shortcuts.json")
+        let a = ClipboardStore(fileURL: clips); a.add("留"); a.add("A 刪"); a.add("B 刪")
+        let b = ClipboardStore(fileURL: clips)
+        func id(_ s: ClipboardStore, _ t: String) throws -> UUID { try XCTUnwrap(s.items.first { $0.text == t }).id }
+        a.file.beforeWrite = { throw Full() }
+        a.remove(try id(a, "A 刪"))          // 刪了但還沒存成
+        b.remove(try id(b, "B 刪"))          // 別人先寫了
+        b.add("B 新加")
+        a.file.beforeWrite = nil
+        XCTAssertTrue(a.saveAgain())
+        XCTAssertEqual(Set(a.items.map { $0.text }), ["留", "B 新加"])
+        XCTAssertEqual(Set(ClipboardStore(fileURL: clips).items.map { $0.text }), ["留", "B 新加"])
+
+        let c = ShortcutStore(fileURL: codes); c.add(code: "一", phrase: "1"); c.add(code: "二", phrase: "2")
+        let d = ShortcutStore(fileURL: codes); d.remove(d.items[0]); c.add(code: "三", phrase: "3")
+        XCTAssertEqual(Set(ShortcutStore(fileURL: codes).items.map { $0.code }), ["一", "三"])
+
+        let e = EmoticonStore(directory: dir)
+        let x = try XCTUnwrap(e.addSticker(pngData: Data([1]))), y = try XCTUnwrap(e.addSticker(pngData: Data([2])))
+        let f = EmoticonStore(directory: dir)
+        XCTAssertTrue(f.removeSticker(x))
+        let z = try XCTUnwrap(e.addSticker(pngData: Data([3])))
+        XCTAssertEqual(EmoticonStore(directory: dir).stickers.map { $0.file }, [z.file, y.file])
+        XCTAssertEqual(pictures().sorted(), [z.file, y.file].sorted())
+    }
+
+    /// 合併和這次的改動要一次寫進去。分兩次寫、第二次失敗，清單裡會有一張圖已經刪掉的貼圖
+    func testMergeAndChangeAreWrittenTogether() throws {
+        let a = EmoticonStore(directory: dir), b = EmoticonStore(directory: dir)
+        let old = try XCTUnwrap(b.addSticker(pngData: Data([1])))
+        var writes = 0
+        a.file.beforeWrite = { writes += 1; if writes > 1 { throw Full() } }
+        let added = a.addSticker(pngData: Data([2]))
+        XCTAssertEqual(writes, 1)
+        XCTAssertNotNil(added)
+        a.file.beforeWrite = { throw Full() }
+        _ = b.addSticker(pngData: Data([3]))
+        XCTAssertNil(a.addSticker(pngData: Data([4])))
+        let saved = EmoticonStore(directory: dir).stickers
+        XCTAssertEqual(saved.count, 3); XCTAssertTrue(saved.contains(old))
+        for ref in saved { XCTAssertTrue(pictures().contains(ref.file), "清單裡有、圖卻不見了") }
     }
 }

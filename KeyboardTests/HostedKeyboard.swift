@@ -17,6 +17,8 @@ final class FakeTextHost: NSObject, UITextDocumentProxy {
         return super.responds(to: s)
     }
     var selectedText: String?
+    /// 這一欄是什麼（驗證碼、密碼…）
+    var textContentType: UITextContentType!
     var documentInputMode: UITextInputMode? { nil }
     var hasText: Bool { !text.isEmpty }
     private var parts: (before: String, after: String) { (String(text.prefix(cursor)), String(text.dropFirst(cursor))) }

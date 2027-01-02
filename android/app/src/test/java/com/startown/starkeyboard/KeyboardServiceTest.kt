@@ -403,28 +403,36 @@ class KeyboardServiceTest : KeyboardHarness() {
 
     /** 清單裡每一格的編號常常都一樣：不能自己放進去，問過才放 */
     @Test fun refusedWordsAreOfferedButNeverPutInByThemselves() {
-        openBox(box(7)); type("ㄋㄧˇㄏㄠˇ")
-        field.gone = true
+        openBox(box(7)); field.gone = true; type("ㄋㄧˇㄏㄠˇ")
         ime.onFinishInputView(false); ime.onFinishInput()
         openBox(box(7))
         assertEquals("不確定是不是同一格", 0, composer.readings.size); assertEquals("", field.text)
         assertTrue(offered())
+        assertFalse("不顯示內容", get<List<String>>("suggestions").any { "你" in it })
         tap(get<List<String>>("suggestions").first())
         assertEquals(2, composer.readings.size); assertEquals("你好", field.text)
         call("resetComposition")
         openBox(box(7)); assertFalse("放過了就不再問", offered())
     }
 
+    /** 兩段都沒送出：後面那段不能蓋掉前面那段；放太久才點的不算 */
+    @Test fun aSecondRefusalDoesNotReplaceTheFirst() {
+        for (s in listOf("ㄋㄧˇ", "ㄏㄠˇ")) { openBox(box(7)); field.gone = true; type(s); ime.onFinishInputView(false); ime.onFinishInput() }
+        for (want in listOf("好", "你")) { openBox(box(9)); tap(get<List<String>>("suggestions").first()); assertEquals(want, field.text); ime.onFinishInputView(false); ime.onFinishInput() }
+        openBox(box(7)); field.gone = true; type("ㄋㄧˇ"); ime.onFinishInputView(false); ime.onFinishInput()
+        openBox(box(9)); assertTrue(offered()); clock(400_000)
+        tap(get<List<String>>("suggestions").first()); assertEquals("", field.text)
+    }
+
     /** 密碼、不給記的、不是文字的欄位：不記也不問 */
     @Test fun refusedWordsNeverTouchPrivateFields() {
-        val private = listOf(box(7, 0x81), box(7, 0xe1), box(7, 0x91), box(7, 0x12), box(7, 0), box(7).apply { imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING })
+        val private = listOf(box(7, 2), box(7, 3), box(7, 4), box(7, 0x81), box(7, 0xe1), box(7, 0x91), box(7, 0x12), box(7, 0), box(7).apply { imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING })
         for ((n, p) in private.withIndex()) for (from in listOf(true, false)) {
-            openBox(if (from) p else box(7)); type("ㄋㄧˇ")
-            field.gone = true
+            openBox(if (from) p else box(7)); field.gone = true; type("ㄋㄧˇ")
             ime.onFinishInputView(false); ime.onFinishInput()
             openBox(if (from) box(7) else p)
             assertFalse("第 $n 種，${if (from) "從" else "到"}不能記的欄位", offered()); assertEquals(0, composer.readings.size)
-            openBox(box(8)); call("resetComposition"); StarKeyboardService::class.java.getDeclaredField("draft").let { it.isAccessible = true; it.set(ime, null) }
+            openBox(box(8)); call("resetComposition"); get<ArrayDeque<Any>>("drafts").clear()
         }
     }
 
@@ -462,6 +470,43 @@ class KeyboardServiceTest : KeyboardHarness() {
         call("backspace"); assertEquals("早", field.text)
     }
 
+    @Test fun holdingDeleteDoesNotEatTheTextBefore() {
+        field.commitText("早安你們", 1); type("ㄋㄧˇ")
+        field.gone = true
+        repeat(3) { call("backspace") }; settle()
+        repeat(5) { call("deleteWordBackward") }
+        assertEquals("早安你們", field.sent)
+    }
+
+    /** App 自己先把組字定下來（失去焦點時很常見）：離開時不能再寫一份 */
+    @Test fun leavingDoesNotWriteTheTextTwice() {
+        type("ㄋㄧˇㄏㄠˇ")
+        field.finishComposingText()
+        ime.onFinishInputView(false); ime.onFinishInput()
+        assertEquals("你好", field.text)
+        // 字還沒更新完、原本那段又不見了：不確定就不寫
+        attach(Field()); ime.onStartInputView(box(7), false); type("ㄋㄧˇ")
+        val old = field; val hold = stuck(); for (c in "ㄏㄠˇ") key(c)
+        old.editable!!.clear()
+        Thread { Thread.sleep(60); hold.countDown() }.start()
+        ime.onFinishInputView(false); settle()
+        assertEquals("", old.text)
+    }
+
+    @Test fun refusedKoreanIsSentLater() {
+        for (c in "ㅎㅏㄴ") call("typeJamo", c)
+        field.gone = true
+        for (c in "ㄱㅜㄱ") call("typeJamo", c)
+        call("output", "!"); assertFalse("!" in field.text)
+        field.gone = false
+        call("output", "!")
+        assertEquals("한국!", field.text)
+        for (c in "ㅎㅏ") call("typeJamo", c)
+        field.gone = true; repeat(5) { call("backspace") }
+        assertEquals("刪光也不能刪到前面", "한국!", field.sent)
+        ime.onFinishInputView(false); assertEquals("한국!", field.sent)
+    }
+
     /** 等字典的時候使用者又點了別的地方：不能把游標拉回舊的位置 */
     @Test fun theCursorStaysWhereTheUserTappedLast() {
         field.commitText("早安，再見", 1); field.setSelection(3, 3)
@@ -472,6 +517,35 @@ class KeyboardServiceTest : KeyboardHarness() {
         Thread { Thread.sleep(60); old.setSelection(1, 1); hold.countDown() }.start()
         ime.onUpdateSelection(4, 4, 6, 6, 3, 4); settle()
         assertEquals(1, old.cursor)
+    }
+
+    /** 一時打不開（例如空間不夠）：過一下再開鍵盤會真的再試，而且成功；字典檔不會越開越多 */
+    @Test fun aTemporaryDictionaryFailureIsRetriedAndFilesAreClosed() {
+        ime.onDestroy(); idle(); Thread.sleep(200)
+        val start = SQLitePhraseSource.opened.get()
+        val file = File(app.filesDir, "zhuyin.sqlite"); val stamp = File(app.filesDir, "zhuyin.version"); val version = stamp.readText()
+        file.delete(); stamp.delete()   // 測試環境的 App 裡沒有附字典：複製會失敗
+        ime = Robolectric.buildService(StarKeyboardService::class.java).create().get()
+        attach(Field()); view = ime.onCreateInputView()
+        until("載完", 60) { !get<Boolean>("dictionaryLoading") }
+        assertNull(get<ZhuyinEngine?>("engine")); assertEquals(start, SQLitePhraseSource.opened.get())
+        type("ㄋㄧˇ"); assertFalse(call("commitAll", false) as Boolean); assertEquals(1, composer.readings.size)
+        makeDictionary(file); stamp.writeText(version)
+        attach(Field())
+        clock(20_000); ime.onStartInputView(EditorInfo(), false)
+        until("再試完", 60) { !get<Boolean>("dictionaryLoading") }
+        assertNotNull(get<ZhuyinEngine?>("engine")); assertNotNull(get<PinyinEngine?>("pinyinEngine"))
+        type("ㄋㄧˇㄏㄠˇ"); assertEquals("你好", field.text)
+        assertEquals(start + 2, SQLitePhraseSource.opened.get())
+        // 一直開關鍵盤程式、還沒載好就關掉：都要關檔
+        repeat(6) { n ->
+            ime.onDestroy()
+            ime = Robolectric.buildService(StarKeyboardService::class.java).create().get()
+            Thread.sleep(n * 15L)
+        }
+        attach(Field()); view = ime.onCreateInputView()
+        until("載完", 60) { !get<Boolean>("dictionaryLoading") }
+        until("舊的都關了", 20) { SQLitePhraseSource.opened.get() == start + 2 }
     }
 
     /** 拼音那份壞了：注音照用，再試的時候不重新載入好的那份 */

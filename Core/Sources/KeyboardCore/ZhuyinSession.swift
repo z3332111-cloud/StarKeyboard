@@ -199,6 +199,7 @@ final class ZhuyinSession {
             composer.confirmSyllable(at: clock())
             return .stay
         }
+        missing = nil
         if composer.isComposing {
             if !isFresh, engine != nil { refresh(context: lastContext) }
             let unfinished = composer.syllables.contains { $0.open }
@@ -207,6 +208,8 @@ final class ZhuyinSession {
                 $0.span == composer.readings.count && $0.kind != .literal && !PhoneticText.containsPhonetic($0.text)
             } ?? false
             if unfinished || !covers { return .stay }
+            missing = top.flatMap(soundWithoutCharacter)
+            if missing != nil { return .stay }
             return .commit(pick(0, learn: false))
         }
         _ = composer.consumeStrayTone()
@@ -218,12 +221,15 @@ final class ZhuyinSession {
     /// 換鍵盤、或必須先把組字區清掉時。整句送出也記進學習。
     /// context：游標前面的字。最後一個鍵打完還沒查過候選、或前文變了，會照它重查一次再送：
     /// 不能送上一拍的字（打 ㄋㄧ 看到「你」，馬上補 ㄠ 再按標點，要送「鳥」不是「你」）
-    /// 字典還沒載好：查不到字不代表沒有字，打的注音要留著（以前會整串清掉）
+    /// 字典還沒載好：查不到字不代表沒有字，打的注音要留著（以前會整串清掉）。
+    /// 有的音查不到字也一樣：整串留著、missing 是哪個音，不能把它拿掉只送其他的
     func commitAll(context: String? = nil) -> String {
+        missing = nil
         if engine == nil, composer.isComposing { return "" }
         if composer.isComposing, !isFresh(after: context ?? lastContext), engine != nil { refresh(context: context ?? lastContext) }
         let readings = composer.readings
         let text = committedSentence()
+        guard missing == nil else { return "" }
         if !readings.isEmpty, !text.isEmpty, !PhoneticText.containsPhonetic(text) {
             learnCommitted(readings: readings, text: text)
             // 前面一個一個選過字、最後按送出剩下的：前面選的加上剩下的，整個詞記成「自己接受的」
@@ -422,21 +428,39 @@ final class ZhuyinSession {
         return engine.fuzzyPhrases(readings[...]).contains { $0.corrections == 0 && $0.text == text }
     }
 
+    /// 上次要送出時，哪個音沒有字（送不出去，整串留著）
+    private(set) var missing: String?
+
+    /// 這個候選少了哪個音：查不到字的音在候選裡是空的，直接送出去那個音就不見了
+    func soundWithoutCharacter(_ c: Candidate) -> String? {
+        guard c.kind == .sentence || c.kind == .literal, c.text.count < c.span, let engine else { return nil }
+        return Self.firstGap(engine.segmentSpans(Array(composer.readings.prefix(c.span))))
+    }
+    private static func isGap(_ text: String) -> Bool { text.isEmpty || PhoneticText.containsPhonetic(text) }
+    private static func firstGap(_ spans: [(readings: [String], text: String)]) -> String? {
+        spans.first { isGap($0.text) }.map { $0.readings.joined() }
+    }
+
     private func committedSentence() -> String {
         guard !composer.readings.isEmpty else { return "" }
         if let first = candidates.first, first.span == composer.readings.count, !PhoneticText.containsPhonetic(first.text) {
+            missing = soundWithoutCharacter(first)
             return first.text
         }
-        let raw = engine?.bestSegments(composer.readings).map { $0.text }.joined() ?? ""
-        return PhoneticText.commit(raw)
+        let spans = engine?.segmentSpans(composer.readings) ?? []
+        missing = Self.firstGap(spans)
+        return spans.map { $0.text }.joined()
     }
 
     private func commitOverflow() -> String {
         let count = composer.syllables.count - Self.keepTail
         guard count > 0, let engine else { return "" }   // 字典還沒好：先全部留著
         let readings = Array(composer.readings.prefix(count))
-        let text = PhoneticText.commit(engine.bestSegments(readings).map { $0.text }.joined())
-        composer.removeFirst(count)
+        // 只送到第一個查不到字的音前面，從那個音開始都留著
+        let front = engine.segmentSpans(readings).prefix { !Self.isGap($0.text) }
+        let sent = front.reduce(0) { $0 + $1.readings.count }, text = front.map { $0.text }.joined()
+        guard sent > 0 else { return "" }
+        composer.removeFirst(sent)
         picks = []
         lastWord = nil
         return text

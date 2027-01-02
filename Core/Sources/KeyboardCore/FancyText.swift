@@ -128,14 +128,27 @@ final class ShortcutStore {
     }
 
     func load() {
-        if file.isLocked { reloadIfLocked(); return }
+        if file.isLocked || file.needsSave { reloadIfLocked(); return }
         if let data = file.read(Self.canRead), let saved = try? JSONDecoder().decode([Item].self, from: data) { items = saved }
+        file.remember(Self.names(items))
+    }
+
+    private static func names(_ items: [Item]) -> GuardedFile.Names { ["片語": Set(items.map(name))] }
+    private static func name(_ item: Item) -> String { item.code + "\n" + item.phrase }
+
+    /// 檔案裡有這裡不知道的：合進來，不寫檔
+    private func absorb() -> Bool {
+        file.absorb(Self.canRead) { data in
+            let saved = (try? JSONDecoder().decode([Item].self, from: data)) ?? []
+            items = file.combine("片語", mine: items, theirs: saved, name: Self.name)
+            return Self.names(saved)
+        }
     }
 
     /// 之前讀不到：再讀一次，讀到就和這段時間新加的合在一起。回傳現在能不能正常存檔
     @discardableResult
     func reloadIfLocked() -> Bool {
-        file.unlock(Self.canRead) { _ = try mergeBackup($0) }
+        absorb() && (!file.needsSave || file.save(items, Self.names(items), ready: true))
     }
 
     func add(code: String, phrase: String) {
@@ -147,7 +160,7 @@ final class ShortcutStore {
     }
 
     func remove(_ item: Item) {
-        reloadIfLocked()
+        _ = absorb()
         items.removeAll { $0 == item }
         save()
     }
@@ -158,11 +171,12 @@ final class ShortcutStore {
     /// 全部備份還原：只加沒有的，回傳多了幾個
     func mergeBackup(_ data: Data) throws -> Int {
         guard let saved = try? JSONDecoder().decode([Item].self, from: data) else { throw BackupFailure.damaged }
+        _ = absorb()
         var next = items
         for item in saved where !item.code.isEmpty && !item.phrase.isEmpty && !next.contains(item) { next.append(item) }
         let added = next.count - items.count
         guard added > 0 else { return 0 }
-        try file.write(next)
+        try file.write(next, Self.names(next))
         items = next
         return added
     }
@@ -176,8 +190,8 @@ final class ShortcutStore {
 
     @discardableResult
     private func save() -> Bool {
-        let ready = reloadIfLocked()
-        return file.save(items, ready: ready)
+        let ready = absorb()
+        return file.save(items, Self.names(items), ready: ready)
     }
     /// 剛剛沒存成的再存一次
     func saveAgain() -> Bool { !file.needsSave || save() }

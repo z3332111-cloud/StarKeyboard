@@ -49,9 +49,23 @@ final class ZhuyinCursorTests: XCTestCase {
         XCTAssertEqual(session.composer.readings, ["ㄋㄧˇ"])
     }
 
+    /// 字典還沒好：沒有送出，字和游標都不能變
+    func testCursorStaysWhenNothingIsSent() {
+        let session = typed("ㄋㄧˇ")
+        session.moveCursor(-1)
+        let keys = session.composer.keys
+        XCTAssertEqual(session.commitAll(), "")
+        XCTAssertEqual(session.composer.keys, keys)
+        XCTAssertEqual(session.cursor, 2)
+    }
+
     func testCursorClearsWhenCompositionEnds() {
         let session = typed("ㄋㄧˇ")
         session.moveCursor(-1)
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { url.deleteLastPathComponent() }
+        session.engine = SQLiteDB(path: url.appendingPathComponent("Keyboard/Resources/zhuyin.sqlite").path).map { ZhuyinEngine(db: $0, userModel: UserPhraseModel(fileURL: nil)) }
+        XCTAssertNotNil(session.engine)
         _ = session.commitAll()
         XCTAssertNil(session.cursor)
         XCTAssertFalse(session.moveCursor(-1))

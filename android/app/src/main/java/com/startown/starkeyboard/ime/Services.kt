@@ -30,6 +30,9 @@ class SQLitePhraseSource private constructor(private val db: SQLiteDatabase, pri
     private var context = ContextModel.EMPTY
 
     companion object {
+        /** 現在開著幾個字典檔（檢查有沒有忘記關） */
+        val opened = java.util.concurrent.atomic.AtomicInteger()
+
         /** 字典檔壞了可以從 App 裡重新複製一次；每次執行只試一次，不要一直重來 */
         @Volatile var mayCopyAgain = true
 
@@ -61,7 +64,7 @@ class SQLitePhraseSource private constructor(private val db: SQLiteDatabase, pri
                     source.check()
                     return source
                 } catch (e: Throwable) {
-                    source?.db?.close()
+                    source?.close()
                     if (e !is android.database.SQLException && e !is IllegalStateException) throw e
                     if (!mayCopyAgain) throw Broken(e)
                     mayCopyAgain = false
@@ -86,6 +89,9 @@ class SQLitePhraseSource private constructor(private val db: SQLiteDatabase, pri
             return file
         }
     }
+
+    fun close() { opened.decrementAndGet(); db.close() }
+    init { opened.incrementAndGet() }
 
     /** 打得開但裡面是空的，也算壞了 */
     private fun check() {

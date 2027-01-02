@@ -65,6 +65,7 @@ final class UnsentFieldTests: XCTestCase {
         type(vc, "ㄇㄚ")
         XCTAssertEqual(vc.typedReadings.count, 1)
         press(vc, .backspace); press(vc, .backspace)
+        XCTAssertFalse(chips(vc).contains { $0.contains("你") || $0.contains("ㄋ") }, "別的欄位不能看到內容")
         vc.host.documentIdentifier = first
         vc.textDidChange(nil)
         XCTAssertEqual(vc.typedReadings.count, 2, "回到原本那一欄，自動放回來")
@@ -81,6 +82,41 @@ final class UnsentFieldTests: XCTestCase {
         press(vc, .returnKey)
         XCTAssertEqual(vc.typedReadings, [])
         XCTAssertEqual(vc.host.text.trimmingCharacters(in: .newlines), "")
+        hide(vc)
+    }
+
+    /// 沒通知就換欄，再連打好幾個鍵：新欄的字不能被當成舊欄的收走，先收起來的也不能被蓋掉
+    func testSeveralKeysAfterASilentFieldChange() {
+        let vc = HostedKeyboard()
+        show(vc)
+        let first = vc.host.documentIdentifier
+        type(vc, "ㄋㄧˇㄏㄠˇ")
+        vc.host.documentIdentifier = UUID()
+        type(vc, "ㄇㄚ˙ㄇㄚ˙ㄇㄚ˙")
+        XCTAssertEqual(vc.typedReadings.count, 3, "新欄打的都在")
+        XCTAssertEqual(KeyboardViewController.parkedCount, 1)
+        vc.host.documentIdentifier = first
+        vc.textDidChange(nil)
+        XCTAssertEqual(vc.typedReadings.count, 2, "舊欄的自動放回來，兩段都留著")
+        XCTAssertEqual(KeyboardViewController.parkedCount, 1)
+        hide(vc)
+    }
+
+    /// 驗證碼、密碼類的欄位：不收、不問、不放回去
+    func testPrivateFieldsKeepNothing() {
+        let vc = HostedKeyboard()
+        vc.host.textContentType = .oneTimeCode
+        show(vc)
+        type(vc, "ㄋㄧˇ")
+        vc.host.textContentType = nil; vc.host.documentIdentifier = UUID()
+        vc.textDidChange(nil)
+        XCTAssertEqual(vc.typedReadings, [])
+        XCTAssertEqual(KeyboardViewController.parkedCount, 0, "在驗證碼欄打的不收")
+        type(vc, "ㄇㄚ")
+        vc.host.textContentType = .newPassword; vc.host.documentIdentifier = UUID()
+        vc.textDidChange(nil)
+        XCTAssertFalse(chips(vc).contains { $0.contains("沒送出") }, "到了密碼欄不問")
+        XCTAssertEqual(vc.typedReadings, [])
         hide(vc)
     }
 
