@@ -539,12 +539,14 @@ class KeyboardServiceTest : KeyboardHarness() {
         ime.onDestroy(); idle(); Thread.sleep(200)
         val start = SQLitePhraseSource.opened.get()
         val file = File(app.filesDir, "zhuyin.sqlite"); val stamp = File(app.filesDir, "zhuyin.version"); val version = stamp.readText()
-        file.delete(); stamp.delete()   // 測試環境的 App 裡沒有附字典：複製會失敗
+        file.delete(); stamp.delete()
+        val blocker = File(app.filesDir, "zhuyin.sqlite.new"); blocker.deleteRecursively(); assertTrue(blocker.mkdir())   // 寫不進去
         ime = Robolectric.buildService(StarKeyboardService::class.java).create().get()
         attach(Field()); view = ime.onCreateInputView()
         until("載完", 60) { !get<Boolean>("dictionaryLoading") }
         assertNull(get<ZhuyinEngine?>("engine")); assertEquals(start, SQLitePhraseSource.opened.get())
         type("ㄋㄧˇ"); assertFalse(call("commitAll", false) as Boolean); assertEquals(1, composer.readings.size)
+        blocker.delete()
         makeDictionary(file); stamp.writeText(version)
         attach(Field())
         clock(20_000); ime.onStartInputView(EditorInfo(), false)
