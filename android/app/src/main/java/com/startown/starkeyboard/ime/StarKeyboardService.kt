@@ -45,6 +45,7 @@ import com.startown.starkeyboard.core.GlideDecoder
 import com.startown.starkeyboard.core.Pt
 import com.startown.starkeyboard.core.ShortcutStore
 import com.startown.starkeyboard.core.HangulComposer
+import com.startown.starkeyboard.core.PickMemory
 import com.startown.starkeyboard.core.PinyinEngine
 import com.startown.starkeyboard.core.Romaji
 import com.startown.starkeyboard.core.Spelling
