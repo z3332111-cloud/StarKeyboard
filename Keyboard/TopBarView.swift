@@ -222,7 +222,7 @@ final class TopBarView: UIView {
             self.trailing = trailing
             trailingButton.setImage(Self.icon(trailing == .expand ? "chevron.down" : "xmark"), for: .normal)
             trailingButton.isHidden = items.isEmpty && trailing == .expand
-            rebuildCandidates(Array(items.prefix(40)))
+            rebuildCandidates(Array((Self.testFilter.map { items.filter($0) } ?? items).prefix(40)))
         case let .editor(prompt, text, extra, confirm, source):
             isEditor = true
             editorSource.setTitle(source, for: .normal)
@@ -245,6 +245,14 @@ final class TopBarView: UIView {
         setNeedsLayout()
     }
 
+    /// 測試找原因用：選字列只放哪些字。平常是 nil，全部都放
+    static var testFilter: ((String) -> Bool)?
+
+    /// 候選字按鈕：只多了計時，看得出系統排按鈕裡面的字花多久
+    private final class CandidateButton: UIButton {
+        override func layoutSubviews() { WaitTrace.part("按鈕裡的字") { super.layoutSubviews() } }
+    }
+
     private var pressedCandidate: String?
     fileprivate var heldCandidate: String?
 
@@ -256,7 +264,7 @@ final class TopBarView: UIView {
         while candidateButtons.count < items.count {
             let i = candidateButtons.count
             // system 按鈕換標題會有轉場；候選字改用 custom，直接顯示新文字。
-            let b = UIButton(type: .custom)
+            let b = CandidateButton(type: .custom)
             b.tag = i
             b.addAction(UIAction { [weak self, weak b] _ in self?.pressedCandidate = b?.title(for: .normal) }, for: .touchDown)
             b.addAction(UIAction { [weak self, weak b] _ in
@@ -278,9 +286,10 @@ final class TopBarView: UIView {
         // Reuse existing buttons while typing instead of allocating up to 40 per refresh.
         for (i, text) in items.enumerated() {
             let b = candidateButtons[i]
-            if b.title(for: .normal) != text { b.setTitle(text, for: .normal) }
+            if b.title(for: .normal) != text { WaitTrace.part("設按鈕文字") { b.setTitle(text, for: .normal) } }
             // 字加粗；第一個（按空白會送出的）放在主題色的膠囊裡，一眼就看得到
-            b.titleLabel?.font = KeyFonts.font(style.fontID, text: text, size: candidateFontSize, weight: i == 0 ? .heavy : .semibold)
+            let font = WaitTrace.part("找字型") { KeyFonts.font(style.fontID, text: text, size: candidateFontSize, weight: i == 0 ? .heavy : .semibold) }
+            WaitTrace.part("設按鈕字型") { b.titleLabel?.font = font }
             if i == 0 {
                 let pill = style.candidatePill
                 b.backgroundColor = pill.fill.withAlphaComponent(style.usesNativeGlassBar ? 0.85 : 1)
@@ -345,7 +354,8 @@ final class TopBarView: UIView {
         var x: CGFloat = 6
         let ch = candidateScroll.bounds.height
         for (i, b) in candidateButtons.enumerated() {
-            b.titleLabel?.font = KeyFonts.font(style.fontID, text: b.title(for: .normal), size: candidateFontSize, weight: i == 0 ? .heavy : .semibold)
+            let font = WaitTrace.part("找字型") { KeyFonts.font(style.fontID, text: b.title(for: .normal), size: candidateFontSize, weight: i == 0 ? .heavy : .semibold) }
+            WaitTrace.part("設按鈕字型") { b.titleLabel?.font = font }
             let text = b.title(for: .normal) ?? ""
             let textW = WaitTrace.part(text.unicodeScalars.contains { $0.properties.isEmojiPresentation } ? "量表情寬度" : "量字寬") {
                 (text as NSString).size(withAttributes: [.font: b.titleLabel?.font ?? UIFont.systemFont(ofSize: 20)]).width
@@ -357,14 +367,14 @@ final class TopBarView: UIView {
                 b.frame = pill
                 b.layer.cornerRadius = pill.height / 2
                 // 給陰影現成的形狀，iPhone 才不用每一幀從按鈕內容重算陰影（打字時會卡）
-                b.layer.shadowPath = UIBezierPath(roundedRect: b.bounds, cornerRadius: pill.height / 2).cgPath
+                WaitTrace.part("陰影") { b.layer.shadowPath = UIBezierPath(roundedRect: b.bounds, cornerRadius: pill.height / 2).cgPath }
                 x += bw + 4
             } else {
                 b.frame = CGRect(x: x, y: 0, width: bw, height: ch)
                 x += bw
             }
             // 第一個候選字（按空白會送出的）字下面畫底線
-            underline(b, on: i == 0 && style.candidateUnderline, textWidth: ceil(textW))
+            WaitTrace.part("底線") { underline(b, on: i == 0 && style.candidateUnderline, textWidth: ceil(textW)) }
         }
         candidateScroll.contentSize = CGSize(width: x + 6, height: candidateScroll.bounds.height)
 

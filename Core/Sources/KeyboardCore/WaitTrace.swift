@@ -41,6 +41,14 @@ enum WaitTrace {
         return parts.map { ($0.key, $0.value) }.sorted { $0.1 > $1.1 }
     }
 
+    private static var marks: [(name: String, at: Double)] = []
+    /// 記下某件事發生的時間（哪一條執行緒都可以），用來比誰先誰後
+    static func mark(_ name: String) {
+        guard on else { return }
+        lock.lock(); marks.append((name, now())); lock.unlock()
+    }
+    static func takeMarks() -> [(name: String, at: Double)] { lock.lock(); defer { marks = []; lock.unlock() }; return marks }
+
     static func now() -> Double { ProcessInfo.processInfo.systemUptime * 1000 }
 }
 

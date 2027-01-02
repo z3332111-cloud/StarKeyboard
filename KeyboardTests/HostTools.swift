@@ -5,6 +5,12 @@ import Foundation
 enum HostTools {
     private static let dir = URL(fileURLWithPath: "/tmp/nuonuo-trace")
 
+    /// 只送出要求，不等結果。主執行緒卡住時從別的執行緒叫
+    static func askNow(_ tool: String, _ name: String) {
+        guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("ready").path) else { return }
+        try? "\(tool) \(name) \(ProcessInfo.processInfo.processIdentifier) -\n".write(to: dir.appendingPathComponent(name + ".job"), atomically: true, encoding: .utf8)
+    }
+
     static func ask(_ tool: String, _ name: String, _ address: String = "-") {
         guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("ready").path) else { return }
         let done = dir.appendingPathComponent(name + ".done")

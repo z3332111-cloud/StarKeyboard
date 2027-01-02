@@ -11,6 +11,11 @@ on:
       - "android/**"
       - ".github/workflows/android.yml"
   workflow_dispatch:
+    inputs:
+      quick:
+        description: 只跑快速診斷（前幾個鍵、設定面板），不打包也不發佈
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -128,7 +133,7 @@ jobs:
   # 用最佳化的版本編譯，和手機上跑的一樣
   long-tests:
     needs: prepare
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.quick
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
@@ -150,9 +155,64 @@ jobs:
       - name: 連續打字和長句
         run: swift test -c release -Xswiftc -enable-testing --package-path Core --filter StressTests
 
+  quick:
+    # 每一項都從剛開機的模擬器、剛啟動的程式開始，三台順序輪流換，排除「先跑的比較慢」
+    needs: prepare
+    if: github.event_name == 'workflow_dispatch' && inputs.quick
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        order:
+          - testNormal testWithoutEmoji testOnlyWords testSettingsPanelAlone
+          - testWithoutEmoji testOnlyWords testNormal testSettingsPanelAlone
+          - testOnlyWords testNormal testWithoutEmoji testSettingsPanelAlone
+    steps:
+      - uses: actions/checkout@v4
+      - name: 選用 Xcode 26
+        run: sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+      - name: 拿準備好的字典、字體、字表
+        uses: actions/download-artifact@v4
+        with:
+          name: generated-resources
+      - name: 產生 Xcode 專案
+        run: brew install xcodegen && xcodegen generate
+      - name: 快速診斷
+        env:
+          ORDER: ${{ matrix.order }}
+        run: |
+          set -o pipefail
+          xcrun simctl list devices available --json > "$RUNNER_TEMP/sims.json"
+          SIM=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print([v["udid"] for r, ds in d["devices"].items() if "iOS-26" in r for v in ds if v["name"].startswith("iPhone")][0])' "$RUNNER_TEMP/sims.json")
+          nohup bash tools/trace_memory.sh > /dev/null 2>&1 &
+          ARGS=(-project StarKeyboard.xcodeproj -scheme StarKeyboardThemeTests -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath "$RUNNER_TEMP/dd" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule)
+          xcodebuild build-for-testing "${ARGS[@]}" > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E "error:" "$RUNNER_TEMP/build.log" | sort -u | head -40; exit 1; }
+          bad=0
+          for t in $ORDER; do
+            xcrun simctl shutdown "$SIM" 2>/dev/null || true
+            xcrun simctl bootstatus "$SIM" -b > /dev/null
+            echo "=== $t"
+            TEST_RUNNER_QUICK_DIAG=1 xcodebuild test-without-building "${ARGS[@]}" -only-testing:StarKeyboardThemeTests/FirstKeysTests/$t 2>&1 | tee "$RUNNER_TEMP/$t.log" | grep -E "^FIRST|error:|Executed" || bad=1
+            for f in /tmp/nuonuo-trace/stall-*.txt; do
+              [ -f "$f" ] || continue
+              echo "--- 卡住時停在哪裡 $(basename "$f")"; grep -A70 "main-thread" "$f" | cut -c1-190 | head -75; mv "$f" "$f.$t"
+            done
+          done
+          exit $bad
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          retention-days: 3
+          name: quick-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/*.log
+            /tmp/nuonuo-trace
+          if-no-files-found: ignore
+
   theme-tests:
     needs: prepare
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.quick
     runs-on: macos-15-intel
     timeout-minutes: 50
     steps:
@@ -204,7 +264,7 @@ jobs:
 
   build:
     needs: prepare
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.quick
     # ARM runners have repeatedly timed out while waiting for capacity.
     runs-on: macos-15-intel
     timeout-minutes: 30
@@ -264,7 +324,7 @@ jobs:
   release:
     # 手動打包時，測試和編譯都過了才發佈
     needs: [core-tests, long-tests, theme-tests, build]
-    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+    if: github.event_name == 'workflow_dispatch' && !inputs.quick && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

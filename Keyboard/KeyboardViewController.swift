@@ -4053,7 +4053,9 @@ private final class SharedEngines {
             }
             // 系統第一次畫表情要讀表情字型，可能很久：先在背景讀好，不要等到第一次選字才卡在畫面上
             DispatchQueue.global(qos: .utility).async {
+                WaitTrace.mark("預讀表情開始")
                 _ = ("😊，" as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 24, weight: .semibold)])
+                WaitTrace.mark("預讀表情結束")
             }
         }
     }
