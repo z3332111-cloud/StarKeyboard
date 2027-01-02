@@ -8,7 +8,7 @@ import java.util.UUID
 data class ClipItem(val id: String, val text: String, var pinned: Boolean, var date: Long, var category: String? = null)
 
 /** 剪貼簿紀錄：新的在前面，釘選的不會被自動刪掉 */
-class ClipboardStore(private val file: File?, limit: Int = 200) {
+class ClipboardStore(file: File?, limit: Int = 200) : SavedFile(file) {
     companion object {
         const val MAX_TEXT = 20000
     }
@@ -17,37 +17,37 @@ class ClipboardStore(private val file: File?, limit: Int = 200) {
     val categories = ArrayList<String>()
     var limit = limit
         set(value) {
+            if (field == value) return
             field = value
-            trim()
-            save()
+            change { if (trim()) save() }
         }
 
     init {
         load()
     }
 
-    fun load() {
-        items.clear(); categories.clear()
-        val f = file?.takeIf { it.exists() } ?: return
-        runCatching {
-            val raw = f.readText().trim()
-            val doc = if (raw.startsWith("[")) null else JSONObject(raw)
-            val arr = doc?.getJSONArray("items") ?: JSONArray(raw)
-            doc?.optJSONArray("categories")?.let { names ->
-                categories.addAll(ClipboardArchive.validateCategories((0 until names.length()).map { names.getString(it) }))
-            }
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                items.add(ClipItem(o.getString("id"), o.getString("text"), o.optBoolean("pinned"), o.optLong("date"), if (o.isNull("category")) null else o.getString("category")))
-            }
+    override fun startEmpty(damaged: Boolean) { items.clear(); categories.clear() }
+
+    override fun parse(text: String): () -> Unit {
+        val raw = text.trim()
+        val doc = if (raw.startsWith("[")) null else JSONObject(raw)
+        val arr = doc?.getJSONArray("items") ?: JSONArray(raw)
+        val names = doc?.optJSONArray("categories")?.let { n -> ClipboardArchive.validateCategories((0 until n.length()).map { n.getString(it) }) } ?: emptyList()
+        val found = (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            ClipItem(o.getString("id"), o.getString("text"), o.optBoolean("pinned"), o.optLong("date"), if (o.isNull("category")) null else o.getString("category"))
+        }
+        return {
+            items.clear(); items.addAll(found)
+            categories.clear(); categories.addAll(names)
         }
     }
 
     /** 釘選的在最上面，其餘照時間 */
     val ordered get() = items.filter { it.pinned } + items.filter { !it.pinned }
 
-    fun add(text: String, date: Long = System.currentTimeMillis()): Boolean {
-        if (text.isBlank()) return false
+    fun add(text: String, date: Long = System.currentTimeMillis()): Boolean = change {
+        if (text.isBlank()) return@change false
         val stored = if (text.length > MAX_TEXT) text.substring(0, MAX_TEXT) else text
         val i = items.indexOfFirst { it.text == stored }
         if (i >= 0) {
@@ -59,12 +59,12 @@ class ClipboardStore(private val file: File?, limit: Int = 200) {
         }
         trim()
         save()
-        return true
+        true
     }
 
     data class ImportResult(val added: Int, val duplicates: Int, val skipped: Int)
 
-    fun importEntries(entries: List<ClipboardArchive.Entry>, incomingCategories: List<String> = emptyList()): ImportResult {
+    fun importEntries(entries: List<ClipboardArchive.Entry>, incomingCategories: List<String> = emptyList()): ImportResult = change {
         val names = ClipboardArchive.validateCategories(categories + incomingCategories + entries.mapNotNull { it.category })
         require(entries.size <= ClipboardArchive.MAX_ENTRIES) { "最多一次匯入 1,000 筆。" }
         require(entries.all { it.text.codePointCount(0, it.text.length) <= MAX_TEXT }) { "單筆文字太長。" }
@@ -93,84 +93,83 @@ class ClipboardStore(private val file: File?, limit: Int = 200) {
         }
         val merged = added + existing
         commitFolders(merged, names)
-        return ImportResult(added.size, duplicates, skipped)
+        ImportResult(added.size, duplicates, skipped)
     }
 
     /** 改已存的文字。取消編輯時不要呼叫。空白不會覆蓋原本的內容。 */
-    fun updateText(id: String, text: String): Boolean {
+    fun updateText(id: String, text: String): Boolean = change {
         val stored = if (text.length > MAX_TEXT) text.substring(0, MAX_TEXT) else text
-        if (stored.isBlank()) return false
+        if (stored.isBlank()) return@change false
         val i = items.indexOfFirst { it.id == id }
-        if (i < 0) return false
+        if (i < 0) return@change false
         items[i] = items[i].copy(text = stored)
         save()
-        return true
+        true
     }
 
-    fun togglePin(id: String) {
+    fun togglePin(id: String) = change {
         items.find { it.id == id }?.let { it.pinned = !it.pinned }
         save()
     }
 
-    fun remove(id: String) {
+    fun remove(id: String) = change {
         items.removeAll { it.id == id }
         save()
     }
 
-    fun clearUnpinned() {
+    fun clearUnpinned() = change {
         items.removeAll { !it.pinned && it.category == null }
         save()
+        forgetOldCopies()   // 使用者要清掉的，備份裡也不要留
     }
 
-    private fun trim() {
+    private fun trim(): Boolean {
         var unpinned = 0
-        items.retainAll { it.pinned || it.category != null || ++unpinned <= limit }
+        return items.retainAll { it.pinned || it.category != null || ++unpinned <= limit }
     }
 
-    fun addCategory(raw: String) {
+    fun addCategory(raw: String) = change {
         val name = raw.trim()
         require(name !in categories) { "已有同名分類，請換個名稱。" }
         commitFolders(items, ClipboardArchive.validateCategories(categories + name))
     }
-    fun renameCategory(old: String, raw: String) {
+    fun renameCategory(old: String, raw: String) = change {
         val name = raw.trim()
         require(old in categories && (name == old || name !in categories)) { "分類不存在或名稱重複。" }
         commitFolders(items.map { if (it.category == old) it.copy(category = name) else it },
             ClipboardArchive.validateCategories(categories.map { if (it == old) name else it }))
     }
-    fun deleteCategory(name: String) {
+    fun deleteCategory(name: String) = change {
         commitFolders(items.map { if (it.category == name) it.copy(category = null) else it }, categories.filter { it != name })
     }
-    fun assign(id: String, category: String?) {
+    fun assign(id: String, category: String?) = change {
         require(category == null || category in categories) { "分類不存在。" }
         commitFolders(items.map { if (it.id == id) it.copy(category = category) else it }, categories)
     }
     private fun commitFolders(changed: List<ClipItem>, names: List<String>) {
         // Copy before clearing: callers may pass the live lists.
         val next = changed.toList(); val folders = names.toList()
-        persist(next, folders)
+        val before = items.toList(); val beforeNames = categories.toList()
         items.clear(); items.addAll(next)
         categories.clear(); categories.addAll(folders)
+        try { saveOrThrow() } catch (e: java.io.IOException) {
+            // 存不進去：畫面上也不要換
+            items.clear(); items.addAll(before)
+            categories.clear(); categories.addAll(beforeNames)
+            throw e
+        }
     }
-    private fun persist(changed: List<ClipItem>, names: List<String>) {
-        val target = file ?: return
+    override fun text(): String = encode(items, categories)
+    private fun encode(changed: List<ClipItem>, names: List<String>): String {
         val arr = JSONArray()
         changed.forEach { arr.put(JSONObject().put("id", it.id).put("text", it.text).put("pinned", it.pinned)
             .put("date", it.date).put("category", it.category ?: JSONObject.NULL)) }
-        val document = JSONObject().put("items", arr).put("categories", JSONArray(names))
-        val temp = File.createTempFile("clipboard-", ".tmp", target.absoluteFile.parentFile)
-        try {
-            temp.writeText(document.toString())
-            java.nio.file.Files.move(temp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-        } finally { temp.delete() }
+        return JSONObject().put("items", arr).put("categories", JSONArray(names)).toString()
     }
-    private fun save() { persist(items, categories) }
-
 }
 
 /** 我的表符、自製貼圖、最近使用 */
-class EmoticonStore(private val directory: File?) {
+class EmoticonStore(private val directory: File?) : SavedFile(directory?.let { File(it, "emoticons.json") }) {
     companion object {
         val DEFAULT_CUSTOM = listOf("(๑•̀ㅂ•́)و✧", "ʕ•ᴥ•ʔ", "✿♡✿", "(｡･ω･｡)ﾉ♡")
     }
@@ -180,95 +179,100 @@ class EmoticonStore(private val directory: File?) {
     /** 「※ 符號」裡自己加的符號 */
     val symbols = ArrayList<String>()
     private val recents = HashMap<String, MutableList<String>>()
-    private val file get() = directory?.let { File(it, "emoticons.json") }
     val stickerDirectory get() = directory?.let { File(it, "stickers") }
 
     init {
         load()
     }
 
-    fun load() {
+    override fun startEmpty(damaged: Boolean) {
         custom.clear(); stickers.clear(); symbols.clear(); recents.clear()
-        val f = file?.takeIf { it.exists() }
-        if (f == null) {
-            custom.addAll(DEFAULT_CUSTOM)
-            return
-        }
-        runCatching {
-            val o = JSONObject(f.readText())
-            o.optJSONArray("custom")?.let { a -> for (i in 0 until a.length()) custom.add(a.getString(i)) }
-            o.optJSONArray("stickers")?.let { a -> for (i in 0 until a.length()) stickers.add(a.getString(i)) }
-            o.optJSONArray("symbols")?.let { a -> for (i in 0 until a.length()) symbols.add(a.getString(i)) }
-            o.optJSONObject("recents")?.let { r ->
-                for (key in r.keys()) {
-                    val a = r.getJSONArray(key)
-                    recents[key] = MutableList(a.length()) { a.getString(it) }
-                }
+        custom.addAll(DEFAULT_CUSTOM)
+        // 清單壞了，但貼圖的圖檔還在：重新列出來
+        if (damaged) stickerDirectory?.listFiles()?.filter { it.isFile && it.name.endsWith(".png") }
+            ?.sortedByDescending { it.lastModified() }?.forEach { stickers.add(it.name) }
+    }
+
+    override fun parse(text: String): () -> Unit {
+        val o = JSONObject(text)
+        fun list(key: String) = o.optJSONArray(key)?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()
+        val c = list("custom"); val st = list("stickers"); val sy = list("symbols")
+        val re = HashMap<String, MutableList<String>>()
+        o.optJSONObject("recents")?.let { r ->
+            for (key in r.keys()) {
+                val a = r.getJSONArray(key)
+                re[key] = MutableList(a.length()) { a.getString(it) }
             }
+        }
+        return {
+            custom.clear(); custom.addAll(c)
+            stickers.clear(); stickers.addAll(st)
+            symbols.clear(); symbols.addAll(sy)
+            recents.clear(); recents.putAll(re)
         }
     }
 
-    fun addCustom(text: String) {
+    fun addCustom(text: String): Unit = change {
         val t = text.trim()
-        if (t.isEmpty()) return
+        if (t.isEmpty()) return@change
         custom.remove(t)
         custom.add(0, t)
         save()
     }
 
     /** 一次加很多個表符（只存一次檔）：照原本的順序放在最前面，重複的不再加。回傳拿到幾個 */
-    fun addCustomBatch(items: List<String>): Int {
+    fun addCustomBatch(items: List<String>): Int = change {
         val list = items.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (list.isEmpty()) return 0
+        if (list.isEmpty()) return@change 0
         custom.removeAll(list.toSet())
         custom.addAll(0, list)
         save()
-        return list.size
+        list.size
     }
 
-    fun removeCustom(text: String) {
+    fun removeCustom(text: String) = change {
         custom.remove(text)
         save()
     }
 
     /** 加自己的符號；用空白隔開可以一次加好幾個。回傳加了幾個 */
-    fun addSymbols(text: String): Int {
+    fun addSymbols(text: String): Int = change {
         val parts = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
         for (p in parts.reversed()) {
             symbols.remove(p)
             symbols.add(0, p)
         }
         if (parts.isNotEmpty()) save()
-        return parts.size
+        parts.size
     }
 
-    fun removeSymbol(text: String) {
+    fun removeSymbol(text: String) = change {
         symbols.remove(text)
         save()
     }
 
     /** 存一張貼圖，回傳檔名 */
-    fun addSticker(png: ByteArray): String? {
-        val dir = stickerDirectory ?: return null
+    fun addSticker(png: ByteArray): String? = change {
+        val dir = stickerDirectory ?: return@change null
         dir.mkdirs()
         val name = UUID.randomUUID().toString() + ".png"
-        runCatching { File(dir, name).writeBytes(png) }.onFailure { return null }
+        runCatching { SafeFile.write(File(dir, name), png) }.onFailure { return@change null }
         stickers.add(0, name)
         save()
-        return name
+        name
     }
 
     fun stickerFile(name: String) = stickerDirectory?.let { File(it, name) }
 
-    fun removeSticker(name: String) {
-        stickerFile(name)?.delete()
+    fun removeSticker(name: String) = change {
         stickers.remove(name)
         save()
+        stickerFile(name)?.delete()   // 清單存好了才刪圖
     }
 
     fun recents(kind: String): List<String> = recents[kind] ?: emptyList()
 
-    fun pushRecent(text: String, kind: String, limit: Int = 40) {
+    fun pushRecent(text: String, kind: String, limit: Int = 40) = change {
         val list = recents.getOrPut(kind) { ArrayList() }
         list.remove(text)
         list.add(0, text)
@@ -276,11 +280,10 @@ class EmoticonStore(private val directory: File?) {
         save()
     }
 
-    private fun save() {
-        val f = file ?: return
+    override fun text(): String {
         val r = JSONObject()
         for ((k, v) in recents) r.put(k, JSONArray(v))
-        f.writeText(JSONObject().put("custom", JSONArray(custom)).put("stickers", JSONArray(stickers)).put("symbols", JSONArray(symbols)).put("recents", r).toString())
+        return JSONObject().put("custom", JSONArray(custom)).put("stickers", JSONArray(stickers)).put("symbols", JSONArray(symbols)).put("recents", r).toString()
     }
 }
 

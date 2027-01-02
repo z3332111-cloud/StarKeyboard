@@ -1,0 +1,221 @@
+package com.startown.starkeyboard
+
+import com.startown.starkeyboard.core.*
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+
+/** 存檔不能弄丟資料：壞檔、讀不到、寫到一半、App 和鍵盤同時開著。全部用暫時資料夾裡的假資料 */
+class SavedDataTest {
+    private lateinit var dir: File
+    private fun f(name: String) = File(dir, name)
+    @Before fun setUp() { dir = File.createTempFile("saved", "").also { it.delete(); it.mkdirs() } }
+    @After fun tearDown() { dir.deleteRecursively() }
+    /** 檔案在、但打不開（權限、暫時的錯誤）：用資料夾代替，不管誰跑測試都讀不到 */
+    private fun makeUnreadable(name: String): File = f(name).also { it.delete(); it.mkdirs(); File(it, "x").writeText("x") }
+    private val kept get() = dir.walkTopDown().filter { it.isFile }.joinToString("\n") { it.readText() }
+
+    // 剪貼簿
+
+    @Test fun damagedClipboardIsNotOverwrittenByAnEmptyOne() {
+        f("clipboard.json").writeText("""{"items":[{"id":"1","text":"很重要的地址","pinned":true,"date":1},{"id":"2","te""")
+        val store = ClipboardStore(f("clipboard.json"))
+        store.add("新複製的")
+        assertTrue("壞掉的那份要留著", kept.contains("很重要的地址"))
+        assertTrue(ClipboardStore(f("clipboard.json")).items.any { it.text == "新複製的" })
+    }
+
+    @Test fun clipboardComesBackFromTheLastGoodCopy() {
+        ClipboardStore(f("clipboard.json")).apply { add("甲"); add("乙"); togglePin(items[1].id); addCategory("工作") }
+        ClipboardStore(f("clipboard.json"))   // 重新打開一次：這份是好的
+        f("clipboard.json").writeText("")     // 舊版寫到一半被關掉
+        val again = ClipboardStore(f("clipboard.json"))
+        assertEquals(setOf("甲", "乙"), again.items.map { it.text }.toSet())
+        assertTrue(again.items.first { it.text == "甲" }.pinned)
+        assertEquals(listOf("工作"), again.categories)
+    }
+
+    @Test fun reloadingAnUnreadableFileKeepsWhatIsInMemory() {
+        val store = ClipboardStore(f("clipboard.json"))
+        store.add("甲")
+        makeUnreadable("clipboard.json")
+        store.load()
+        assertEquals(listOf("甲"), store.items.map { it.text })
+        runCatching { store.add("乙") }   // 不能存，但也不能當掉
+        assertTrue(f("clipboard.json").isDirectory)
+    }
+
+    @Test fun clearingOnPurposeDoesNotComeBack() {
+        val store = ClipboardStore(f("clipboard.json"))
+        store.add("甲")
+        ClipboardStore(f("clipboard.json"))
+        store.clearUnpinned()
+        assertEquals(0, ClipboardStore(f("clipboard.json")).items.size)
+        assertEquals(0, ClipboardStore(f("clipboard.json")).items.size)
+    }
+
+    // 表情、貼圖、快捷片語
+
+    @Test fun appAndKeyboardDoNotOverwriteEachOther() {
+        val keyboard = EmoticonStore(dir)
+        val app = EmoticonStore(dir)
+        val name = app.addSticker(byteArrayOf(1, 2, 3))!!
+        keyboard.pushRecent("😀", "EMOJI")
+        val again = EmoticonStore(dir)
+        assertTrue("鍵盤存檔時不能把 App 剛加的貼圖蓋掉", name in again.stickers)
+        assertEquals(listOf("😀"), again.recents("EMOJI"))
+
+        val a = ClipboardStore(f("clipboard.json"))
+        val b = ClipboardStore(f("clipboard.json"))
+        a.add("從 App")
+        b.add("從鍵盤")
+        assertEquals(setOf("從 App", "從鍵盤"), ClipboardStore(f("clipboard.json")).items.map { it.text }.toSet())
+
+        val s1 = ShortcutStore(f("shortcuts.json"))
+        val s2 = ShortcutStore(f("shortcuts.json"))
+        s1.add("dz", "地址")
+        s2.add("dh", "電話")
+        assertEquals(2, ShortcutStore(f("shortcuts.json")).items.size)
+    }
+
+    @Test fun damagedStickerListIsKeptAndStickersAreFoundAgain() {
+        val store = EmoticonStore(dir)
+        val name = store.addSticker(byteArrayOf(1, 2, 3))!!
+        store.addCustom("(自己加的)")
+        f("emoticons.json").writeText("""{"custom":["(自己加的)"],"sti""")
+        f("emoticons.bak.json").delete()
+        val again = EmoticonStore(dir)
+        again.pushRecent("😀", "EMOJI")
+        assertTrue(kept.contains("(自己加的)"))
+        assertTrue("貼圖檔還在，要重新列出來", name in EmoticonStore(dir).stickers)
+    }
+
+    @Test fun damagedShortcutsComeBack() {
+        ShortcutStore(f("shortcuts.json")).add("dz", "台北市")
+        ShortcutStore(f("shortcuts.json"))
+        f("shortcuts.json").writeText("[{\"code\":\"dz\"")
+        assertEquals(listOf("台北市"), ShortcutStore(f("shortcuts.json")).matching("DZ"))
+    }
+
+    @Test fun savingNeverLeavesAHalfWrittenFile() {
+        val emo = EmoticonStore(dir)
+        emo.addCustomBatch((0 until 3000).map { "(表符$it)" })
+        var broken = 0
+        var stop = false
+        val watcher = Thread {
+            while (!stop) {
+                val t = runCatching { f("emoticons.json").readText() }.getOrNull() ?: continue
+                if (!t.endsWith("}")) broken++
+            }
+        }.also { it.start() }
+        repeat(200) { emo.pushRecent("字$it", "EMOJI") }
+        stop = true
+        watcher.join()
+        assertEquals("存檔的任何一刻被關掉，檔案都要是完整的", 0, broken)
+    }
+
+    // 選字記憶
+
+    private val nihao = "ㄋㄧˇ-ㄏㄠˇ"
+
+    @Test fun oldLearnedFileIsStillRead() {
+        // 以前版本的格式：沒有「怎麼學到的」、沒有最後一行
+        f("learned.txt").writeText("$nihao\t妳好\t3\t7\n\t妳好\t3\t0\nㄋ*-ㄏ*\t妳好\t3\t7\nㄏㄨㄟˋ\t會\t2\t5\n\t會\t2\t0\n")
+        f("learned-blocked.txt").writeText("怪詞\n")
+        val m = UserPhraseModel(f("learned.txt"))
+        assertEquals(3, m.pickCount(nihao, "妳好"))
+        assertEquals(7, m.recency(nihao, "妳好"))
+        assertTrue(m.isBlocked("怪詞"))
+        m.record(nihao, "妳好")
+        m.flush()
+        val again = UserPhraseModel(f("learned.txt"))
+        assertEquals(4, again.pickCount(nihao, "妳好"))
+        assertEquals(LearnTier.PICKED, again.tier(nihao, "妳好"))
+        assertEquals(2, again.pickCount("ㄏㄨㄟˋ", "會"))
+        // 新檔舊版也讀得懂：前四欄不變，最後一行會被略過
+        val lines = f("learned.txt").readLines()
+        assertTrue(lines.dropLast(1).all { it.split('\t').size == 5 })
+        assertTrue(lines.last().split('\t').size < 3)
+    }
+
+    @Test fun learnedWordsSurviveAnInterruptedSave() {
+        val m = UserPhraseModel(f("learned.txt"))
+        for (i in 0 until 800) m.record(nihao, "詞$i")
+        m.flush()
+        val whole = f("learned.txt").length()
+        var shortest = Long.MAX_VALUE
+        var stop = false
+        val watcher = Thread { while (!stop) { val n = f("learned.txt").length(); if (n < shortest) shortest = n } }.also { it.start() }
+        for (i in 0 until 300) m.record(nihao, "詞$i")
+        m.flush()
+        stop = true
+        watcher.join()
+        assertTrue("存檔時檔案變短過：$shortest／$whole", shortest >= whole)
+    }
+
+    @Test fun emptyLearnedFileFromTheOldVersionUsesTheBackup() {
+        UserPhraseModel(f("learned.txt")).apply { record(nihao, "妳好"); flush() }
+        UserPhraseModel(f("learned.txt")).flush()
+        for (broken in listOf<(File) -> Unit>({ it.writeText("") }, { it.delete() })) {
+            broken(f("learned.txt"))
+            val m = UserPhraseModel(f("learned.txt"))
+            assertEquals(1, m.pickCount(nihao, "妳好"))
+            m.flush()
+            assertTrue(f("learned.txt").readText().contains("妳好"))
+        }
+    }
+
+    @Test fun resettingLearningStaysReset() {
+        UserPhraseModel(f("learned.txt")).apply { record(nihao, "妳好"); flush() }
+        UserPhraseModel(f("learned.txt")).apply { flush(); reset(); flush() }
+        val m = UserPhraseModel(f("learned.txt"))
+        assertEquals(0, m.pickCount(nihao, "妳好"))
+        assertFalse(kept.contains("妳好"))
+    }
+
+    @Test fun unreadableLearnedFileIsNeverReplaced() {
+        makeUnreadable("learned.txt")
+        makeUnreadable("learned-blocked.txt")
+        val m = UserPhraseModel(f("learned.txt"))
+        m.record(nihao, "妳好")
+        m.block("怪詞")
+        m.flush()
+        assertEquals("這次打字還是記得", 1, m.pickCount(nihao, "妳好"))
+        assertNotNull(m.saveProblem)
+        assertTrue(f("learned.txt").isDirectory && f("learned-blocked.txt").isDirectory)
+    }
+
+    @Test fun strangePhrasesCannotBreakTheFile() {
+        val m = UserPhraseModel(f("learned.txt"))
+        m.record(nihao, "有\t分隔")
+        m.record(nihao, "有\n換行")
+        m.record(nihao, "妳好")
+        m.flush()
+        assertEquals(listOf("妳好"), UserPhraseModel(f("learned.txt")).phrases(nihao))
+    }
+
+    // 上限
+
+    private fun reading(i: Int): String {
+        val a = "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏ"
+        val b = "ㄚㄛㄜㄞㄟㄠㄡㄢㄣㄤㄥ"
+        return "${a[i % 11]}${b[i / 11 % 11]}ˋ-${a[i / 121 % 11]}${b[i / 1331 % 11]}ˋ"
+    }
+
+    @Test fun manyWordsAreKeptAndPickedOnesStayLongest() {
+        val m = UserPhraseModel(f("learned.txt"))
+        for (i in 0 until 300) m.record(reading(i), "選$i", LearnTier.PICKED)
+        for (i in 300 until 9000) m.record(reading(i), "動$i", LearnTier.AUTO)
+        assertEquals("自己選過的一個都不能少", 300, (0 until 300).count { m.hasExact(reading(it), "選$it") })
+        val kept = (300 until 9000).count { m.hasExact(reading(it), "動$it") }
+        assertTrue("$kept", kept in 5000..5700)
+        assertTrue("最近的要留著", m.hasExact(reading(8999), "動8999"))
+        assertEquals("全域次數不能一直累積", 300 + kept, m.summary().first)
+        m.flush()
+        val again = UserPhraseModel(f("learned.txt"))
+        assertEquals(300, (0 until 300).count { again.pickCount(reading(it), "選$it") == 1 && again.tier(reading(it), "選$it") == LearnTier.PICKED })
+        assertEquals(300 + kept, again.summary().first)
+    }
+}

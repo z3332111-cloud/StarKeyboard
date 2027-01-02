@@ -50,7 +50,10 @@ class SQLitePhraseSource private constructor(private val db: SQLiteDatabase, pri
             val version = BuildInfo.current(context).toString()
             synchronized(this) {
                 if (!file.exists() || !stamp.exists() || stamp.readText() != version) {
-                    context.assets.open("zhuyin.sqlite").use { input -> file.outputStream().use { input.copyTo(it) } }
+                    // 先複製到旁邊，完整了才換上去：複製到一半被關掉，下次會重新複製
+                    val temp = File(context.filesDir, "zhuyin.sqlite.new")
+                    context.assets.open("zhuyin.sqlite").use { input -> temp.outputStream().use { input.copyTo(it); it.fd.sync() } }
+                    require(temp.renameTo(file))
                     stamp.writeText(version)
                 }
             }

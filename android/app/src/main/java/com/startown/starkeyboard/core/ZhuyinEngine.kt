@@ -33,13 +33,17 @@ interface PhraseSource {
  * 和 iPhone 版 Core/Sources/KeyboardCore/PhraseIndex.swift 的 contextBonus 同一個算法。
  */
 class ContextModel(private val count: (String) -> Int, private val n: Double, private val v: Double) {
-    private val cache = HashMap<String, Int>()
+    private var cache = HashMap<String, Int>()
+    private var old = HashMap<String, Int>()
     private val enabled = n > 0 && v > 0
 
-    private fun c(gram: String): Int = synchronized(cache) {
+    private fun c(gram: String): Int = synchronized(this) {
         cache[gram]?.let { return it }
-        if (cache.size > 12000) cache.clear()
-        val found = runCatching { count(gram) }.getOrDefault(0)
+        old[gram]?.let { cache[gram] = it; return it }
+        // 滿了只丟比較久沒用的那一半，不要全部重查
+        if (cache.size > 6000) { old = cache; cache = HashMap() }
+        // 查的時候出錯：這次當作沒有，但不要記成「真的沒有」
+        val found = runCatching { count(gram) }.getOrElse { return 0 }
         cache[gram] = found
         found
     }
@@ -225,9 +229,7 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
             if (it.key.length == 1 && topSingle != null) score = minOf(score, maxOf(it.value, topSingle + LEARNED_SINGLE_LEAD))
             Scored(it.key, score)
         }
-            .sortedWith(compareByDescending<Scored> { userModel.pickCount(key, it.text) }
-                .thenByDescending { userModel.recency(key, it.text) }
-                .thenByDescending { it.score })
+            .sortedWith(Comparator<Scored> { a, b -> userModel.compare(key, a.text, key, b.text) }.thenByDescending { it.score })
         // 快取要有上限：打字打久了會越存越多
         if (cache.size >= 256) cache.clear()
         cache[key] = result
@@ -423,10 +425,8 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
             if (fitA != fitB) return@Comparator fitB - fitA
             val spanKeyA = readings.take(a.span).joinToString("-")
             val spanKeyB = readings.take(b.span).joinToString("-")
-            val count = userModel.pickCount(spanKeyB, b.text) - userModel.pickCount(spanKeyA, a.text)
-            if (count != 0) return@Comparator count
-            val recent = userModel.recency(spanKeyB, b.text) - userModel.recency(spanKeyA, a.text)
-            if (recent != 0) return@Comparator recent
+            val learned = userModel.compare(spanKeyA, a.text, spanKeyB, b.text)
+            if (learned != 0) return@Comparator learned
             if (initials) {
                 val rareA = userModel.pickCount(spanKeyA, a.text) == 0 && a.score < INITIALS_RARE_SCORE
                 val rareB = userModel.pickCount(spanKeyB, b.text) == 0 && b.score < INITIALS_RARE_SCORE
@@ -550,9 +550,9 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
         return (learned + dictionary).filter { it.isNotEmpty() && !userModel.isBlocked(head + it) }.distinct().take(limit)
     }
 
-    fun learn(readings: List<String>, text: String) {
+    fun learn(readings: List<String>, text: String, tier: LearnTier = LearnTier.PICKED) {
         if (readings.isEmpty() || readings.size > MAX_PHRASE) return
-        userModel.record(readings.joinToString("-"), text)
+        userModel.record(readings.joinToString("-"), text, tier)
         cache.clear()
         fuzzyCache.clear()
         alternativeCache.clear()
@@ -565,22 +565,36 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
         return fuzzyPhrases(readings).any { it.text == text && it.text.length == readings.size }
     }
 
-    /** 送出整句。短句整段記；比較長就分段記。被換成別的字的結果不記。 */
+    /** 照這個讀音（不用猜錯鍵）查得到、或學過這個詞 */
+    private fun knows(readings: List<String>, text: String) =
+        userModel.pickCount(readings.joinToString("-"), text) > 0 || fuzzyPhrases(readings).any { it.corrections == 0 && commit(it.text) == text }
+
+    /**
+     * 送出整句。短句整段記；比較長就分段記。只記「真正送出的字」：斷詞只用來決定在哪裡切，
+     * 切出來的字一律從送出的文字裡拿，而且那一段要是字典或學過的詞才記。對不上就跳過，不猜。
+     */
     fun learnCommitted(readings: List<String>, text: String) {
         if (readings.size != text.length || text.isEmpty()) return
-        val parts = bestSegments(readings)
-        val raw = commit(parts.joinToString("") { it.text })
-        if (readings.size <= MAX_PHRASE && (raw == text || learnableSentence(readings, text))) {
-            learn(readings, text)
+        // 只打聲母送出的：整串剛好是個詞才記，硬湊的句子不拆開記（不然亂按也會學到「去冰」「孔子」）
+        if (isInitialsQuery(readings)) {
+            if (readings.size <= MAX_PHRASE && knows(readings, text)) learn(readings, text, LearnTier.AUTO)
             return
         }
-        var cursor = 0
+        val parts = bestSegments(readings)
+        val same = commit(parts.joinToString("") { it.text }) == text
+        if (same && readings.size <= MAX_PHRASE) {
+            learn(readings, text, LearnTier.AUTO)
+            return
+        }
+        // 有查不到的音（空的一段）就對不準位置，不記
+        if (parts.any { it.text.isEmpty() } || parts.sumOf { it.text.length } != text.length) return
+        var at = 0
         for (part in parts) {
-            val len = if (part.text.isEmpty()) 1 else part.text.length
-            if (part.text.isNotEmpty() && cursor + part.text.length <= readings.size && part.text.length <= MAX_PHRASE) {
-                learn(readings.subList(cursor, cursor + part.text.length), part.text)
-            }
-            cursor += len
+            val end = at + part.text.length
+            val piece = text.substring(at, end)
+            val used = readings.subList(at, end)
+            if (used.size <= MAX_PHRASE && (same || knows(used, piece))) learn(used, piece, LearnTier.AUTO)
+            at = end
         }
     }
 
@@ -607,41 +621,143 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
     }
 }
 
-/** 記住使用者選過的字詞（每行：讀音 TAB 字詞 TAB 次數 TAB 最近一次） */
+/** 怎麼學到的。排名先看這個，再看次數：自動記 10 次的詞，不會蓋過自己點選 2 次的詞 */
+enum class LearnTier {
+    /** 沒選字、整句送出時鍵盤自動斷詞記下的 */
+    AUTO,
+    /** 前面自己點選了幾段、剩下的按送出（整個詞） */
+    ACCEPTED,
+    /** 自己在候選列點選的 */
+    PICKED,
+}
+
+/**
+ * 記住使用者選過的字詞。每行：讀音 TAB 字詞 TAB 次數 TAB 最近一次 TAB 怎麼學到的（0～2，舊檔沒有這欄）。
+ * 最後一行是 #end，看得到就表示整份都寫完了。舊版看得懂新檔（多的會略過）。
+ * 存檔在背景做，連續記好幾個詞只存最後的樣子。
+ */
 class UserPhraseModel(private val file: File?) {
     private val counts = HashMap<String, HashMap<String, Int>>()
     private val recency = HashMap<String, HashMap<String, Int>>()
+    private val tiers = HashMap<String, LearnTier>()
     private val matchingCache = HashMap<String, Map<String, Int>>()
     private val recencyCache = HashMap<String, Map<String, Int>>()
+    private val tierCache = HashMap<String, Map<String, LearnTier>>()
     private var clock = 0
     private val blocked = HashSet<String>()
     private val blockedFile = file?.let { File(it.parentFile, it.nameWithoutExtension + "-blocked.txt") }
+    private val backupFile = file?.let { SafeFile.backup(it) }
+    /** 檔案在、但這次讀不到：不能寫，不然會用空的蓋掉整個詞庫 */
+    private var unreadable = false
+    private var blockedUnreadable = false
+    /** 已經排了一次存檔、還沒寫：再有改變不用再排，寫的時候拿最新的 */
+    private val waiting = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** 最後一次存檔失敗的原因（沒失敗是 null）。存不進去就不會有記憶，要讓使用者看得到 */
+    @Volatile var saveProblem: String? = null
+        private set
+
+    /** 讀音照「每個音的開頭」分組：查的時候只比同一組，詞多了也不會變慢 */
+    private val buckets = HashMap<String, HashSet<String>>()
+    private val parts = HashMap<String, List<String>>()
+    private fun bucket(p: List<String>) = buildString { p.forEach { s -> s.firstOrNull()?.let { append(it) } } }
+    private fun index(reading: String) {
+        if (reading.isEmpty() || reading in parts) return
+        val p = reading.split('-')
+        parts[reading] = p
+        buckets.getOrPut(bucket(p)) { HashSet() }.add(reading)
+    }
+    private fun unindex(reading: String) {
+        val p = parts.remove(reading) ?: return
+        val key = bucket(p)
+        buckets[key]?.let { it.remove(reading); if (it.isEmpty()) buckets.remove(key) }
+    }
 
     init {
-        blockedFile?.takeIf { it.exists() }?.forEachLine { if (it.isNotBlank()) blocked.add(it.trim()) }
-        file?.takeIf { it.exists() }?.forEachLine { line ->
+        flush()   // 上一個鍵盤畫面可能還有沒寫完的
+        blockedFile?.takeIf { it.exists() }?.let { f ->
+            runCatching { f.readLines() }.onSuccess { lines -> lines.forEach { if (it.isNotBlank()) blocked.add(it.trim()) } }
+                .onFailure { blockedUnreadable = true }
+        }
+        file?.let { load(it) }
+        for (reading in counts.keys) index(reading)
+    }
+
+    private class Parsed(val lines: List<Array<String>>, val complete: Boolean) {
+        val words get() = lines.mapTo(HashSet()) { it[1] }.size
+    }
+
+    private fun parse(text: String): Parsed {
+        val lines = ArrayList<Array<String>>()
+        var complete = false
+        text.lineSequence().forEach { line ->
+            if (line.startsWith(END)) { complete = true; return@forEach }
             val parts = line.split('\t')
-            if (parts.size >= 3) {
-                val count = parts[2].toIntOrNull() ?: return@forEachLine
-                counts.getOrPut(parts[0]) { HashMap() }[parts[1]] = count
-                val whenSeen = parts.getOrNull(3)?.toIntOrNull() ?: 0
-                if (whenSeen > 0) recency.getOrPut(parts[0]) { HashMap() }[parts[1]] = whenSeen
-                if (whenSeen > clock) clock = whenSeen
-            }
+            if (parts.size >= 3 && parts[1].isNotEmpty() && (parts[2].toIntOrNull() ?: 0) > 0) lines.add(parts.toTypedArray())
+        }
+        return Parsed(lines, complete)
+    }
+
+    private fun load(f: File) {
+        val backup = backupFile
+        // 讀檔失敗（檔案在、但打不開）和檔案不存在是兩回事
+        val main = if (f.exists()) runCatching { parse(f.readText()) }.getOrElse { unreadable = true; saveProblem = "選字記憶暫時讀不到"; return } else null
+        val saved = if (backup != null && backup.exists()) runCatching { parse(backup.readText()) }.getOrNull() else null
+        // 主檔不見、或是空的又沒有寫完的記號（以前的版本寫到一半被關掉）：用備份。有記號的空檔是使用者自己清除的
+        val lost = main == null || (main.lines.isEmpty() && !main.complete)
+        if (lost && saved != null && saved.lines.isNotEmpty()) { apply(saved); save(); return }
+        if (main == null) return
+        apply(main)
+        if (main.lines.isEmpty() || backup == null) return
+        // 讀得到的這份就是「上一份好的」。舊備份的詞多很多的話先另外留著，不直接蓋掉
+        if (saved != null && saved.words > main.words * 2) SafeFile.setAside(backup)
+        runCatching { SafeFile.write(backup, serialized()) }
+    }
+
+    private fun apply(p: Parsed) {
+        for (parts in p.lines) {
+            val (reading, phrase) = parts
+            counts.getOrPut(reading) { HashMap() }[phrase] = parts[2].toInt()
+            val whenSeen = parts.getOrNull(3)?.toIntOrNull() ?: 0
+            if (whenSeen > 0) recency.getOrPut(reading) { HashMap() }[phrase] = whenSeen
+            if (whenSeen > clock) clock = whenSeen
+            val tier = parts.getOrNull(4)?.toIntOrNull()?.let { LearnTier.values().getOrNull(it) }
+            if (tier != null && tier != LearnTier.AUTO) tiers[tierKey(reading, phrase)] = tier
         }
     }
+
+    private fun tierKey(reading: String, phrase: String) = reading + "\t" + phrase
 
     /**
      * 同樣的打法選過：每次加 0.8（log10，大約變成 6 倍常用），最多算 5 次；
      * 不管用什麼打法，這個字詞選過就再加一點（每次 0.4，最多 5 次）。只記字的那一欄 key 是空字串。
+     * 自己點選過的再加 0.8、自己按送出接受的加 0.4。
      */
     fun boost(reading: String, phrase: String): Double {
         val same = minOf(matchingCounts(reading)[phrase] ?: 0, 5) * 0.8
         val any = minOf(counts[""]?.get(phrase) ?: 0, 5) * 0.4
-        return same + any
+        val tier = if (same == 0.0) 0.0 else when (tier(reading, phrase)) { LearnTier.PICKED -> 0.8; LearnTier.ACCEPTED -> 0.4; LearnTier.AUTO -> 0.0 }
+        return same + any + tier
     }
 
     fun pickCount(reading: String, phrase: String) = matchingCounts(reading)[phrase] ?: 0
+
+    fun tier(reading: String, phrase: String): LearnTier = tierCache.getOrPut(reading) {
+        matched(reading).mapValues { it.value.tier }
+    }[phrase] ?: LearnTier.AUTO
+
+    /** 排序用：先比學到的方式，再比次數、最近一次。a 在前面是負的，0 是兩個一樣 */
+    fun compare(readingA: String, a: String, readingB: String, b: String): Int {
+        val countA = pickCount(readingA, a)
+        val countB = pickCount(readingB, b)
+        // 只有學過的詞才比方式
+        if (countA > 0 && countB > 0) {
+            val byTier = tier(readingB, b).compareTo(tier(readingA, a))
+            if (byTier != 0) return byTier
+        }
+        if (countA != countB) return countB.compareTo(countA)
+        return recency(readingB, b).compareTo(recency(readingA, a))
+    }
 
     /** 選過、以 head 開頭的較長字詞（選越多次越前面），給聯想用 */
     fun learnedStartingWith(head: String): List<String> =
@@ -656,37 +772,46 @@ class UserPhraseModel(private val file: File?) {
     fun phrases(reading: String): List<String> =
         if (reading.isEmpty()) emptyList() else matchingCounts(reading).keys.sorted()
 
-    private fun matchingCounts(reading: String): Map<String, Int> = matchingCache.getOrPut(reading) {
-        matched(reading).mapValues { it.value.first }
+    private fun matchingCounts(reading: String): Map<String, Int> {
+        if (matchingCache.size >= 512) matchingCache.clear()
+        return matchingCache.getOrPut(reading) { matched(reading).mapValues { it.value.count } }
     }
 
-    private fun matchingRecency(reading: String): Map<String, Int> = recencyCache.getOrPut(reading) {
-        matched(reading).mapValues { it.value.second }
+    private fun matchingRecency(reading: String): Map<String, Int> {
+        if (recencyCache.size >= 512) recencyCache.clear()
+        return recencyCache.getOrPut(reading) { matched(reading).mapValues { it.value.recency } }
     }
 
-    private fun matched(reading: String): Map<String, Pair<Int, Int>> {
+    private class Seen(val count: Int, val recency: Int, val tier: LearnTier)
+
+    private fun matched(reading: String): Map<String, Seen> {
         val query = reading.split('-')
-        val result = HashMap<String, Pair<Int, Int>>()
-        fun merge(phrases: Map<String, Int>, times: Map<String, Int>) {
-            for ((phrase, count) in phrases) {
-                val whenSeen = times[phrase] ?: 0
-                val old = result[phrase]
-                if (old == null) result[phrase] = count to whenSeen
-                else result[phrase] = maxOf(old.first, count) to maxOf(old.second, whenSeen)
+        val result = HashMap<String, Seen>()
+        // 「ㄙ|ㄕ*」兩種開頭都算
+        val keys = if ('|' in reading) ZhuyinEngine.expandAlternatives(reading).map { bucket(it.split('-')) }.distinct() else listOf(bucket(query))
+        for (saved in keys.flatMap { buckets[it] ?: emptySet<String>() }) {
+            val have = parts[saved] ?: continue
+            if (have.size != query.size) continue
+            val fits = saved == reading || query.indices.all { i ->
+                query[i] == have[i] || ZhuyinEngine.matchPenalty(listOf(query[i]), listOf(have[i])) != null ||
+                    ZhuyinEngine.matchPenalty(listOf(have[i]), listOf(query[i])) != null
             }
-        }
-        for ((saved, phrases) in counts) {
-            if (saved.isEmpty()) continue
-            val parts = saved.split('-')
-            if (parts.size != query.size) continue
-            if (query.zip(parts).all { (want, have) ->
-                    want == have || ZhuyinEngine.matchPenalty(listOf(want), listOf(have)) != null ||
-                        ZhuyinEngine.matchPenalty(listOf(have), listOf(want)) != null
-                }) {
-                merge(phrases, recency[saved] ?: emptyMap())
+            if (!fits) continue
+            val times = recency[saved]
+            for ((phrase, count) in counts[saved] ?: continue) {
+                val seen = Seen(count, times?.get(phrase) ?: 0, tiers[tierKey(saved, phrase)] ?: LearnTier.AUTO)
+                val old = result[phrase]
+                result[phrase] = if (old == null) seen else
+                    Seen(maxOf(old.count, seen.count), maxOf(old.recency, seen.recency), maxOf(old.tier, seen.tier))
             }
         }
         return result
+    }
+
+    private fun clearCaches() {
+        matchingCache.clear()
+        recencyCache.clear()
+        tierCache.clear()
     }
 
     private fun abbreviation(reading: String): String? {
@@ -699,41 +824,77 @@ class UserPhraseModel(private val file: File?) {
         return if (abbr == reading) null else abbr
     }
 
-    fun record(reading: String, phrase: String) {
-        if (reading.isEmpty() || phrase.isEmpty()) return
-        matchingCache.clear()
-        recencyCache.clear()
+    /** 學到的方式只會往上升（自己點選過，之後自動記到也還是「點選過」） */
+    private fun raise(reading: String, phrase: String, tier: LearnTier) {
+        if (tier == LearnTier.AUTO) return
+        val key = tierKey(reading, phrase)
+        if (tier > (tiers[key] ?: LearnTier.AUTO)) tiers[key] = tier
+    }
+
+    @Synchronized fun record(reading: String, phrase: String, tier: LearnTier = LearnTier.PICKED) {
+        // 分隔、換行會讓檔案對不起來
+        if (reading.isEmpty() || phrase.isEmpty() || phrase.any { it == '\t' || it == '\n' || it == '\r' }) return
+        clearCaches()
         clock += 1
+        index(reading)
         val count = (counts.getOrPut(reading) { HashMap() }[phrase] ?: 0) + 1
         counts.getOrPut(reading) { HashMap() }[phrase] = count
         recency.getOrPut(reading) { HashMap() }[phrase] = clock
         counts.getOrPut("") { HashMap() }[phrase] = (counts[""]?.get(phrase) ?: 0) + 1
+        raise(reading, phrase, tier)
         abbreviation(reading)?.let { abbr ->
+            index(abbr)
             val previous = counts.getOrPut(abbr) { HashMap() }[phrase] ?: 0
             counts.getOrPut(abbr) { HashMap() }[phrase] = maxOf(previous, count)
             recency.getOrPut(abbr) { HashMap() }[phrase] = clock
+            raise(abbr, phrase, tier)
         }
         trim()
         save()
     }
 
+    private class Entry(val reading: String, val phrase: String, val count: Int, val seen: Int, val tier: LearnTier)
+
+    /** 簡拼（ㄋ*-ㄏ*）是從完整讀音另外記的，和使用者真的學到的詞分開算，不佔名額 */
+    private fun isShort(reading: String) = reading.split('-').all { it.endsWith('*') && it.length <= 2 }
+
+    private var sinceTrim = 0
+    /** 超過上限：先丟自動記下的，再丟選得少、又比較久沒選的。一次清到 95%，不用每記一個就整理 */
     private fun trim() {
-        val entries = ArrayList<Triple<String, String, Pair<Int, Int>>>()
+        // 每次最多多兩筆，不用每次都數
+        if (++sinceTrim < 50) return
+        sinceTrim = 0
+        val a = trim(short = false)
+        val b = trim(short = true)
+        if (!a && !b) return
+        // 每個讀音都不記得的詞，「任何讀音」那一格也一起拿掉，不然檔案會一直長
+        val live = HashSet<String>()
+        for ((reading, phrases) in counts) if (reading.isNotEmpty()) live.addAll(phrases.keys)
+        counts[""]?.keys?.retainAll(live)
+    }
+
+    private fun trim(short: Boolean): Boolean {
+        if (counts.entries.sumOf { if (it.key.isEmpty() || isShort(it.key) != short) 0 else it.value.size } <= ENTRY_CAP) return false
+        val entries = ArrayList<Entry>()
         for ((reading, phrases) in counts) {
-            if (reading.isEmpty()) continue
+            if (reading.isEmpty() || isShort(reading) != short) continue
             for ((phrase, count) in phrases) {
-                entries.add(Triple(reading, phrase, count to (recency[reading]?.get(phrase) ?: 0)))
+                entries.add(Entry(reading, phrase, count, recency[reading]?.get(phrase) ?: 0, tiers[tierKey(reading, phrase)] ?: LearnTier.AUTO))
             }
         }
-        if (entries.size <= ENTRY_CAP) return
-        entries.sortWith(compareBy<Triple<String, String, Pair<Int, Int>>> { it.third.first }.thenBy { it.third.second })
-        for (item in entries.take(entries.size - ENTRY_CAP)) {
-            counts[item.first]?.remove(item.second)
-            recency[item.first]?.remove(item.second)
-            if (counts[item.first].isNullOrEmpty()) {
-                counts.remove(item.first)
-                recency.remove(item.first)
-            }
+        entries.sortWith(compareBy<Entry> { it.tier }.thenBy { it.count }.thenBy { it.seen })
+        for (item in entries.take(entries.size - ENTRY_CAP * 95 / 100)) remove(item.reading, item.phrase)
+        return true
+    }
+
+    private fun remove(reading: String, phrase: String) {
+        tiers.remove(tierKey(reading, phrase))
+        recency[reading]?.remove(phrase)
+        counts[reading]?.remove(phrase)
+        if (counts[reading].isNullOrEmpty()) {
+            counts.remove(reading)
+            recency.remove(reading)
+            unindex(reading)
         }
     }
 
@@ -741,18 +902,11 @@ class UserPhraseModel(private val file: File?) {
     val blockedPhrases: List<String> get() = blocked.sorted()
 
     /** 移除不要的詞：記下來不再出現，選過的次數也一起忘掉 */
-    fun block(phrase: String) {
+    @Synchronized fun block(phrase: String) {
         if (phrase.isEmpty()) return
         blocked.add(phrase)
-        matchingCache.clear()
-        recencyCache.clear()
-        for (reading in counts.keys.toList()) {
-            val m = counts[reading] ?: continue
-            if (m.remove(phrase) != null) {
-                recency[reading]?.remove(phrase)
-                if (m.isEmpty()) { counts.remove(reading); recency.remove(reading) }
-            }
-        }
+        clearCaches()
+        for (reading in counts.keys.toList()) if (counts[reading]?.containsKey(phrase) == true) remove(reading, phrase)
         save()
         saveBlocked()
     }
@@ -763,21 +917,24 @@ class UserPhraseModel(private val file: File?) {
 
     private fun saveBlocked() {
         val f = blockedFile ?: return
-        runCatching { f.writeText(blocked.sorted().joinToString("\n")) }
+        if (blockedUnreadable) return
+        val text = blocked.sorted().joinToString("\n")
+        saver.execute { runCatching { SafeFile.write(f, text) } }
     }
 
-    fun reset() {
+    @Synchronized fun reset() {
         counts.clear()
         recency.clear()
-        matchingCache.clear()
-        recencyCache.clear()
+        tiers.clear()
+        parts.clear()
+        buckets.clear()
+        clearCaches()
         clock = 0
+        // 使用者要求清除：備份也要清掉，不能之後又跑回來
+        val old = backupFile
+        saver.execute { old?.delete(); old?.let { SafeFile.old(it).delete() } }
         save()
     }
-
-    /** 最後一次存檔失敗的原因（沒失敗是 null）。存不進去就不會有記憶，要讓使用者看得到 */
-    var saveProblem: String? = null
-        private set
 
     /** 記住了幾個字詞、最近記住的幾個（給設定裡「看看記住了哪些字」） */
     fun summary(limit: Int = 6): Pair<Int, List<String>> {
@@ -787,19 +944,34 @@ class UserPhraseModel(private val file: File?) {
         return words to latest.entries.sortedByDescending { it.value }.take(limit).map { it.key }
     }
 
+    private fun serialized() = buildString {
+        for ((r, m) in counts) for ((p, c) in m) {
+            append(r).append('\t').append(p).append('\t').append(c)
+                .append('\t').append(recency[r]?.get(p) ?: 0)
+                .append('\t').append((tiers[tierKey(r, p)] ?: LearnTier.AUTO).ordinal).append('\n')
+        }
+        append(END).append('\n')
+    }
+
     private fun save() {
         val f = file ?: return
-        saveProblem = runCatching {
-            f.writeText(buildString {
-                for ((r, m) in counts) for ((p, c) in m) {
-                    append(r).append('\t').append(p).append('\t').append(c)
-                        .append('\t').append(recency[r]?.get(p) ?: 0).append('\n')
-                }
-            })
-        }.exceptionOrNull()?.let { it.localizedMessage ?: it.toString() }
+        if (unreadable) return
+        if (waiting.getAndSet(true)) return
+        saver.execute {
+            waiting.set(false)
+            val text = synchronized(this) { serialized() }   // 整理幾千行也在背景做，不佔打字的時間
+            saveProblem = runCatching { SafeFile.write(f, text) }.exceptionOrNull()?.let { it.localizedMessage ?: it.toString() }
+        }
+    }
+
+    /** 等排著的存檔寫完 */
+    fun flush() {
+        runCatching { saver.submit {}.get(3, java.util.concurrent.TimeUnit.SECONDS) }
     }
 
     companion object {
-        const val ENTRY_CAP = 2000
+        const val ENTRY_CAP = 6000
+        private const val END = "#end"
+        private val saver = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "learned-save").also { it.isDaemon = true } }
     }
 }

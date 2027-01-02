@@ -108,7 +108,7 @@ object FancyText {
 }
 
 /** 快捷片語：打縮寫（中文、英文都可以）就跳出整段常用的話 */
-class ShortcutStore(private val file: File?) {
+class ShortcutStore(file: File?) : SavedFile(file) {
     data class Item(val code: String, val phrase: String)
 
     val items = ArrayList<Item>()
@@ -117,27 +117,23 @@ class ShortcutStore(private val file: File?) {
         load()
     }
 
-    fun load() {
-        items.clear()
-        val f = file?.takeIf { it.exists() } ?: return
-        runCatching {
-            val arr = JSONArray(f.readText())
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                items.add(Item(o.getString("code"), o.getString("phrase")))
-            }
-        }
+    override fun startEmpty(damaged: Boolean) { items.clear() }
+
+    override fun parse(text: String): () -> Unit {
+        val arr = JSONArray(text)
+        val found = (0 until arr.length()).map { i -> arr.getJSONObject(i).let { Item(it.getString("code"), it.getString("phrase")) } }
+        return { items.clear(); items.addAll(found) }
     }
 
-    fun add(code: String, phrase: String) {
+    fun add(code: String, phrase: String): Unit = change {
         val c = code.trim()
-        if (c.isEmpty() || phrase.isEmpty()) return
+        if (c.isEmpty() || phrase.isEmpty()) return@change
         items.removeAll { it.code == c && it.phrase == phrase }
         items.add(0, Item(c, phrase))
         save()
     }
 
-    fun remove(item: Item) {
+    fun remove(item: Item) = change {
         items.remove(item)
         save()
     }
@@ -149,10 +145,9 @@ class ShortcutStore(private val file: File?) {
         return items.filter { it.code.equals(t, ignoreCase = true) }.map { it.phrase }
     }
 
-    private fun save() {
-        val f = file ?: return
+    override fun text(): String {
         val arr = JSONArray()
         for (it in items) arr.put(JSONObject().put("code", it.code).put("phrase", it.phrase))
-        f.writeText(arr.toString())
+        return arr.toString()
     }
 }

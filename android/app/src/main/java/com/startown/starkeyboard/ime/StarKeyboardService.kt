@@ -95,7 +95,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     private val mainHandler = Handler(Looper.getMainLooper())
     private val candidateThread = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val dictLock = Any()
-    private var candidateGeneration = 0
+    @Volatile private var candidateGeneration = 0
 
     // 狀態
     private var mode = InputMode.ZHUYIN
@@ -114,14 +114,11 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     private var suggestionSource = SuggestionSource.ASSOCIATION
     private var panel: PanelKind? = null
     private var editorText: String? = null
-    /** 這一串注音裡一個一個選過的字（讀音、字），整串打完把整個詞記起來 */
-    private val zhPicks = ArrayList<Pair<List<String>, String>>()
-    /** 這次組字有沒有點過不是第一個的候選（自己挑的字）、是不是每個字都是用點的 */
-    private var zhOffTop = false
-    private var zhExplicit = true
-    /** 上一次用點的選完的字：下一個字緊接著打又是自己挑的，就合成一個詞記住（分開打「夏」「夏」→ 學會「夏夏」） */
-    private var zhLastWord: Pair<List<String>, String>? = null
-    private var zhLastOffTop = false
+    /** 選字時要學什麼（一個一個選的字合成詞）。用的時候要鎖 dictLock */
+    private val memory = PickMemory { engine }
+    /** 畫面上的候選是照哪一串注音查的。和現在打的不一樣就是舊的，不能拿來送 */
+    private var candidateReadings: List<String> = emptyList()
+    private val candidatesAreOld get() = composer.isComposing && pinyinBuffer.isEmpty() && kanaBuffer.isEmpty() && candidateReadings != composer.readings
     // 編輯框裡的游標位置（字串索引）；null = 永遠在最後面
     private var editorCursor: Int? = null
     // 打注音打到一半，游標在注音中間時是第幾個鍵的前面；null = 在最後面（平常的打法）
@@ -218,14 +215,17 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             val source = SQLitePhraseSource.open(this)
             val plain = SQLitePhraseSource.open(this, "plain")
             val prefixes = source?.let { Bopomofo.prefixes(it.syllables()) }?.takeIf { it.isNotEmpty() }
+            val learned = UserPhraseModel(File(filesDir, "learned.txt"))
+            val learnedPinyin = UserPhraseModel(File(filesDir, "learned-pinyin.txt"))
             mainHandler.post {
+                if (destroyed) return@post   // 還在載字典，鍵盤就被系統收掉了
                 if (source != null) {
-                    engine = ZhuyinEngine(source, UserPhraseModel(File(filesDir, "learned.txt"))).also { it.fuzzy = fuzzyOptions() }
+                    engine = ZhuyinEngine(source, learned).also { it.fuzzy = fuzzyOptions() }
                     composer.validPrefixes = prefixes
                     composer.validSyllables = source.syllables().toSet()
                 }
                 if (plain != null) {
-                    pinyinEngine = PinyinEngine(ZhuyinEngine(plain, UserPhraseModel(File(filesDir, "learned-pinyin.txt")), toneless = true), plain.pinyinTable())
+                    pinyinEngine = PinyinEngine(ZhuyinEngine(plain, learnedPinyin, toneless = true), plain.pinyinTable())
                     converter = ChineseConverter { plain.simplified(it) }
                 }
             }
@@ -237,13 +237,19 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         }
     }
 
+    private var destroyed = false
     override fun onDestroy() {
+        destroyed = true
+        candidateGeneration++
+        mainHandler.removeCallbacksAndMessages(null)
         getSharedPreferences("keyboard", Context.MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(liveListener)
         soundPool?.release()
         soundPool = null
         (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).removePrimaryClipChangedListener(clipListener)
         spellSession?.close()
         ink.close()
+        candidateThread.shutdown()
+        engine?.userModel?.flush()   // 刪除、選字都在背景存，等它寫完
         super.onDestroy()
     }
 
@@ -338,7 +344,10 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     }
 
     private fun resetComposition() {
+        candidateGeneration++   // 還在背景算的是上一個輸入框的，不要了
+        candidateReadings = emptyList()
         composer.clear()
+        synchronized(dictLock) { memory.breakWord() }   // 前後兩段不接成一個詞
         zyCursor = null
         kanaBuffer = ""
         pinyinBuffer = ""
@@ -459,6 +468,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             return
         }
         if (isComposing) return
+        synchronized(dictLock) { memory.breakWord() }
         // 在編輯框裡（例如改剪貼簿）：移動編輯框自己的游標
         val ec = editorCursor
         val et = editorText
@@ -580,11 +590,9 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         }
         // 新的一串開始：記下游標前面已經打好的字，整句選字從那裡接下去
         if (composer.syllables.isEmpty()) {
-            zhPicks.clear()
-            zhOffTop = false
-            zhExplicit = true
+            synchronized(dictLock) { memory.start() }
             val before = editorText ?: currentInputConnection?.getTextBeforeCursor(8, 0)?.toString().orEmpty()
-            engine?.setContext(if (settings.associations) before else "")
+            synchronized(dictLock) { engine?.setContext(if (settings.associations) before else "") }
         }
         composer.input(c, android.os.SystemClock.uptimeMillis() / 1000.0)
         if (composer.syllables.size > 180) {
@@ -603,7 +611,10 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         val generation = ++candidateGeneration
         val readings = composer.readings.toList()
         val eng = engine
+        if (candidateThread.isShutdown) return
         candidateThread.execute {
+            // 又打了別的鍵：這一份不用算了，不然打很快時後面的都要排隊等
+            if (generation != candidateGeneration) return@execute
             val list = if (readings.isEmpty() || eng == null) emptyList() else synchronized(dictLock) { eng.candidates(readings) }.mapNotNull {
                 val text = ZhuyinEngine.commit(it.text)
                 if (text.isEmpty()) null else Candidate(text, it.span, it.kind)
@@ -611,6 +622,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             mainHandler.post {
                 if (generation != candidateGeneration) return@post
                 if (pinyinBuffer.isNotEmpty() || kanaBuffer.isNotEmpty()) return@post
+                candidateReadings = readings
                 candidates = withRawZhuyin(withShortcuts(list).filter { it.text.isNotEmpty() && ZhuyinEngine.commit(it.text) == it.text })
                 candidatePanel?.setCandidates(candidates.map { it.text })
                 refreshTopBar()
@@ -734,6 +746,8 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
 
     private fun space() {
         if (composer.isComposing) mainHandler.post { zyNote("空白") }
+        // 打很快時背景可能還沒算完最後一個鍵：先照現在的注音算好再決定送什麼
+        if (candidatesAreOld) updateCandidates()
         if (mode == InputMode.ZHUYIN && layer == KeyboardLayer.LETTERS && composer.isComposing && zyCursor != null) {
             // 游標在注音中間：空白鍵打一聲
             val i = zyCursor!!
@@ -905,6 +919,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     }
 
     private fun deleteOutput() {
+        synchronized(dictLock) { memory.breakWord() }
         val t = editorText
         if (t != null && editorResult == null) {
             val c = editorCursor
@@ -927,6 +942,16 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         }
     }
 
+    /** 游標前面真正的字，不算還在組的那一段；看不到就是 null */
+    private fun textBeforeComposition(): String? {
+        editorText?.let { t -> return editorCursor?.let { t.take(it) } ?: t }
+        val before = currentInputConnection?.getTextBeforeCursor(64, 0)?.toString() ?: return null
+        if (!composer.isComposing) return before
+        // 組字區應該就在游標前面；對不上（App 還沒更新、或不給看）就當作看不到
+        val typing = compositionText
+        return if (before.endsWith(typing)) before.dropLast(typing.length) else null
+    }
+
     /** 注音、日文組字時，把正在打的字顯示在輸入框裡（底下有底線） */
     private fun syncComposing() {
         if (editorText != null) return
@@ -939,6 +964,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     private fun updateCandidates() {
         candidateGeneration++
         candidateOriginals = emptyList()
+        candidateReadings = composer.readings.toList()
         candidates = when {
             pinyinBuffer.isNotEmpty() -> {
                 // 拼音：查到的是繁體，要的話轉成簡體；轉完一樣的只留一個
@@ -1132,24 +1158,16 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             return
         }
         if (composer.isComposing) {
+            // 點到的候選是照之前的注音查的：不能送，換成新的讓使用者再選
+            if (candidatesAreOld) { updateCandidates(); return }
             val c = candidates.getOrNull(i) ?: return
             mainHandler.post { zyNote("選「${c.text}」") }
             // 只有「直接送出注音」那一個候選會留下注音符號，其他一律拿掉
             val text = if (c.kind == Candidate.Kind.RAW) c.text else ZhuyinEngine.commit(c.text)
-            val used = composer.readings.take(c.span)
-            val sentenceOk = c.kind == Candidate.Kind.SENTENCE &&
-                synchronized(dictLock) { engine?.learnableSentence(used, text) } == true
-            // 自己挑的字：不是第一個候選，或是以前就自己選過（已經學會排到第一個了）
-            if (i > 0 || (learn && c.kind == Candidate.Kind.PHRASE &&
-                    synchronized(dictLock) { engine?.userModel?.pickCount(used.joinToString("-"), text) ?: 0 } > 0)) zhOffTop = true
-            if (!learn) zhExplicit = false
-            if (c.kind != Candidate.Kind.LITERAL && c.kind != Candidate.Kind.RAW && text.isNotEmpty()) {
-                if (learn || c.kind == Candidate.Kind.PHRASE || sentenceOk) synchronized(dictLock) { engine?.learn(used, text) }
-                // 一個一個字選出來的詞：先記著，整串打完再把整個詞記起來（下次直接出現）
-                zhPicks.add(used to text)
-            } else {
-                zhPicks.clear()
-                zhExplicit = false
+            val before = textBeforeComposition()
+            synchronized(dictLock) {
+                memory.beforePick(before)
+                memory.pick(i, c, composer.readings, text, learn, rest = composer.readings.size > c.span, before = before)
             }
             if (text.isNotEmpty()) output(text)
             composer.removeFirst(c.span)
@@ -1157,9 +1175,6 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             if (composer.isComposing) {
                 updateCandidates()
             } else {
-                learnPicks(emptyList(), "")
-                joinWithPrevious()
-                zhPicks.clear()
                 candidates = emptyList()
                 closeCandidatePanel()
                 showAssociations(text)
@@ -1208,36 +1223,6 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     }
 
     /** rawPinyin：拼音照打的字母送出（拼音打到一半按換行鍵，像三星鍵盤） */
-    /** 一個一個選出來的字合成一個詞記起來（再加上最後按空白送出的 rest）；字數和讀音數要對得上 */
-    /** 一個字一個字分開打、每次都自己挑字：和前一個字合成一個詞記住（最多三個字，其中一段是單字） */
-    private fun joinWithPrevious() {
-        val r = zhPicks.flatMap { it.first }
-        val t = zhPicks.joinToString("") { it.second }
-        if (!zhExplicit || zhPicks.isEmpty() || r.size != t.length) { zhLastWord = null; return }
-        val prev = zhLastWord
-        val before = editorText ?: currentInputConnection?.getTextBeforeCursor(8, 0)?.toString().orEmpty()
-        if (prev != null && (zhLastOffTop || zhOffTop) && prev.second.length + t.length <= 3 &&
-            minOf(prev.second.length, t.length) == 1 && before.endsWith(prev.second + t)) {
-            synchronized(dictLock) { engine?.learn(prev.first + r, prev.second + t) }
-            zhLastWord = (prev.first + r) to (prev.second + t)
-            zhLastOffTop = true
-        } else {
-            zhLastWord = r to t
-            zhLastOffTop = zhOffTop
-        }
-    }
-
-    private fun learnPicks(restReadings: List<String>, rest: String) {
-        if (zhPicks.isEmpty()) return
-        val r = zhPicks.flatMap { it.first }
-        val t = zhPicks.joinToString("") { it.second }
-        if (r.size != t.length) return
-        synchronized(dictLock) {
-            if (zhPicks.size > 1) engine?.learn(r, t)
-            if (rest.isNotEmpty()) engine?.learn(r + restReadings, t + rest)
-        }
-    }
-
     private fun commitAll(rawPinyin: Boolean = false) {
         if (!isComposing) return
         val text: String
@@ -1250,6 +1235,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             text = Romaji.finalize(kanaBuffer)
             kanaBuffer = ""
         } else {
+            if (candidatesAreOld) updateCandidates()   // 不能送上一拍的字
             val readings = composer.readings.toList()
             val top = candidates.firstOrNull()
             text = if (top != null && top.span == readings.size && ZhuyinEngine.commit(top.text) == top.text) {
@@ -1257,11 +1243,11 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             } else {
                 ZhuyinEngine.commit(safely { synchronized(dictLock) { engine?.bestSegments(readings) }?.joinToString("") { it.text } } ?: "")
             }
-            if (text.isNotEmpty()) synchronized(dictLock) { engine?.learnCommitted(readings, text) }
-            // 前面一個一個選過字、最後按空白送出剩下的：前面選的加上剩下的，整個詞記起來
-            if (text.isNotEmpty() && readings.size == text.length) learnPicks(readings, text)
-            zhPicks.clear()
-            zhLastWord = null
+            val before = textBeforeComposition()
+            synchronized(dictLock) {
+                memory.beforePick(before)
+                memory.commit(readings, text)
+            }
             composer.clear()
             zyCursor = null
         }
@@ -1274,7 +1260,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
 
     private fun showAssociations(text: String) {
         val words = if (settings.associations && editorText == null && (mode == InputMode.ZHUYIN || mode == InputMode.HANDWRITING)) {
-            engine?.associations(text) ?: emptyList()
+            synchronized(dictLock) { engine?.associations(text) } ?: emptyList()
         } else if (settings.associations && editorText == null && mode == InputMode.PINYIN) {
             // 拼音：用繁體原文查，結果再轉簡體
             (pinyinEngine?.engine?.associations(text) ?: emptyList()).map { simplify(it) }.distinct()
@@ -1586,7 +1572,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
                 onDownloadTheme = { id -> downloadTheme(id) },
                 shortcuts = shortcuts,
                 onAddShortcut = { beginEditor(EditorPurpose.SHORTCUT_PHRASE) },
-                onResetLearning = { engine?.resetLearning(); toast("已清除選字學習紀錄") },
+                onResetLearning = { synchronized(dictLock) { engine?.resetLearning() }; toast("已清除選字學習紀錄") },
                 onRestoreBlocked = {
                     val e = engine
                     if (e == null) toast("字典還在載入，等一下再試")
@@ -1713,7 +1699,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             lastSoundStyle = settings.keySoundStyle
             if (settings.keySound) playKeySound()
         }
-        engine?.fuzzy = fuzzyOptions()
+        synchronized(dictLock) { engine?.fuzzy = fuzzyOptions() }
         if (mode !in settings.enabledModes) {
             mode = settings.enabledModes.first()
             settings.lastMode = mode
@@ -2019,7 +2005,9 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         val reopenClipboard = editorPurpose == EditorPurpose.CLIPBOARD_ITEM
         editingClipId = null
         editorCursor = null
+        candidateGeneration++
         composer.clear()
+        synchronized(dictLock) { memory.breakWord() }
         zyCursor = null
         kanaBuffer = ""
         pinyinBuffer = ""
