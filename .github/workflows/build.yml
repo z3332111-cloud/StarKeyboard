@@ -202,6 +202,12 @@ jobs:
             echo "=== $item"
             case $t in *LongTime) export TEST_RUNNER_SOAK_MINUTES="${MINUTES:-60}";; esac
             TEST_RUNNER_QUICK_DIAG=1 xcodebuild test-without-building "${ARGS[@]}" -only-testing:StarKeyboardThemeTests/$t > "$RUNNER_TEMP/${item//[:\/]/-}.log"; code=$?
+            if [ $code = 70 ]; then
+              # 雲端機器有時候找不到模擬器（程式還沒開始跑）：重開模擬器服務再試一次
+              echo "找不到模擬器，重試"; xcrun simctl shutdown all; killall -9 com.apple.CoreSimulator.CoreSimulatorService; sleep 20
+              xcrun simctl bootstatus "$SIM" -b > /dev/null
+              TEST_RUNNER_QUICK_DIAG=1 xcodebuild test-without-building "${ARGS[@]}" -only-testing:StarKeyboardThemeTests/$t > "$RUNNER_TEMP/${item//[:\/]/-}.log"; code=$?
+            fi
             grep -E "^FIRST|^REAL|error:|Executed 1|Executed [0-9]+ tests" "$RUNNER_TEMP/${item//[:\/]/-}.log" || true
             echo "RESULT $item exit=$code"; [ $code = 0 ] || bad=1
             for f in /tmp/nuonuo-trace/stall-*.txt; do
