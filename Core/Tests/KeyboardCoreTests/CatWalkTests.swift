@@ -36,13 +36,81 @@ final class CatWalkTests: XCTestCase {
         XCTAssertFalse(c.facesLeft)
     }
 
-    func testComposingWalksAndCommitDoesNotJump() {
+    private func run(_ c: inout CatWalk, _ seconds: Double) { for _ in 0..<Int((seconds * 60).rounded()) { c.advance(1.0 / 60) } }
+
+    func testMarchesInPlaceWhileComposingThenWalksWhenSent() {
         var c = CatWalk()
-        c.update(context: "", composing: 2)
-        _ = finish(&c)
-        XCTAssertEqual(c.steps, 2)
+        var frames = Set<Int>()
+        for n in 1...2 {
+            c.update(context: "", composing: n)
+            for _ in 0..<60 { c.advance(1.0 / 60); frames.insert(c.frame(of: 12)); XCTAssertEqual(c.x, 0, "還沒送出，位置不動") }
+        }
+        XCTAssertEqual(frames.count, 12, "整輪踏步都有播到")
+        XCTAssertEqual(c.items(1)[0].index, 0, "小魚還在地上")
         c.update(context: "你好", composing: 0)
-        XCTAssertFalse(c.isMoving, "送出時字數一樣，貓不用動")
+        XCTAssertEqual(c.steps, 2, "送出兩個字走兩步")
+        _ = finish(&c)
+        XCTAssertEqual(c.x, 2 * CatWalk.stride)
+        XCTAssertEqual(c.items(1)[0].index, 2)
+        run(&c, 0.5)
+        XCTAssertTrue([0, 6].contains(c.frame(of: 12)), "腳要踩在地上才停")
+        // 只刪注音不後退
+        c.update(context: "你好", composing: 1)
+        run(&c, 0.3)
+        c.update(context: "你好", composing: 0)
+        run(&c, 0.3)
+        XCTAssertEqual(c.x, 2 * CatWalk.stride)
+        XCTAssertFalse(c.facesLeft)
+    }
+
+    func testSitsAfterAPauseAndStandsUpBeforeMoving() {
+        var c = CatWalk()
+        XCTAssertEqual(c.sit, 1, "一開始坐著")
+        XCTAssertFalse(c.isLively)
+        c.update(context: "早", composing: 0)
+        XCTAssertTrue(c.isLively)
+        c.advance(1.0 / 60)
+        XCTAssertEqual(c.x, 0, "先站起來再走")
+        XCTAssertLessThan(c.sit, 1)
+        _ = finish(&c)
+        XCTAssertEqual(c.sit, 0)
+        run(&c, CatWalk.sitDelay - 0.1)
+        XCTAssertEqual(c.sit, 0, "剛停下來先站著")
+        XCTAssertFalse(c.isLively, "站著等的時候不用一直重畫")
+        var frames: [Int] = []
+        for _ in 0..<60 { c.advance(1.0 / 60); if c.sit > 0, c.sit < 1 { frames.append(c.sitFrame(of: 4)) } }
+        XCTAssertEqual(c.sit, 1)
+        XCTAssertEqual(Set(frames), [0, 1, 2, 3])
+        XCTAssertEqual(frames, frames.sorted())
+        XCTAssertFalse(c.isLively)
+        // 沒有坐下的連續圖：直接切換
+        c.sitsGradually = false
+        c.update(context: "早", composing: 1)
+        c.advance(1.0 / 60)
+        XCTAssertEqual(c.sit, 0)
+        // 注音打到一半放著：最後也會坐下
+        run(&c, CatWalk.marchLimit + CatWalk.sitDelay + 1)
+        XCTAssertEqual(c.sit, 1)
+        XCTAssertFalse(c.isLively)
+        // 沒有坐著的圖：站著
+        c.canSit = false
+        c.jump()
+        run(&c, 5)
+        XCTAssertEqual(c.sit, 0)
+        XCTAssertFalse(c.isLively)
+    }
+
+    func testTurnsForwardWhenTypingAgainAfterDeleting() {
+        var c = CatWalk()
+        c.update(context: "早安", composing: 0)
+        _ = finish(&c)
+        c.update(context: "早", composing: 0)
+        _ = finish(&c)
+        XCTAssertTrue(c.facesLeft)
+        c.update(context: "早", composing: 1)
+        run(&c, 0.3)
+        XCTAssertFalse(c.facesLeft)
+        XCTAssertEqual(c.x, CatWalk.stride)
     }
 
     func testPicksOneItemPerCharacterAndPutsItBack() {

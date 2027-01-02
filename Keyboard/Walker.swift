@@ -23,7 +23,8 @@ enum WalkerKind: String, CaseIterable {
 }
 
 /// 一組角色的圖：每個檔案是一張橫排的連續動作，全部面向右邊，張數自動算
-/// 檔名：cat-walk、cat-idle、cat-item（hamster、rabbit 也一樣）
+/// 檔名：cat-walk（走路、原地踏步）、cat-sit（從站到坐，倒著播是站起來）、cat-idle（坐著休息）、cat-item（hamster、rabbit 也一樣）。
+/// 除了 walk，少了哪個檔都不會出錯
 final class WalkerArt {
     /// 角色一格（120×96，3 倍圖）
     static let size = CGSize(width: 40, height: 32)
@@ -48,13 +49,15 @@ final class WalkerArt {
 
     let kind: WalkerKind
     let walk: Strip
+    let sit: Strip?
     let idle: Strip?
     /// 地上的小魚、葵花子、胡蘿蔔；沒有圖就只有角色自己走
     let item: Strip?
 
-    init(kind: WalkerKind, walk: Strip, idle: Strip?, item: Strip? = nil) {
+    init(kind: WalkerKind, walk: Strip, sit: Strip? = nil, idle: Strip?, item: Strip? = nil) {
         self.kind = kind
         self.walk = walk
+        self.sit = sit
         self.idle = idle
         self.item = item
     }
@@ -66,11 +69,11 @@ final class WalkerArt {
         func strip(_ part: String, _ size: CGSize) -> Strip? {
             path(kind.rawValue + "-" + part).flatMap { Strip(UIImage(contentsOfFile: $0)?.cgImage, size: size) }
         }
-        return strip("walk", size).map { WalkerArt(kind: kind, walk: $0, idle: strip("idle", size), item: strip("item", kind.itemSize)) }
+        return strip("walk", size).map { WalkerArt(kind: kind, walk: $0, sit: strip("sit", size), idle: strip("idle", size), item: strip("item", kind.itemSize)) }
     }
 }
 
-/// 選字列上面的走道。只有在走路時才每一格重畫；停下來只偶爾動一下，再久就完全不動
+/// 選字列上面的走道。走路、踏步、坐下時才一格一格重畫；坐著只偶爾動一下，再久就完全不動
 final class WalkerView: UIView {
     private(set) var walk = CatWalk()
     private let body = CALayer()
@@ -82,8 +85,6 @@ final class WalkerView: UIView {
     private var lastTime: CFTimeInterval = 0
 
     private static let idleInterval = 0.125
-    /// 停下來先站一下再換成休息的樣子，打字中間的空檔才不會一直坐下又站起來
-    private static let standTicks = 4
     /// 休息時大部分時間不動：每一輪先停這麼久，再播一次動作（眨眼、啃葵花子）
     private static let holdTicks = 14
 
@@ -117,7 +118,10 @@ final class WalkerView: UIView {
 
     func setArt(_ a: WalkerArt?) {
         art = a
-        if a == nil { stop() }
+        stop()
+        walk.canSit = a?.sit != nil || a?.idle != nil
+        walk.sitsGradually = a?.sit != nil
+        walk.jump()
         body.contents = nil
         for l in items { l.removeFromSuperlayer() }
         items = []
@@ -142,12 +146,13 @@ final class WalkerView: UIView {
         idleTimer = nil
     }
 
-    /// animated = false：剛打開鍵盤，直接站在現在的位置
+    /// animated = false：剛打開鍵盤，直接坐在現在的位置
     func update(context: String, composing: Int, animated: Bool) {
         guard art != nil else { return }
         walk.update(context: context, composing: composing)
+        // 關掉動態效果的人：不走路、不踏步，只換位置
         if !animated || UIAccessibility.isReduceMotionEnabled || window == nil { walk.jump() }
-        if walk.isMoving { startWalking() } else if link == nil { rest() }
+        if walk.isLively { startWalking() } else if link == nil { rest() }
         draw()
     }
 
@@ -178,7 +183,9 @@ final class WalkerView: UIView {
     fileprivate func tick(_ l: CADisplayLink) {
         let dt = lastTime == 0 ? 1.0 / 60 : min(0.1, l.timestamp - lastTime)
         lastTime = l.timestamp
-        if !walk.advance(dt) {
+        let lively = walk.advance(dt)
+        l.preferredFramesPerSecond = walk.isMoving ? 60 : 30   // 原地的動作不用那麼密，把時間留給打字
+        if !lively {
             link?.invalidate()
             link = nil
             rest()
@@ -188,9 +195,14 @@ final class WalkerView: UIView {
 
     private func rest() {
         idleTick = 0
-        guard idleTimer == nil, art?.idle != nil, window != nil, !UIAccessibility.isReduceMotionEnabled else { return }
+        guard idleTimer == nil, walk.canSit, window != nil, !UIAccessibility.isReduceMotionEnabled else { return }
         idleTimer = Timer.scheduledTimer(withTimeInterval: Self.idleInterval, repeats: true) { [weak self] t in
             guard let self = self else { t.invalidate(); return }
+            if self.walk.sit < 1 {   // 還站著：時間到了就坐下
+                if self.walk.advance(Self.idleInterval) { self.startWalking() }
+                self.draw()
+                return
+            }
             self.idleTick += 1
             // 半分鐘沒打字就不動了，省電
             if Double(self.idleTick) * Self.idleInterval > 30 { self.idleTick = 0; self.idleTimer?.invalidate(); self.idleTimer = nil }
@@ -206,9 +218,12 @@ final class WalkerView: UIView {
         drawItems(art)
         let strip: WalkerArt.Strip
         let i: Int
-        if !walk.isMoving, let idle = art.idle, idleTimer == nil || idleTick >= Self.standTicks {
+        if walk.sit >= 1, let idle = art.idle {
             strip = idle
             i = max(0, idleTick % (Self.holdTicks + idle.frames) - Self.holdTicks)
+        } else if walk.sit > 0, let sit = art.sit {
+            strip = sit
+            i = walk.sitFrame(of: sit.frames)
         } else {
             strip = art.walk
             i = walk.frame(of: art.walk.frames)

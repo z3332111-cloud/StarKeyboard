@@ -6,7 +6,7 @@ import XCTest
 final class WalkerTests: XCTestCase {
     private func pump(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
-    private func art(_ kind: WalkerKind = .cat) throws -> WalkerArt {
+    private func art(_ kind: WalkerKind = .cat, sits: Bool = true) throws -> WalkerArt {
         func sheet(_ n: Int, _ w: Int = 120, _ h: Int = 96) -> CGImage? {
             let f = UIGraphicsImageRendererFormat()
             f.scale = 1
@@ -16,11 +16,13 @@ final class WalkerTests: XCTestCase {
         }
         let walk = try XCTUnwrap(WalkerArt.Strip(sheet(12)))
         let idle = try XCTUnwrap(WalkerArt.Strip(sheet(6)))
+        let sit = try XCTUnwrap(WalkerArt.Strip(sheet(4)))
+        XCTAssertEqual(sit.frames, 4)
         XCTAssertEqual(walk.frames, 12)
         XCTAssertEqual(idle.frames, 6)
         let item = try XCTUnwrap(WalkerArt.Strip(sheet(1, Int(kind.itemSize.width) * 3, Int(kind.itemSize.height) * 3), size: kind.itemSize))
         XCTAssertEqual(item.frames, 1)
-        return WalkerArt(kind: kind, walk: walk, idle: idle, item: item)
+        return WalkerArt(kind: kind, walk: walk, sit: sits ? sit : nil, idle: idle, item: item)
     }
 
     func testWalksForwardTurnsBackAndRests() throws {
@@ -30,10 +32,11 @@ final class WalkerTests: XCTestCase {
         let v = WalkerView(frame: CGRect(x: 0, y: 0, width: 390, height: 32))
         window.addSubview(v)
         v.layoutIfNeeded()
-        v.setArt(try art())
+        let a = try art()
+        v.setArt(a)
         let cat = try XCTUnwrap(v.layer.sublayers?.last)
         v.update(context: "", composing: 0, animated: false)
-        XCTAssertEqual(cat.position.x, 20, accuracy: 0.1, "沒打字時站在最左邊")
+        XCTAssertEqual(cat.position.x, 20, accuracy: 0.1, "沒打字時在最左邊")
         XCTAssertNotNil(cat.contents)
         let fish = try XCTUnwrap(v.layer.sublayers?.first)
         XCTAssertNotNil(fish.contents)
@@ -41,8 +44,15 @@ final class WalkerTests: XCTestCase {
         XCTAssertEqual(fish.frame.maxY, 32, accuracy: 0.1, "平躺在地上")
 
         if UIAccessibility.isReduceMotionEnabled { throw XCTSkip("這台模擬器關掉了動態效果") }
-        v.update(context: "早安", composing: 1, animated: true)
-        pump(1.5)
+        func shows(_ s: WalkerArt.Strip?) -> Bool { (cat.contents as AnyObject?) === s?.image }
+        XCTAssertTrue(shows(a.idle), "打開時坐著")
+        v.update(context: "", composing: 2, animated: true)
+        pump(1)
+        XCTAssertTrue(shows(a.walk), "注音還沒送出：原地踏步")
+        XCTAssertTrue(v.isAnimating)
+        XCTAssertEqual(cat.position.x, 20, accuracy: 0.1)
+        v.update(context: "早安呀", composing: 0, animated: true)
+        pump(1)
         XCTAssertEqual(cat.position.x, 20 + 3 * 14, accuracy: 0.1)
         XCTAssertEqual(cat.transform.m11, 1)
         v.update(context: "早", composing: 0, animated: true)
@@ -52,8 +62,21 @@ final class WalkerTests: XCTestCase {
         XCTAssertEqual(fish.transform.m11, 1, "地上的魚不用轉")
         XCTAssertEqual(fish.position.x - cat.position.x, 30, accuracy: 0.1, "刪掉就放回地上")
 
+        pump(2)
+        XCTAssertTrue(shows(a.idle), "停一下就坐著休息")
+        // 沒有坐下的連續圖也不會出錯
+        let plain = try art(sits: false)
+        v.setArt(plain)
+        v.update(context: "早", composing: 1, animated: true)
+        pump(0.5)
+        XCTAssertTrue(shows(plain.walk))
+        v.update(context: "早", composing: 0, animated: true)
+        pump(2.5)
+        XCTAssertTrue(shows(plain.idle))
+
+        v.update(context: "早", composing: 1, animated: true)
         v.setArt(nil)
-        XCTAssertFalse(v.isAnimating, "收起鍵盤就停")
+        XCTAssertFalse(v.isAnimating, "踏步到一半收起鍵盤也要停")
         XCTAssertNil(cat.contents)
         XCTAssertNil(fish.superlayer)
     }
