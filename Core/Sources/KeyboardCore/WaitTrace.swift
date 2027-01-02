@@ -25,15 +25,23 @@ enum WaitTrace {
     private static var parts: [String: Double] = [:]
     /// 量某一段花多久（同一個動作裡做好幾次就加起來）。一段可以包著另一段
     static func part<T>(_ name: String, _ body: () -> T) -> T {
-        guard on, Thread.isMainThread else { return body() }
-        let from = now()
+        guard Thread.isMainThread else { return body() }
+        lock.lock(); stages.append(name); lock.unlock()
+        let from = on ? now() : 0
         defer {
-            let ms = now() - from
             lock.lock()
-            parts[name, default: 0] += ms
+            if on { parts[name, default: 0] += now() - from }
+            stages.removeLast()
+            lastStage = name
             lock.unlock()
         }
         return body()
+    }
+    private static var stages: [String] = [], lastStage = ""
+    /// 主執行緒現在在做哪一段（從外到裡）；不在任何一段裡就說剛做完的是哪一段
+    static var doing: String {
+        lock.lock(); defer { lock.unlock() }
+        return stages.isEmpty ? (lastStage.isEmpty ? "不知道" : "「\(lastStage)」之後") : stages.joined(separator: " → ")
     }
     /// 這個動作裡每一段花多久，從久到短；讀完歸零，所以每個動作分開算
     static func takeParts() -> [(name: String, ms: Double)] {

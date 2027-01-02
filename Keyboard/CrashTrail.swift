@@ -7,13 +7,12 @@ import os
 /// 只記動作名稱和記憶體，不記打的字。
 enum CrashTrail {
     private static let trailKey = "crashTrail"
-    private static let aliveKey = "crashTrailAlive"
     private static let lastKey = "crashTrailLast"
     private static let historyKey = "crashTrailHistory"
     private static let d = UserDefaults.standard
 
-    /// 現在鍵盤用了多少記憶體（MB）；iPhone 給鍵盤的上限大約 60～70MB
-    /// 離系統把鍵盤關掉還剩多少記憶體（MB）。每支手機、每個 App 裡都不一樣（紀錄看過 100MB 就被關、也看過 170MB 還活著）
+    /// 離系統把鍵盤關掉還剩多少記憶體（MB）。每支手機、每個 App 裡都不一樣（紀錄看過 100MB 就被關、也看過 170MB 還活著；
+    /// iPhone16,2 的系統紀錄是 177MB 被關）
     /// 系統沒給這個數字時是 0：當成不知道
     static func remainingMB() -> Double {
         Double(os_proc_available_memory()) / 1_048_576
@@ -68,20 +67,21 @@ enum CrashTrail {
         d.set(list, forKey: trailKey)
     }
 
-    /// 鍵盤一開始：上次沒有正常收起來，就把上次的足跡存成「當掉紀錄」，回傳 true
-    @discardableResult
-    static func start() -> Bool {
-        var crashed = d.bool(forKey: aliveKey)
+    /// 每個畫面什麼時候出現、收起，是不是同一個程式
+    static let screens = ScreenLog(defaults: d)
+    private static let watch = MainWatch()
+
+    /// 鍵盤畫面出現。上一個程式沒有正常結束，就把它的足跡存下來，回傳是哪一種結束
+    static func start(_ screen: Int) -> ScreenLog.Ending? {
+        let error = pendingError
+        pendingError = nil
+        let ending = screens.appear(screen, hadError: error != nil)
+        let crashed = ending != nil
         var list = crashed ? (d.stringArray(forKey: trailKey) ?? []) : []
-        // 上次是程式出錯（不是被系統收掉）：把錯誤的種類和出錯的位置接在後面
-        if let error = pendingError {
-            pendingError = nil
-            if !crashed { list = d.stringArray(forKey: trailKey) ?? [] }
-            crashed = true
+        if let ending { list.append("（\(ending.text)）") }
+        if let error {
             list.append("—— 出錯的地方 ——")
             list.append(contentsOf: error.split(separator: "\n").prefix(40).map(String.init))
-        } else if crashed {
-            list.append("（沒有程式錯誤：多半是系統把鍵盤關掉，例如記憶體不夠或太久沒回應）")
         }
         // 之前每次收起來時用了多少記憶體：看得出是慢慢變多，還是突然變多
         if crashed, let history = d.stringArray(forKey: historyKey), !history.isEmpty {
@@ -92,15 +92,29 @@ enum CrashTrail {
             d.set(list, forKey: lastKey)
         }
         d.set([String](), forKey: trailKey)
-        d.set(true, forKey: aliveKey)
+        screens.remaining(remainingMB())
         mark("開啟（還剩 \(Int(remainingMB()))MB 可以用）")
-        return crashed
+        watch.onStuck = { what in
+            screens.stuck(what)
+            screens.note("主畫面超過 1 秒沒反應：\(what)")
+            stuckForTest?(what)
+        }
+        watch.onBack = { seconds in
+            screens.stuck(nil)
+            screens.note(String(format: "主畫面又動了，這次停了 %.1f 秒", seconds))
+        }
+        watch.start()
+        return ending
     }
 
+    /// 測試用：卡住時通知
+    static var stuckForTest: ((String) -> Void)?
+
     /// 鍵盤正常收起來
-    static func finish() {
+    static func finish(_ screen: Int) {
         mark("收起")
-        d.set(false, forKey: aliveKey)
+        screens.disappear(screen)
+        if screens.showing.isEmpty { watch.stop() }
         remember("\(Int(footprintMB()))（\(breakdown())）")
     }
 
@@ -175,7 +189,8 @@ enum CrashTrail {
 
     /// 給使用者複製的當掉紀錄（沒有就是 nil）
     static var lastReport: String? {
-        guard let list = d.stringArray(forKey: lastKey), !list.isEmpty else { return nil }
-        return list.joined(separator: "\n")
+        let list = d.stringArray(forKey: lastKey) ?? [], events = screens.events
+        guard !list.isEmpty || !events.isEmpty else { return nil }
+        return ((list.isEmpty ? ["（沒有看到不正常的結束）"] : list) + ["—— 最近的鍵盤畫面 ——"] + events).joined(separator: "\n")
     }
 }

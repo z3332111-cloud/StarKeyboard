@@ -987,7 +987,7 @@ enum FontPacks {
         return d
     }
 
-    private static func file(_ id: String) -> URL { dir.appendingPathComponent(id + ".ttf") }
+    static func file(_ id: String) -> URL { dir.appendingPathComponent(id + ".ttf") }
 
     /// 已經下載好的字體檔
     static func url(_ id: String) -> URL? {

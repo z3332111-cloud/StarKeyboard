@@ -16,6 +16,10 @@ on:
         description: 只跑快速診斷（前幾個鍵、設定面板），不打包也不發佈
         type: boolean
         default: false
+      soak:
+        description: 快速診斷裡「連續用很久」要跑幾分鐘（最多 150）
+        type: string
+        default: "60"
 
 permissions:
   contents: write
@@ -160,14 +164,14 @@ jobs:
     needs: prepare
     if: github.event_name == 'workflow_dispatch' && inputs.quick
     runs-on: macos-15-intel
-    timeout-minutes: 50
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         order:
-          - testNormal testWithoutEmoji testOnlyWords testSettingsPanelAlone
-          - testWithoutEmoji testOnlyWords testNormal testSettingsPanelAlone
-          - testOnlyWords testNormal testWithoutEmoji testSettingsPanelAlone
+          - RealUseTests/testReopenQuicklyWhileLoading FirstKeysTests/testNormal RealUseTests/testNeverRestartsWhileAScreenIsShowing RealUseTests/testOpenCloseAndPanels
+          - FirstKeysTests/testNormal RealUseTests/testReopenQuicklyWhileLoading RealUseTests/testOpenCloseAndPanels:font RealUseTests/testOpenCloseAndPanels:photo
+          - RealUseTests/testRealUseForALongTime
     steps:
       - uses: actions/checkout@v4
       - name: 選用 Xcode 26
@@ -181,22 +185,26 @@ jobs:
       - name: 快速診斷
         env:
           ORDER: ${{ matrix.order }}
+          MINUTES: ${{ inputs.soak }}
         run: |
           set -o pipefail
           xcrun simctl list devices available --json > "$RUNNER_TEMP/sims.json"
           SIM=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print([v["udid"] for r, ds in d["devices"].items() if "iOS-26" in r for v in ds if v["name"].startswith("iPhone")][0])' "$RUNNER_TEMP/sims.json")
+          curl -fsSL -o /tmp/nuonuo-chenyu.ttf https://github.com/z3332111-cloud/nuonuo-keyboard/releases/download/font-pack/chenyu.ttf || echo '沒拿到字體'
           nohup bash tools/trace_memory.sh > /dev/null 2>&1 &
           ARGS=(-project StarKeyboard.xcodeproj -scheme StarKeyboardThemeTests -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath "$RUNNER_TEMP/dd" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule)
           xcodebuild build-for-testing "${ARGS[@]}" > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E "error:" "$RUNNER_TEMP/build.log" | sort -u | head -40; exit 1; }
           bad=0
-          for t in $ORDER; do
+          for item in $ORDER; do
+            t="${item%%:*}"; export TEST_RUNNER_VARIANT=""; case $item in *:*) export TEST_RUNNER_VARIANT="${item#*:}";; esac
             xcrun simctl shutdown "$SIM" 2>/dev/null || true
             xcrun simctl bootstatus "$SIM" -b > /dev/null
-            echo "=== $t"
-            TEST_RUNNER_QUICK_DIAG=1 xcodebuild test-without-building "${ARGS[@]}" -only-testing:StarKeyboardThemeTests/FirstKeysTests/$t 2>&1 | tee "$RUNNER_TEMP/$t.log" | grep -E "^FIRST|error:|Executed" || bad=1
+            echo "=== $item"
+            case $t in *LongTime) export TEST_RUNNER_SOAK_MINUTES="${MINUTES:-60}";; esac
+            TEST_RUNNER_QUICK_DIAG=1 xcodebuild test-without-building "${ARGS[@]}" -only-testing:StarKeyboardThemeTests/$t 2>&1 | tee "$RUNNER_TEMP/${t//\//-}.log" | grep -E "^FIRST|^REAL|error:|Executed" || bad=1
             for f in /tmp/nuonuo-trace/stall-*.txt; do
               [ -f "$f" ] || continue
-              echo "--- 卡住時停在哪裡 $(basename "$f")"; grep -A70 "main-thread" "$f" | cut -c1-190 | head -75; mv "$f" "$f.$t"
+              echo "--- 卡住時停在哪裡 $(basename "$f")"; grep -A70 "main-thread" "$f" | cut -c1-190 | head -75; mv "$f" "$f.${t//\//-}"
             done
           done
           exit $bad

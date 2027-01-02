@@ -1,0 +1,301 @@
+import UIKit
+import XCTest
+
+/// 照真的用法用：夜肺主題＋背景照片＋chenyu 字體，iOS 同時留著好幾個畫面，換輸入框、換 App、開面板、打字混著來。
+/// 只在快速診斷（QUICK_DIAG）和長時間測試（SOAK_MINUTES）時跑，每一項都從剛啟動的程式開始
+@MainActor
+final class RealUseTests: XCTestCase {
+    /// 有「完整取用」的鍵盤：剪貼簿、和 App 同步設定那些都會真的跑
+    final class FullKeyboard: KeyboardViewController {
+        let host = FakeTextHost()
+        override var textDocumentProxy: UITextDocumentProxy { host }
+        override var needsInputModeSwitchKey: Bool { true }
+        override var hasFullAccess: Bool { true }
+    }
+
+    private let env = ProcessInfo.processInfo.environment
+    private func pump(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    private func all<T>(_ type: T.Type, in v: UIView) -> [T] { ((v as? T).map { [$0] } ?? []) + v.subviews.flatMap { all(type, in: $0) } }
+    private func now() -> Double { ProcessInfo.processInfo.systemUptime }
+    private var window: UIWindow!
+    private var oldTheme = "", oldFont = "", oldPhoto = false, photos: [String] = []
+
+    override func setUpWithError() throws {
+        try XCTSkipUnless(env["QUICK_DIAG"] == "1" || env["SOAK_MINUTES"] != nil, "只在診斷時跑")
+        let roots = [Bundle.main.bundleURL, Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("StarKeyboard.app"),
+                     Bundle(for: Self.self).bundleURL.deletingLastPathComponent()]
+        KeyboardViewController.testResources = try XCTUnwrap(roots.flatMap { [$0.appendingPathComponent("PlugIns/StarKeyboardExtension.appex"), $0.appendingPathComponent("StarKeyboardExtension.appex")] }
+            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("zhuyin.sqlite").path) }, "要用正式字典")
+        KeyboardViewController.allowsRestart = false
+        let fm = FileManager.default, settings = KeyboardSettings.shared
+        (oldTheme, oldFont, oldPhoto) = (settings.themeID, settings.fontID, settings.themePhoto)
+        let packs = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("docs/theme-packs")
+        let themes = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("ThemePacks")
+        try fm.createDirectory(at: themes, withIntermediateDirectories: true)
+        for name in ThemePacks.files("night-lungs") where !fm.fileExists(atPath: themes.appendingPathComponent(name + ".png").path) {
+            try fm.copyItem(at: packs.appendingPathComponent(name + ".png"), to: themes.appendingPathComponent(name + ".png"))
+        }
+        XCTAssertTrue(ThemePacks.isReady("night-lungs"))
+        settings.themeID = "night-lungs"
+        // 字體由工作流程先下載到 Mac 的這個位置
+        let font = URL(fileURLWithPath: "/tmp/nuonuo-chenyu.ttf")
+        if !FontPacks.isReady("chenyu"), fm.fileExists(atPath: font.path) {
+            let to = FontPacks.file("chenyu")
+            try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.copyItem(at: font, to: to)
+        }
+        if FontPacks.isReady("chenyu") { settings.fontID = "chenyu" } else { print("REAL 沒有 chenyu 字體，這次用系統字體") }
+        // 手機拍的那種大照片，三張輪流
+        let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        photos = (0..<3).map { "bg-real-\($0).jpg" }
+        for (n, f) in photos.enumerated() {
+            try autoreleasepool {
+                try UIGraphicsImageRenderer(size: CGSize(width: 3024, height: 4032), format: format).jpegData(withCompressionQuality: 0.8) { c in
+                    for i in 0..<252 { UIColor(hue: CGFloat((i * 7 + n * 40) % 252) / 252, saturation: 0.6, brightness: 0.9, alpha: 1).setFill(); c.fill(CGRect(x: 0, y: i * 16, width: 3024, height: 16)) }
+                }.write(to: staging.appendingPathComponent(f))
+            }
+        }
+        _ = try settings.restorePhotos(photos.map { KeyboardSettings.BgPhoto(file: $0) }, index: 0, from: staging)
+        settings.themePhoto = true
+        // 一次只關一項，比較哪一項最吃記憶體
+        switch env["VARIANT"] ?? "" {
+        case "font": settings.fontID = "system"
+        case "photo": settings.themePhoto = false
+        default: break
+        }
+        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 430, height: 932))
+        window.isHidden = false
+    }
+
+    override func tearDown() {
+        guard window != nil else { return }
+        let settings = KeyboardSettings.shared
+        settings.themeID = oldTheme; settings.fontID = oldFont; settings.themePhoto = oldPhoto
+        for f in photos { if let i = settings.photos.firstIndex(where: { $0.file == f }) { settings.removePhoto(at: i) } }
+        Boards.testDelay = 0
+        CrashTrail.stuckForTest = nil
+        KeyboardViewController.testResources = nil
+        KeyboardViewController.allowsRestart = true
+        window.isHidden = true
+        window = nil
+    }
+
+    private func show(_ vc: KeyboardViewController) {
+        autoreleasepool {
+            vc.loadViewIfNeeded()
+            vc.view.frame = CGRect(x: 0, y: 600, width: 430, height: 330)
+            vc.beginAppearanceTransition(true, animated: false)
+            window.addSubview(vc.view)
+            vc.endAppearanceTransition()
+            vc.view.layoutIfNeeded()
+        }
+    }
+    private func hide(_ vc: KeyboardViewController) {
+        autoreleasepool {
+            vc.beginAppearanceTransition(false, animated: false)
+            vc.view.removeFromSuperview()
+            vc.endAppearanceTransition()
+        }
+    }
+    private func press(_ vc: KeyboardViewController, _ action: KeyAction) {
+        autoreleasepool { all(KeyboardGridView.self, in: vc.view).first?.onKey?(KeySpec(face: .text(""), action: action)) }
+    }
+
+    /// 畫面上每一層留著的圖有多大（MB）。模擬器的記憶體數字不含這一塊，真的手機會算進鍵盤的上限
+    private func layerMB(_ vcs: [KeyboardViewController]) -> Double {
+        autoreleasepool {
+            var bytes = 0.0, seen = Set<ObjectIdentifier>()
+            func add(_ l: CALayer) {
+                if let c = l.contents as AnyObject?, seen.insert(ObjectIdentifier(c)).inserted {
+                    if CFGetTypeID(c) == CGImage.typeID { let i = c as! CGImage; bytes += Double(i.bytesPerRow * i.height) }
+                    else { bytes += Double(l.bounds.width * l.bounds.height * l.contentsScale * l.contentsScale) * 4 }
+                }
+                l.sublayers?.forEach(add)
+                if let m = l.mask { add(m) }
+            }
+            for vc in vcs { if let v = vc.viewIfLoaded { add(v.layer) } }
+            return bytes / 1_048_576
+        }
+    }
+
+    private let lines = ["ㄋㄧˇㄏㄠˇ", "ㄨㄛㄇㄣㄑㄩㄔㄈㄢ", "ㄐㄧㄣㄊㄧㄢㄊㄧㄢㄑㄧㄏㄣㄏㄠ", "ㄗㄞˋㄌㄨˋㄕㄤˋ", "ㄅㄨㄧㄠㄊㄞㄨㄢㄕㄨㄟ", "ㄒㄧㄝˋㄒㄧㄝˋㄋㄧˇ", "ㄇㄍㄒ", "ㄎㄜˇㄧˇㄇㄚ˙"]
+
+    /// 12:33 那次的情況：三個畫面、兩分鐘內開關十幾次、字典還沒好就打字；新舊畫面誰先誰後兩種都有。
+    /// 剪貼簿很慢時，鍵盤的反應不能跟著慢
+    func testReopenQuicklyWhileLoading() throws {
+        var stuck: [String] = []
+        CrashTrail.stuckForTest = { s in DispatchQueue.main.async { stuck.append(s) } }
+        let baseAlive = KeyboardViewController.alive, baseBoards = KeyboardViewController.aliveBoards
+        var worst: [Double] = []
+        for (label, delay) in [("剪貼簿正常", 0.0), ("剪貼簿要 3 秒才回", 3.0), ("剪貼簿正常（再一次）", 0.0)] {
+            Boards.testDelay = delay
+            let watch = MainWatch(limit: 0.1)
+            watch.start()
+            var opens: [Double] = [], types: [Double] = [], curve: [Int] = [], screens: [FullKeyboard] = []
+            var last: FullKeyboard?
+            for round in 0..<15 {
+                autoreleasepool {
+                    if screens.count < 3 { screens.append(FullKeyboard()) } else if round % 5 == 4 { screens[round % 3] = FullKeyboard() }
+                    let vc = screens[round % 3], old = last
+                    if let old, round % 2 == 0, old !== vc { hide(old) }
+                    let t = now()
+                    show(vc)
+                    opens.append((now() - t) * 1000)
+                    if let old, round % 2 == 1, old !== vc { hide(old) }   // 新的先出現，舊的才收起
+                    last = vc
+                    for c in lines[round % lines.count] {
+                        let t = now()
+                        press(vc, .zhuyin(c))
+                        types.append((now() - t) * 1000)
+                        pump(0.03)
+                    }
+                    press(vc, .returnKey)
+                }
+                pump(round % 3 == 0 ? 2.5 : 0.3)
+                curve.append(Int(CrashTrail.footprintMB()))
+            }
+            if let last { hide(last) }
+            last = nil
+            watch.stop()
+            let longest = watch.takeLongest() * 1000
+            worst.append(longest)
+            print("REAL reopen \(label) 打開最慢=\(Int(opens.max() ?? 0))ms 打字最慢=\(Int(types.max() ?? 0))ms 主畫面最久沒反應=\(Int(longest))ms 記憶體=\(curve) 圖層=\(String(format: "%.1f", layerMB(screens)))MB 畫面=\(KeyboardViewController.alive - baseAlive) 底板=\(KeyboardViewController.aliveBoards - baseBoards)")
+            autoreleasepool { screens.removeAll() }
+            pump(4)
+            print("REAL reopen \(label) 都放掉後 畫面=\(KeyboardViewController.alive - baseAlive) 底板=\(KeyboardViewController.aliveBoards - baseBoards) 記憶體=\(Int(CrashTrail.footprintMB())) " + CrashTrail.breakdown())
+        }
+        for s in stuck { print("REAL reopen 卡住超過 1 秒：\(s)") }
+        for e in CrashTrail.screens.events.suffix(30) { print("REAL event \(e)") }
+        XCTAssertLessThan(worst[1], max(worst[0], worst[2]) + 1500, "剪貼簿慢的時候，主畫面不能跟著停")
+        XCTAssertEqual(KeyboardViewController.alive, baseAlive, "沒有人用的畫面還活著")
+        XCTAssertEqual(KeyboardViewController.aliveBoards, baseBoards, "底板沒有跟著放掉")
+    }
+
+    /// 記憶體偏高時的「自己重新開始」：任何畫面在顯示、或剛剛還在打字都不可以
+    func testNeverRestartsWhileAScreenIsShowing() {
+        var wrong = 0, restarts = 0
+        var screens = (0..<3).map { _ in FullKeyboard() }
+        KeyboardViewController.onRestart = { if screens.contains(where: { $0.showingNow }) { wrong += 1 }; restarts += 1 }
+        KeyboardViewController.pretendHigh = true
+        KeyboardViewController.allowsRestart = true
+        defer { KeyboardViewController.pretendHigh = false; KeyboardViewController.onRestart = nil; KeyboardViewController.allowsRestart = false }
+        show(screens[0])
+        for round in 1..<10 {
+            let old = screens[(round - 1) % 3], new = screens[round % 3]
+            if round % 2 == 0 { hide(old); show(new) } else { show(new); hide(old) }
+            press(new, .zhuyin("ㄅ"))
+            pump(1)
+        }
+        pump(21)   // 舊畫面的 5 秒、20 秒檢查都到了，最後一個還開著
+        XCTAssertEqual(restarts, 0, "有人在用，不能重新開始")
+        hide(screens[0])
+        pump(7)
+        print("REAL restart 正在用=\(wrong) 全部收起後=\(restarts)")
+        XCTAssertEqual(wrong, 0)
+        XCTAssertGreaterThan(restarts, 0, "全部收起來、記憶體又高，要重新開始")
+        screens.removeAll()
+    }
+
+    /// 50 次快速開關、200 次面板開關。VARIANT：什麼都不設＝全開，font＝只用系統字體，photo＝只關背景照片
+    func testOpenCloseAndPanels() throws {
+        let label = (env["VARIANT"] ?? "").isEmpty ? "全開" : env["VARIANT"]!
+        let screens = (0..<3).map { _ in FullKeyboard() }
+        show(screens[0])
+        for _ in 0..<60 where !screens[0].dictionaryReady { pump(0.5) }
+        pump(2)
+        let first = CrashTrail.footprintMB()
+        var opened: [Int] = [], hidden: [Int] = [], panels: [Int] = []
+        for i in 1...50 {
+            hide(screens[(i - 1) % 3]); pump(0.1)
+            if i % 10 == 0 { hidden.append(Int(CrashTrail.footprintMB())) }
+            show(screens[i % 3])
+            for c in "ㄋㄧˇㄏㄠˇ" { press(screens[i % 3], .zhuyin(c)) }
+            pump(0.4)
+            if i % 10 == 0 { opened.append(Int(CrashTrail.footprintMB())) }
+        }
+        let vc = screens[50 % 3], items: [ToolbarItem] = [.emoji, .kaomoji, .symbols, .stickers, .clipboard, .settings]
+        for i in 0..<200 {
+            autoreleasepool {
+                all(TopBarView.self, in: vc.view).first?.onToolbar?(items[i % 6]); vc.view.layoutIfNeeded(); pump(0.05)
+                all(TopBarView.self, in: vc.view).first?.onToolbar?(items[i % 6])
+            }
+            pump(0.03)
+            if i % 20 == 19 { panels.append(Int(CrashTrail.footprintMB())) }
+        }
+        print("REAL variant \(label) 一開始=\(Int(first)) 打開=\(opened) 收起=\(hidden) 面板=\(panels) 圖層=\(String(format: "%.1f", layerMB(screens)))MB " + CrashTrail.breakdown())
+        for s in screens where s.showingNow { hide(s) }
+    }
+
+    /// 連續用很久：每分鐘記一次記憶體。SOAK_MINUTES 分鐘
+    func testRealUseForALongTime() throws {
+        guard let minutes = env["SOAK_MINUTES"].flatMap(Double.init) else { throw XCTSkip("沒有指定要跑多久") }
+        var seed: UInt64 = 20270102
+        func next(_ n: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int((seed >> 33) % UInt64(n)) }
+        var stuck: [String: Int] = [:]
+        CrashTrail.stuckForTest = { s in DispatchQueue.main.async { stuck[s, default: 0] += 1 } }
+        let watch = MainWatch(limit: 0.1)
+        watch.start()
+        var screens: [FullKeyboard] = [FullKeyboard()]
+        var current = screens[0]
+        show(current)
+        for _ in 0..<60 where !current.dictionaryReady { pump(0.5) }
+        XCTAssertTrue(current.dictionaryReady)
+        let began = now()
+        var curve: [Double] = [], keys = 0, opens = 0, panels = 0, minute = 0, peak = 0.0
+        while now() - began < minutes * 60 {
+            autoreleasepool {
+                switch next(12) {
+                case 0, 1:   // 換輸入框、換 App：有時候用舊畫面，有時候 iOS 做一個新的，最多留四個
+                    let old = current
+                    if screens.count < 4 { screens.append(FullKeyboard()) } else if next(3) == 0 { screens.removeFirst(); screens.append(FullKeyboard()) }
+                    let vc = screens[next(screens.count)]
+                    if vc !== old {
+                        if next(2) == 0 { hide(old); pump(Double(next(10)) / 10); show(vc) } else { show(vc); pump(0.05); hide(old) }
+                        current = vc
+                    } else { hide(vc); pump(0.5); show(vc) }
+                    opens += 1
+                case 2:
+                    let item: ToolbarItem = [.emoji, .kaomoji, .symbols, .stickers, .clipboard, .settings][next(6)]
+                    all(TopBarView.self, in: current.view).first?.onToolbar?(item)
+                    current.view.layoutIfNeeded()
+                    pump(1 + Double(next(20)) / 10)
+                    all(TopBarView.self, in: current.view).first?.onToolbar?(item)
+                    panels += 1
+                case 3:
+                    current.host.documentIdentifier = UUID()
+                    pump(2)
+                case 4: for _ in 0..<(1 + next(12)) { press(current, .backspace); keys += 1; pump(0.08) }
+                default:
+                    for c in lines[next(lines.count)] { press(current, .zhuyin(c)); keys += 1; pump(0.06 + Double(next(12)) / 100) }
+                    switch next(4) {
+                    case 0: press(current, .returnKey)
+                    case 1: press(current, .space)
+                    case 2: press(current, .text("，"))
+                    default: all(TopBarView.self, in: current.view).first?.onCandidate?(0)
+                    }
+                    keys += 1
+                }
+            }
+            pump(0.05)
+            peak = max(peak, CrashTrail.footprintMB())
+            if Int((now() - began) / 60) > minute {
+                minute = Int((now() - began) / 60)
+                curve.append(CrashTrail.footprintMB())
+                print(String(format: "REAL soak %d 分 %.0fMB 最高 %.0f 圖層 %.1fMB ", minute, curve.last!, peak, layerMB(screens))
+                    + "畫面 \(KeyboardViewController.alive) 底板 \(KeyboardViewController.aliveBoards) 鍵 \(keys) 開關 \(opens) 面板 \(panels) 最久沒反應 \(Int(watch.takeLongest() * 1000))ms " + CrashTrail.breakdown())
+                if minute == 10 || minute == Int(minutes) - 1 { HostTools.ask("heap", "soak-\(minute)"); HostTools.ask("vmmap", "soak-vm-\(minute)") }
+            }
+        }
+        watch.stop()
+        hide(current)
+        print("REAL soak 曲線=\(curve.map { Int($0) }) 最高=\(Int(peak)) 卡住=\(stuck)")
+        func mean(_ a: ArraySlice<Double>) -> Double { a.isEmpty ? 0 : a.reduce(0, +) / Double(a.count) }
+        let n = curve.count
+        if n >= 9 { XCTAssertLessThan(mean(curve[(n * 2 / 3)...]) - mean(curve[(n / 3)..<(n * 2 / 3)]), 10, "用久了記憶體一直漲") }
+        autoreleasepool { screens.removeAll(); current = FullKeyboard() }
+        pump(4)
+        print("REAL soak 都放掉後 畫面=\(KeyboardViewController.alive) 底板=\(KeyboardViewController.aliveBoards) 記憶體=\(Int(CrashTrail.footprintMB()))")
+    }
+}

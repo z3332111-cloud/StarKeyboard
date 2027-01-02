@@ -7,9 +7,27 @@ import ImageIO
 private final class KeyboardInputView: UIInputView, UIInputViewAudioFeedback {
     var enableInputClicksWhenVisible: Bool { true }
     var onWindowChange: (() -> Void)?
+    /// 還沒放掉的底板有幾個。有人回報系統會抓著底板不放（控制器已經放掉了），比畫面多就是這種情況
+    static var alive = 0
+    override init(frame: CGRect, inputViewStyle: UIInputView.Style) { Self.alive += 1; super.init(frame: frame, inputViewStyle: inputViewStyle) }
+    required init?(coder: NSCoder) { fatalError("不從檔案建立") }
+    deinit { Self.alive -= 1 }
+
+    /// 控制器已經放掉了。還掛在畫面上就先不動，等離開畫面才拆
+    private var abandoned = false
+    func abandon() {
+        abandoned = true
+        onWindowChange = nil
+        emptyIfLeft()
+    }
+    private func emptyIfLeft() {
+        guard abandoned, window == nil else { return }
+        for v in subviews { v.removeFromSuperview() }
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        emptyIfLeft()
         onWindowChange?()
     }
 }
@@ -224,8 +242,17 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     /// 現在還活著的鍵盤畫面有幾個（應該是 1；一直變多就是舊的沒放掉，記憶體會越用越多）
     private(set) static var alive = 0
+    static var aliveBoards: Int { KeyboardInputView.alive }
+    private static var made = 0
+    /// 這個畫面的編號（當掉紀錄用）
+    private let screenID: Int = { made += 1; return made }()
     /// 測試時不要真的結束程式
     static var allowsRestart = true
+    /// 測試用：假裝記憶體偏高；要重新開始時改成叫這個
+    static var pretendHigh = false
+    static var onRestart: (() -> Void)?
+    /// 測試用：現在有沒有畫面在顯示
+    var showingNow: Bool { viewIsShowing }
     /// 模擬器測試用：測試程式裡沒有字典、字表，指到打包好的鍵盤
     static var testResources: URL?
     static func resource(_ name: String, _ ext: String) -> URL? {
@@ -257,6 +284,9 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     deinit {
         Self.alive -= 1
+        CrashTrail.screens.released(screenID)
+        // 就算系統還抓著底板，裡面的按鍵、圖片也要跟著放掉
+        (viewIfLoaded as? KeyboardInputView)?.abandon()
         for id in soundIDs.values { AudioServicesDisposeSystemSoundID(id) }
     }
 
@@ -281,8 +311,13 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         }
         settings.foxLaunches += 1
         clearFoxLaunchSoon()
-        NotificationCenter.default.addObserver(self, selector: #selector(hostLeft), name: .NSExtensionHostDidEnterBackground, object: nil)
+    }
+
+    /// 每種主題都要聽（以前寫在上面那段，沒用插畫主題時整段被跳過）
+    private func listenToHost() {
+        NotificationCenter.default.addObserver(self, selector: #selector(hostInBackground), name: .NSExtensionHostDidEnterBackground, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(hostLeft), name: .NSExtensionHostWillResignActive, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(hostIsBack), name: .NSExtensionHostWillEnterForeground, object: nil)
         // 手機解鎖、學習檔讀得到了：補讀（鎖定中打開鍵盤時讀不到檔）
         NotificationCenter.default.addObserver(self, selector: #selector(protectedDataBack),
                                                name: Notification.Name("UIApplicationProtectedDataDidBecomeAvailable"), object: nil)
@@ -298,6 +333,11 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     @objc private func hostLeft() {
         settings.foxLaunches = 0
     }
+    @objc private func hostInBackground() {
+        hostLeft()
+        if viewIsShowing { CrashTrail.screens.host(inBackground: true) }
+    }
+    @objc private func hostIsBack() { if viewIsShowing { CrashTrail.screens.host(inBackground: false) } }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -305,7 +345,9 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         Self.alive += 1
         Self.screens.add(self)
         Self.lastLoad = CACurrentMediaTime()
+        CrashTrail.screens.note("畫面\(screenID) 載入（\(Int(CrashTrail.footprintMB()))MB，畫面 \(Self.alive) 個、底板 \(Self.aliveBoards) 個）")
         guardFoxLaunch()
+        listenToHost()
         // 讓 iOS 照我們自己設的高度（不然「鍵盤高度」滑桿會被系統的預設高度蓋掉）
         (view as? UIInputView)?.allowsSelfSizing = true
         heightRuler.isUserInteractionEnabled = false
@@ -391,19 +433,29 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             self.emojiSearch = shared.emoji
             if !shared.prefixes.isEmpty { self.composer.validPrefixes = shared.prefixes }
             if !shared.fullSyllables.isEmpty { self.composer.validSyllables = shared.fullSyllables }
-            if self.isComposing { self.updateCandidatesNow() }
+            // 字典好之前就打的字：在背景查，不要讓主畫面等
+            if self.isComposing { self.refreshCandidatesSoon() }
             CrashTrail.mark("字典好了")
+            CrashTrail.screens.note("畫面\(self.screenID) 拿到字典")
         }
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        if CrashTrail.start() { crashedLastTime = true }
+        WaitTrace.part("打開鍵盤") { willAppear() }
+    }
+
+    private func willAppear() {
+        if let ending = CrashTrail.start(screenID) { lastEnding = ending }
         viewIsShowing = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self = self, self.viewIsShowing else { return }
+            _ = CrashTrail.screens.settle(self.screenID)
+        }
         isLight = false
         retryLearningLoad()
         retryStores()
-        CrashTrail.mark("主題 \(settings.themeID)、照片 \(settings.hasBackground ? "有" : "無")、空白鍵 \(settings.spaceStyle)、畫面 \(Self.alive) 個、字體 \(settings.fontID)")
+        CrashTrail.mark("主題 \(settings.themeID)、照片 \(settings.hasBackground ? "有" : "無")、空白鍵 \(settings.spaceStyle)、畫面 \(Self.alive) 個、底板 \(Self.aliveBoards) 個、字體 \(settings.fontID)")
         // iOS 留著的舊畫面：沒在顯示的全部放掉按鍵、照片、聲音（有些舊畫面沒收到「收起來」就被留著）
         var lightened = 0, others = 0, inWindow = 0
         for other in Self.screens.allObjects where other !== self {
@@ -416,7 +468,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             CrashTrail.mark("其他畫面 \(others) 個：這次放掉 \(lightened) 個、還掛在畫面上 \(inWindow) 個")
         }
         // 一打開就已經用很多記憶體（前一個鍵盤畫面還沒放掉）：先丟掉可以重讀的暫存，不要等到被系統關掉
-        if CrashTrail.footprintMB() > Self.heavyMB || CrashTrail.remainingBelow(Self.lowRemainingMB) {
+        if Self.memoryIsHigh {
             engine?.trimCaches()
             pinyinEngineStore?.engine.trimCaches()
             URLCache.shared.removeAllCachedResponses()
@@ -440,6 +492,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         clipboardTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.checkPasteKey()
             self?.captureClipboard()
+            self?.easeMemory()
         }
         rebuildKeys()
         updateAutoShift()
@@ -472,14 +525,15 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     private func startLiveLook() {
         guard hasFullAccess else { return }
-        // 先把鍵盤現在的值告訴 App（App 的滑桿才會從現在的位置開始）
-        if let last = LiveLook.read(), last.from == "app", last.look != currentLook {
-            applyLiveLook(last.look)
-        }
-        liveLookCount = currentLook.publish(from: "keyboard")
-        // App 的主題、字體、聲音分頁選好的：先套用；沒有新的就把鍵盤現在的樣子告訴 App。
+        // 先套用 App 調過的，再把鍵盤現在的值告訴 App（App 的滑桿才會從現在的位置開始）。
         // App 選的主題／字體還在下載（或上次沒下載完）時不要回報：不然會把鍵盤「還沒換」的舊主題傳回去，App 又被換回舊的
-        if !checkAppPick() && !resumePendingPick() { appPickCount = AppPick.publish(from: "keyboard") }
+        lookReady = false
+        Boards.ask("App 選的樣子 \(screenID)", { (LiveLook.read(), AppPick.changeCount, AppPick.read()) }) { [weak self] look, count, pick in
+            guard let self = self, self.viewIsShowing else { return }
+            if let look, look.from == "app", look.look != self.currentLook { self.applyLiveLook(look.look) }
+            self.appPickCount = count
+            self.publishLook(pick: !self.take(pick) && !self.resumePendingPick())
+        }
         pollBackup()
         liveLookTimer?.invalidate()
         var tick = 0
@@ -489,14 +543,40 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             guard CACurrentMediaTime() - self.lastKeyTime > 1.5 else { return }
             tick += 1
             self.pollBackup()
+            guard self.lookReady else { return }
             // App 的主題分頁不用那麼即時：大約 2 秒看一次就好
-            if tick % 5 == 0 { self.checkAppPick() }
-            let count = LiveLook.changeCount
-            guard count != self.liveLookCount else { return }
-            self.liveLookCount = count
-            if let last = LiveLook.read(), last.from == "app", last.look != self.currentLook {
-                self.applyLiveLook(last.look)
+            let look = self.liveLookCount, pick = self.appPickCount, alsoPick = tick % 5 == 0
+            Boards.ask("App 有沒有調 \(self.screenID)", { () -> (Int, (look: LiveLook, from: String)?, Int, (from: String, id: String, values: [String: Any])?) in
+                let a = LiveLook.changeCount, b = alsoPick ? AppPick.changeCount : pick
+                return (a, a == look ? nil : LiveLook.read(), b, b == pick ? nil : AppPick.read())
+            }) { [weak self] newLook, read, newPick, picked in
+                // 等回答的時候自己又寫過：這次的不算
+                guard let self = self, self.viewIsShowing, self.lookReady, self.liveLookCount == look, self.appPickCount == pick else { return }
+                self.liveLookCount = newLook
+                self.appPickCount = newPick
+                self.take(picked)
+                if let read, read.from == "app", read.look != self.currentLook { self.applyLiveLook(read.look) }
             }
+        }
+    }
+
+    /// 已經把鍵盤現在的樣子告訴 App 了（還沒有之前，先不要看 App 改了什麼）
+    private var lookReady = false
+    private var publishing = false, alsoPublishPick = false
+    private func publishLook(pick: Bool) {
+        lookReady = false
+        if pick { alsoPublishPick = true }
+        guard !publishing else { return }   // 上一次還沒寫完：寫完會再看一次要不要補
+        publishing = true
+        let look = currentLook, pick = alsoPublishPick
+        alsoPublishPick = false
+        Boards.ask("告訴 App \(screenID)", { (look.publish(from: "keyboard"), pick ? AppPick.publish(from: "keyboard") : nil) }) { [weak self] a, b in
+            guard let self = self else { return }
+            self.liveLookCount = a
+            if let b { self.appPickCount = b }
+            self.publishing = false
+            // 等的時候又調過：再說一次最新的
+            if look != self.currentLook || self.alsoPublishPick { self.publishLook(pick: false) } else { self.lookReady = true }
         }
     }
 
@@ -506,11 +586,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     /// App 選了新的樣子就套用；回傳這次有沒有套用
     @discardableResult
-    private func checkAppPick() -> Bool {
-        let count = AppPick.changeCount
-        guard count != appPickCount else { return false }
-        appPickCount = count
-        guard let pick = AppPick.read(), pick.from == "app", !pick.id.isEmpty,
+    private func take(_ pick: (from: String, id: String, values: [String: Any])?) -> Bool {
+        guard let pick, pick.from == "app", !pick.id.isEmpty,
               pick.id != UserDefaults.standard.string(forKey: "lastAppPick") else { return false }
         UserDefaults.standard.set(pick.id, forKey: "lastAppPick")
         applyAppPick(pick.values)
@@ -638,7 +715,17 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     private static var backupDirectory: URL { Storage.directory.appendingPathComponent("backup-transfer", isDirectory: true) }
 
     /// App 有沒有要備份或還原；正在傳的時候看快一點
+    private static var backupCount = -2
     private func pollBackup() {
+        if Self.backupSide?.isBusy == true { pollBackupNow(); return }
+        Boards.ask("備份 \(screenID)", { PasteboardBoard.fromApp.changeCount }) { [weak self] count in
+            guard let self = self, self.viewIsShowing, count != Self.backupCount else { return }
+            Self.backupCount = count
+            self.pollBackupNow()
+        }
+    }
+
+    private func pollBackupNow() {
         let side: BackupKeyboardSide
         if let s = Self.backupSide { side = s } else {
             try? FileManager.default.removeItem(at: Self.backupDirectory)   // 上次傳到一半留下來的
@@ -763,8 +850,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         applyAppPick(picked)
         // 告訴 App 現在的樣子，不然下次打開 App 又會把舊的大小、主題傳回來
         if hasFullAccess {
-            liveLookCount = currentLook.publish(from: "keyboard")
-            if Self.pendingTheme == nil && Self.pendingFont == nil { appPickCount = AppPick.publish(from: "keyboard") }
+            publishLook(pick: Self.pendingTheme == nil && Self.pendingFont == nil)
         }
     }
 
@@ -778,17 +864,56 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         settingsChanged()
     }
 
-    /// 上次鍵盤沒有正常收起來（多半是被 iOS 關掉）：打開後提醒可以到 ⚙ 複製當掉紀錄
-    private var crashedLastTime = false
+    /// 上次鍵盤沒有正常收起來：打開後提醒可以到 ⚙ 複製紀錄
+    private var lastEnding: ScreenLog.Ending?
+    /// 打字中記憶體快滿時已經清過一次
+    private var easedMemory = false
+
+    /// 收起來才清救不了「正在打字時」到上限（系統紀錄 5 次裡有 4 次是使用中）：快到的時候先丟掉可以重做的，再拿掉照片
+    private func easeMemory() {
+        let left = CrashTrail.remainingMB()
+        guard left > 0 else { return }
+        CrashTrail.screens.remaining(left)
+        // 三段：剩不到 60 先清可以重算的，不到 40 再拿掉照片，不到 25 關掉面板裡的圖。打字中絕不自己結束程式
+        if left > 70 { easedMemory = false }
+        if left < 60, !easedMemory {
+            easedMemory = true
+            engine?.trimCaches()
+            pinyinEngineStore?.engine.trimCaches()
+            KeyFonts.trim()
+            URLCache.shared.removeAllCachedResponses()
+            CrashTrail.giveBackFreed()
+            CrashTrail.screens.note("使用中記憶體只剩 \(Int(left))MB，先清暫存（\(CrashTrail.breakdown())）")
+        }
+        let now = CrashTrail.remainingMB()
+        if now < 25 {
+            glide = nil
+            (panelView as? EmojiPanelView)?.trimImages()
+            KeyFonts.trim()
+        }
+        if now < 40, backgroundImage != nil {
+            photoGeneration += 1
+            photoTicket.cancel()
+            backgroundImage = nil
+            backgroundImageView.image = nil
+            loadedPhoto = nil
+            skippedPhoto = true
+            glassKey = ""
+            updateGlass()
+            CrashTrail.screens.note("使用中記憶體只剩 \(Int(CrashTrail.remainingMB()))MB，先拿掉背景照片")
+        }
+    }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         CrashTrail.mark("顯示好了")
         offerPaste()
-        if crashedLastTime {
-            crashedLastTime = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                self?.toast("鍵盤剛剛好像當掉了。可以到 ⚙「其他」按「複製當掉紀錄」貼給開發的人")
+        if let ending = lastEnding {
+            lastEnding = nil
+            if ending.worthTelling {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                    self?.toast((ending == .error ? "鍵盤上次出錯了。" : "鍵盤上次沒有正常收起來。") + "可以到 ⚙「其他」按「複製當掉紀錄」貼給開發的人")
+                }
             }
         }
         if let message = foxFellBack {
@@ -821,7 +946,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     override func viewWillDisappear(_ animated: Bool) {
         dropPendingPaste()   // 開始收起來就不貼了，不要等到收完
         super.viewWillDisappear(animated)
-        CrashTrail.finish()
+        CrashTrail.finish(screenID)
         settings.foxLaunches = 0
         layoutDiagnostics.record("viewWillDisappear", force: true)
         clipboardTimer?.invalidate()
@@ -831,7 +956,10 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         backupTimer?.invalidate()
         backupTimer = nil
         // 在鍵盤裡調過的大小也告訴 App
-        if hasFullAccess { currentLook.publish(from: "keyboard") }
+        if hasFullAccess {
+            let look = currentLook
+            Boards.ask("收起時回報 \(screenID)", { look.publish(from: "keyboard") }, then: { _ in })
+        }
         for model in learningModels { model.flushPendingWrites() }
         finishHangul()
         finishPhotoAdjust()
@@ -842,6 +970,10 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         viewIsShowing = false
+        WaitTrace.part("收起鍵盤") { didHide() }
+    }
+
+    private func didHide() {
         let before = CrashTrail.footprintMB()
         releaseHidden()
         // 選字的暫存、做好的字體：下次打開再做，收起來時不要一直佔著
@@ -849,6 +981,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         pinyinEngineStore?.engine.trimCaches()
         KeyFonts.trim()
         CrashTrail.giveBackFreed()
+        CrashTrail.screens.note("畫面\(screenID) 收好了：放掉前 \(Int(before))MB、放掉後 \(Int(CrashTrail.footprintMB()))MB，還剩 \(Int(CrashTrail.remainingMB()))MB")
         CrashTrail.mark("收起後放掉照片和按鍵（畫面 \(Self.alive) 個，本來 \(Int(before))MB；\(CrashTrail.breakdown())）")
         // 5 秒後看一次，20 秒後再看一次（剛收起來時 iOS 有時還在收尾）。
         // 已經很高（剩不到 40MB）：1 秒後就看，下一次打開很可能撐不住
@@ -858,7 +991,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
                 self?.restartIfHeavy()
             }
         }
-        if CrashTrail.footprintMB() > Self.heavyMB || CrashTrail.remainingBelow(Self.lowRemainingMB) { Self.stayAwake(seconds: 6) }
+        if Self.memoryIsHigh { Self.stayAwake(seconds: 6) }
     }
 
     /// 收起來後 iOS 常常馬上把鍵盤暫停，上面的 5 秒永遠走不完，記憶體就一直留著
@@ -890,12 +1023,14 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         let mb = CrashTrail.footprintMB()
         // 以前只看「超過 100MB」：紀錄裡有支手機收起來一直 95～100MB 都沒重新開始，打開到 102MB 就被系統關掉。
         // 現在超過 70MB（剛開始大約 20～30MB），或是離被關掉剩不到 60MB，就趁收起來時重新開始
-        guard mb > Self.heavyMB || CrashTrail.remainingBelow(Self.lowRemainingMB) else { return }
+        guard Self.memoryIsHigh else { return }
         // 以前還多看「畫面還掛在視窗上」就不重新開始：但 iOS 收起來的畫面常常還掛著，
         // 紀錄裡收起來時一直 135～165MB 都沒重新開始，最後還是被系統關掉。現在只看有沒有畫面正在顯示
         var reason: String?
         if !Self.downloading.isEmpty { reason = "還在下載" }
         if CACurrentMediaTime() - Self.lastLoad < 3 { reason = "剛打開新畫面" }
+        // 打字才是最確定「還在用」的證據，不管畫面自己怎麼說
+        if Self.screens.allObjects.contains(where: { CACurrentMediaTime() - $0.lastKeyTime < 5 }) { reason = "剛剛還在打字" }
         for s in Self.screens.allObjects {
             if s.viewIsShowing { reason = "有畫面正在顯示" }
             if s.stickerBatchRunning { reason = "正在加貼圖" }
@@ -917,11 +1052,20 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         settings.foxLaunches = 0
         CrashTrail.mark("收起來了，記憶體 \(Int(mb))MB 太高（還剩 \(Int(CrashTrail.remainingMB()))MB）：重新開始鍵盤")
         CrashTrail.remember("\(Int(mb))→重新開始")
+        CrashTrail.screens.willExit("鍵盤自己重新開始（\(Int(mb))MB）")
         UserDefaults.standard.synchronize()
+        if let onRestart = Self.onRestart { onRestart(); return }
         exit(0)
     }
 
-    /// 記憶體算偏高（剛開始大約 20～30MB）
+    /// 系統說得出還剩多少，就看離上限多遠（每支手機不一樣，iPhone16,2 是 177MB）；說不出來才看用了多少。
+    /// 以前超過 70MB 就重新開始：放照片和自訂字體平常就有 70MB，會一直重新開始
+    private static var memoryIsHigh: Bool {
+        if pretendHigh { return true }
+        let left = CrashTrail.remainingMB()
+        return left > 0 ? left < lowRemainingMB : CrashTrail.footprintMB() > heavyMB
+    }
+    /// 不知道還剩多少時，用了這麼多就算偏高（剛開始大約 20～30MB）
     static let heavyMB = 70.0
     /// 離系統把鍵盤關掉剩不到這麼多，就算偏高
     static let lowRemainingMB = 60.0
@@ -1130,7 +1274,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     // MARK: - 接線
 
     private func wireCallbacks() {
-        grid.onKey = { [weak self] spec in self?.handle(spec) }
+        grid.onKey = { [weak self] spec in WaitTrace.part("按鍵") { self?.handle(spec) } }
         // 手指一按下去就震動、出聲（不用等放開）
         grid.onPress = { [weak self] big in self?.feedback(big: big) }
         grid.onRelease = { [weak self] big in self?.playReleaseSound(big: big) }
@@ -1184,7 +1328,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             self?.feedback()
             self?.pasteHere()
         }
-        topBar.onToolbar = { [weak self] item in self?.toolbarTapped(item) }
+        topBar.onToolbar = { [weak self] item in WaitTrace.part("工具列") { self?.toolbarTapped(item) } }
         // 點選字也有按鍵聲和震動
         topBar.onCandidate = { [weak self] i in
             self?.feedback()
@@ -1499,7 +1643,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             return
         }
         if zhuyin.backspace() {
-            updateCandidatesNow()
+            refreshCandidatesSoon()
             return
         }
         if !hangulShown.isEmpty && hangul.backspace() {
@@ -1813,7 +1957,9 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         }
     }
 
-    private func applyZhuyinCandidates(_ found: ZhuyinSession.Lookup) {
+    private func applyZhuyinCandidates(_ found: ZhuyinSession.Lookup) { WaitTrace.part("放上候選字") { putZhuyinCandidates(found) } }
+
+    private func putZhuyinCandidates(_ found: ZhuyinSession.Lookup) {
         guard pinyinBuffer.isEmpty, kanaBuffer.isEmpty else {
             updateCandidates()
             return
@@ -1836,6 +1982,13 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     }
 
     /// 空白、退格、換行要馬上看見新的候選，不能用上一拍的結果。
+    /// 注音在背景查（和打字一樣），主畫面不用等；其他輸入法照舊
+    private func refreshCandidatesSoon() {
+        guard pinyinBuffer.isEmpty, kanaBuffer.isEmpty, !composer.readings.isEmpty, engine != nil else { updateCandidatesNow(); return }
+        refreshTopBar()
+        scheduleCandidateRefresh()
+    }
+
     private func updateCandidatesNow() {
         askedDocument = documentID
         let generation = nextCandidateGeneration()
@@ -1941,7 +2094,9 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     /// 剩下的音節比這個多，選完字就改在背景重算
     private static let longSentence = 12
 
-    private func selectCandidate(at i: Int, learn: Bool) {
+    private func selectCandidate(at i: Int, learn: Bool) { WaitTrace.part("選字") { choose(i, learn: learn) } }
+
+    private func choose(_ i: Int, learn: Bool) {
         // 搜尋剪貼簿：點找到的那一筆就貼上
         if searchingClip && !isComposing {
             guard i < clipResults.count else { return }
@@ -2333,7 +2488,9 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         if panel == kind { closePanel() } else { openPanel(kind) }
     }
 
-    private func openPanel(_ kind: PanelKind) {
+    private func openPanel(_ kind: PanelKind) { WaitTrace.part("開面板 \(kind.rawValue)") { showPanel(kind) } }
+
+    private func showPanel(_ kind: PanelKind) {
         CrashTrail.mark("打開面板 \(kind.rawValue)")
         commitAll()
         finishHangul()
@@ -2541,14 +2698,19 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     /// 剛複製了文字：選字列先放一個「📋 貼上」，點了才真的讀剪貼簿（只看有沒有文字、不先讀內容，不會跳「已貼上」提示）
     private func offerPaste() {
         guard hasFullAccess, editorText == nil, !isComposing, suggestions.isEmpty else { return }
-        let pb = UIPasteboard.general
         let key = "pasteOfferedCount"
-        guard pb.changeCount != UserDefaults.standard.integer(forKey: key), pb.hasStrings,
-              ClipboardPrivacy.mayRecord(types: pb.types) else { return }
-        UserDefaults.standard.set(pb.changeCount, forKey: key)
-        suggestions = ["📋 貼上剛複製的"]
-        suggestionSource = .paste
-        refreshTopBar()
+        let known = UserDefaults.standard.integer(forKey: key)
+        Boards.ask("剛複製的 \(screenID)", shared: true, { () -> Int? in
+            let pb = UIPasteboard.general, count = pb.changeCount
+            return count != known && pb.hasStrings && ClipboardPrivacy.mayRecord(types: pb.types) ? count : nil
+        }) { [weak self] count in
+            // 等回答的時候可能已經開始打字了
+            guard let self = self, let count, self.viewIsShowing, self.editorText == nil, !self.isComposing, self.suggestions.isEmpty else { return }
+            UserDefaults.standard.set(count, forKey: key)
+            self.suggestions = ["📋 貼上剛複製的"]
+            self.suggestionSource = .paste
+            self.refreshTopBar()
+        }
     }
 
     /// 剪貼簿現在有沒有文字、是什麼時候複製的。只在剪貼簿換了內容時才問一次，不會每打一個字都去問
@@ -2559,16 +2721,21 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     private func checkPasteKey() {
         guard hasFullAccess, settings.showPasteKey else { return }
-        let count = UIPasteboard.general.changeCount
-        guard count != pasteChange else { return }
-        pasteChange = count
-        pasteHasText = UIPasteboard.general.hasStrings
-        let d = UserDefaults.standard
-        if d.integer(forKey: "pasteSeenCount") != count {
-            d.set(count, forKey: "pasteSeenCount")
-            d.set(Date(), forKey: "pasteSeenAt")
+        let known = pasteChange
+        Boards.ask("貼上鍵 \(screenID)", shared: true, { () -> (count: Int, hasText: Bool)? in
+            let count = UIPasteboard.general.changeCount
+            return count == known ? nil : (count, UIPasteboard.general.hasStrings)
+        }) { [weak self] now in
+            guard let self = self, let now else { return }
+            self.pasteChange = now.count
+            self.pasteHasText = now.hasText
+            let d = UserDefaults.standard
+            if d.integer(forKey: "pasteSeenCount") != now.count {
+                d.set(now.count, forKey: "pasteSeenCount")
+                d.set(Date(), forKey: "pasteSeenAt")
+            }
+            if self.viewIsShowing { self.refreshTopBar() }
         }
-        refreshTopBar()
     }
 
     /// 鍵盤剛打出來、還沒放東西進去的那組符號。換畫面（切 App 再回來）也要記得，所以放在 static。
@@ -2668,12 +2835,16 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     private func captureClipboard() {
         guard hasFullAccess, settings.clipboardHistoryEnabled else { return }
-        let pb = UIPasteboard.general
-        guard pb.changeCount != settings.lastPasteboardChange else { return }
-        settings.lastPasteboardChange = pb.changeCount
-        guard ClipboardPrivacy.mayRecord(types: pb.types), pb.hasStrings, let s = pb.string else { return }
-        if clipStore.add(s) {
-            (panelView as? ClipboardPanelView)?.reload()
+        let known = settings.lastPasteboardChange
+        Boards.ask("剪貼簿紀錄 \(screenID)", shared: true, { () -> (count: Int, text: String?)? in
+            let pb = UIPasteboard.general, count = pb.changeCount
+            guard count != known else { return nil }
+            return (count, ClipboardPrivacy.mayRecord(types: pb.types) && pb.hasStrings ? pb.string : nil)
+        }) { [weak self] now in
+            // 等回答的時候，使用者可能關掉了紀錄，或是鍵盤自己剛寫了東西進去
+            guard let self = self, let now, self.settings.clipboardHistoryEnabled, self.settings.lastPasteboardChange == known else { return }
+            self.settings.lastPasteboardChange = now.count
+            if let s = now.text, self.clipStore.add(s) { (self.panelView as? ClipboardPanelView)?.reload() }
         }
     }
 
