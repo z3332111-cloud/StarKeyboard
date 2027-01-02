@@ -10,7 +10,8 @@ final class RealUseTests: XCTestCase {
         let host = FakeTextHost()
         override var textDocumentProxy: UITextDocumentProxy { host }
         override var needsInputModeSwitchKey: Bool { true }
-        override var hasFullAccess: Bool { true }
+        var access = true
+        override var hasFullAccess: Bool { access }
     }
 
     private let env = ProcessInfo.processInfo.environment
@@ -198,6 +199,7 @@ final class RealUseTests: XCTestCase {
         pump(4)
         let ours = KeyboardViewController.aliveBoards - baseBoards, left = KeyboardViewController.leftBoards
         print("REAL 底板對照 空的系統底板留著=\(PlainBoard.alive)／6 我們的留著=\(ours)／18 裡面還有東西=\(left.notEmpty)")
+        stall.stop()   // 下面這個會等外部工具，不是鍵盤卡住
         if let a = left.address { HostTools.ask("leaks", "stall-board", a) }
         XCTAssertEqual(left.notEmpty, 0, "留著的底板裡還有我們的東西")
         if PlainBoard.alive == 0 { XCTAssertEqual(ours, 0, "系統的底板都放掉了，我們的還留著") }
@@ -342,7 +344,11 @@ final class RealUseTests: XCTestCase {
                 curve.append(CrashTrail.footprintMB())
                 print(String(format: "REAL soak %d 分 %.0fMB 最高 %.0f 圖層 %.1fMB ", minute, curve.last!, peak, layerMB(screens))
                     + "畫面 \(KeyboardViewController.alive) 底板 \(KeyboardViewController.aliveBoards) 鍵 \(keys) 開關 \(opens) 面板 \(panels) 最久沒反應 \(Int(watch.takeLongest() * 1000))ms " + CrashTrail.breakdown())
-                if minute == 10 || minute == Int(minutes) - 1 { HostTools.ask("heap", "soak-\(minute)"); HostTools.ask("vmmap", "soak-vm-\(minute)") }
+                if minute == 10 || minute == Int(minutes) - 1 {
+                    // 不等它：heap、vmmap 看的時候會把程式停住，下一分鐘量到的「沒反應」不能算是鍵盤的
+                    HostTools.askNow("heap", "soak-\(minute)"); HostTools.askNow("vmmap", "soak-vm-\(minute)")
+                    print("REAL soak 第 \(minute + 1) 分有外部工具在看，那一分鐘的停頓不算鍵盤的")
+                }
             }
         }
         watch.stop()

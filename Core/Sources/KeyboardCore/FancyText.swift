@@ -155,6 +155,8 @@ final class ShortcutStore {
     func add(code: String, phrase: String) {
         let c = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !c.isEmpty, !phrase.isEmpty else { return }
+        GuardedFile.lock.lock(); defer { GuardedFile.lock.unlock() }
+        _ = absorb()
         items.removeAll { $0.code == c && $0.phrase == phrase }
         items.insert(Item(code: c, phrase: phrase), at: 0)
         save()
@@ -194,6 +196,7 @@ final class ShortcutStore {
     @discardableResult
     private func save() -> Bool {
         GuardedFile.lock.lock(); defer { GuardedFile.lock.unlock() }
+        file.changed()
         let ready = absorb()
         return file.save(items, Self.names(items), ready: ready)
     }

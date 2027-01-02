@@ -577,14 +577,16 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         // 先套用 App 調過的，再把鍵盤現在的值告訴 App（App 的滑桿才會從現在的位置開始）。
         // App 選的主題／字體還在下載（或上次沒下載完）時不要回報：不然會把鍵盤「還沒換」的舊主題傳回去，App 又被換回舊的
         lookReady = false
-        let asked = currentLook
+        let asked = currentLook, had = pickedHere
         Boards.ask("App 選的樣子 \(screenID)", { (LiveLook.changeCount, LiveLook.read(), AppPick.changeCount, AppPick.read()) }) { [weak self] lookCount, look, count, pick in
             guard let self = self, self.viewIsShowing else { return }
+            let changedHere = self.pickedHere != had
             // 等回答的時候使用者自己又調過：以剛調的為準
             if let look, look.from == "app", look.look != asked, self.currentLook == asked { self.applyLiveLook(look.look) }
             self.liveLookCount = lookCount
             self.appPickCount = count
-            self.publishLook(pick: !self.take(pick) && !self.resumePendingPick())
+            // 問的時候使用者在鍵盤裡選了別的主題：那是比較新的，晚到的這份不能蓋過去
+            self.publishLook(pick: changedHere || !self.take(pick) && !self.resumePendingPick())
         }
         pollBackup()
         liveLookTimer?.invalidate()
@@ -597,7 +599,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             self.pollBackup()
             guard self.lookReady else { return }
             // App 的主題分頁不用那麼即時：大約 2 秒看一次就好
-            let look = self.liveLookCount, pick = self.appPickCount, alsoPick = tick % 5 == 0, asked = self.currentLook
+            let look = self.liveLookCount, pick = self.appPickCount, alsoPick = tick % 5 == 0, asked = self.currentLook, had = self.pickedHere
             Boards.ask("App 有沒有調 \(self.screenID)", { () -> (Int, (look: LiveLook, from: String)?, Int, (from: String, id: String, values: [String: Any])?) in
                 let a = LiveLook.changeCount, b = alsoPick ? AppPick.changeCount : pick
                 return (a, a == look ? nil : LiveLook.read(), b, b == pick ? nil : AppPick.read())
@@ -606,7 +608,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
                 guard let self = self, self.viewIsShowing, self.lookReady, self.liveLookCount == look, self.appPickCount == pick else { return }
                 self.liveLookCount = newLook
                 self.appPickCount = newPick
-                self.take(picked)
+                // 問的時候使用者在鍵盤裡選了別的：那是比較新的，改成告訴 App
+                if picked != nil, self.pickedHere != had { self.publishLook(pick: true) } else { self.take(picked) }
                 if let read, read.from == "app", read.look != asked, self.currentLook == asked { self.applyLiveLook(read.look) }
             }
         }
@@ -615,6 +618,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     /// 已經把鍵盤現在的樣子告訴 App 了（還沒有之前，先不要看 App 改了什麼）
     private var lookReady = false
     private var publishing = false, alsoPublishPick = false
+    /// 現在用的主題、字體、按鍵音：和問 App 之前比，就知道使用者自己有沒有換過
+    private var pickedHere: [String] { [settings.themeID, settings.fontID, settings.keySoundStyle] }
     private func publishLook(pick: Bool) {
         lookReady = false
         if pick { alsoPublishPick = true }
@@ -1007,8 +1012,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
         CrashTrail.mark("記憶體不夠警告（面板：\(panel?.rawValue ?? "無")）")
-        engine?.trimCaches()
-        pinyinEngineStore?.engine.trimCaches()
+        trimEngines()
         glide = nil   // 滑行輸入的字表，下次打開鍵盤再讀
         KeyFonts.trim()
         // 以前這裡會直接關掉打開的面板：記憶體偏高時 iOS 常常發警告，顏文字滑到一半就被關掉跳回鍵盤。
@@ -1036,7 +1040,11 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             // App 剛改過的不要用舊的蓋掉
             Boards.ask("收起時回報 \(screenID)", { if LiveLook.changeCount == known { look.publish(from: "keyboard") } }, then: { _ in })
         }
-        for model in learningModels { model.flushPendingWrites() }
+        // 記住的字在背景存。請系統等它存完再暫停，主畫面不用停下來等（新的鍵盤畫面可能正要出現）
+        let models = learningModels
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "nuonuo.save-words") { expired in
+            if !expired { for model in models { model.flushPendingWrites() } }
+        }
         finishHangul()
         finishPhotoAdjust()
     }
@@ -1049,15 +1057,27 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         WaitTrace.part("收起鍵盤") { didHide() }
     }
 
+    /// 測試用：假裝引擎正在查一個很久的字
+    func keepEngineBusy(_ seconds: Double) { let e = engine; candidateQueue.async { e?.holdForTest(seconds) } }
+    /// 放掉查過的暫存。引擎正在背景查字的話要等它查完，所以也在背景放，不讓主畫面等
+    private func trimEngines(_ done: (() -> Void)? = nil) {
+        let engines = [engine, pinyinEngineStore?.engine].compactMap { $0 }
+        candidateQueue.async {
+            engines.forEach { $0.trimCaches() }
+            CrashTrail.giveBackFreed()
+            if let done { DispatchQueue.main.async(execute: done) }
+        }
+    }
+
     private func didHide() {
         let before = CrashTrail.footprintMB()
         releaseHidden()
         // 選字的暫存、做好的字體：下次打開再做，收起來時不要一直佔著
-        engine?.trimCaches()
-        pinyinEngineStore?.engine.trimCaches()
         KeyFonts.trim()
-        CrashTrail.giveBackFreed()
-        CrashTrail.screens.note("畫面\(screenID) 收好了：放掉前 \(Int(before))MB、放掉後 \(Int(CrashTrail.footprintMB()))MB，還剩 \(Int(CrashTrail.remainingMB()))MB")
+        let id = screenID
+        trimEngines {
+            CrashTrail.screens.note("畫面\(id) 收好了：放掉前 \(Int(before))MB、放掉後 \(Int(CrashTrail.footprintMB()))MB，還剩 \(Int(CrashTrail.remainingMB()))MB")
+        }
         CrashTrail.mark("收起後放掉照片和按鍵（畫面 \(Self.alive) 個，本來 \(Int(before))MB；\(CrashTrail.breakdown())）")
         // 5 秒後看一次，20 秒後再看一次（剛收起來時 iOS 有時還在收尾）。
         // 已經很高（剩不到 40MB）：1 秒後就看，下一次打開很可能撐不住
@@ -1099,7 +1119,32 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         let mb = CrashTrail.footprintMB()
         // 以前只看「超過 100MB」：紀錄裡有支手機收起來一直 95～100MB 都沒重新開始，打開到 102MB 就被系統關掉。
         // 現在超過 70MB（剛開始大約 20～30MB），或是離被關掉剩不到 60MB，就趁收起來時重新開始
-        guard Self.memoryIsHigh else { return }
+        guard Self.memoryIsHigh, !Self.checkingRestart else { return }
+        if let reason = whyNotRestart() {
+            CrashTrail.mark("記憶體 \(Int(mb))MB 偏高，但\(reason)，先不重新開始")
+            return
+        }
+        // 記住的字先確定存好；存不進去（例如手機剛好鎖上）就不重新開始，不然會少掉剛選的字。
+        // 在背景等：這時候使用者可能剛好又打開鍵盤，不能卡住
+        Self.checkingRestart = true
+        let models = Self.screens.allObjects.flatMap { $0.learningModels }
+        DispatchQueue.global(qos: .utility).async {
+            let saved = models.allSatisfy { $0.flushAndCheck() }
+            DispatchQueue.main.async {
+                Self.checkingRestart = false
+                guard Self.allowsRestart else { return }
+                // 等的時候可能又打開、又打了字：再看一次
+                if let reason = saved ? self.whyNotRestart() : "選過的字還沒存好" {
+                    CrashTrail.mark("記憶體 \(Int(mb))MB 偏高，但\(reason)，先不重新開始")
+                    return
+                }
+                Self.restartNow(mb)
+            }
+        }
+    }
+    private static var checkingRestart = false
+
+    private func whyNotRestart() -> String? {
         // 以前還多看「畫面還掛在視窗上」就不重新開始：但 iOS 收起來的畫面常常還掛著，
         // 紀錄裡收起來時一直 135～165MB 都沒重新開始，最後還是被系統關掉。現在只看有沒有畫面正在顯示
         var reason: String?
@@ -1114,26 +1159,18 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         if Self.backupSide?.isBusy == true { reason = "正在傳備份" }
         Self.dropOldParked()
         if !Self.parked.isEmpty || Self.screens.allObjects.contains(where: { $0.isComposing }) { reason = "還有沒送出的字" }
-        if [Self.sharedClip?.saveAgain(), Self.sharedEmo?.saveAgain(), Self.sharedShortcuts?.saveAgain()].contains(false) { reason = "剪貼簿、表情或片語還沒存好" }
-        if let reason {
-            CrashTrail.mark("記憶體 \(Int(mb))MB 偏高，但\(reason)，先不重新開始")
-            return
-        }
-        // 記住的字先確定存好；存不進去（例如手機剛好鎖上）就不重新開始，不然會少掉剛選的字
-        var saved = true
-        for s in Self.screens.allObjects {
-            for model in s.learningModels where !model.flushAndCheck() { saved = false }
-        }
-        guard saved else {
-            CrashTrail.mark("記憶體 \(Int(mb))MB 偏高，但選過的字還沒存好，先不重新開始")
-            return
-        }
-        settings.foxLaunches = 0
+        // 已經知道不行就不用存檔
+        if reason == nil, [Self.sharedClip?.saveAgain(), Self.sharedEmo?.saveAgain(), Self.sharedShortcuts?.saveAgain()].contains(false) { reason = "剪貼簿、表情或片語還沒存好" }
+        return reason
+    }
+
+    private static func restartNow(_ mb: Double) {
+        KeyboardSettings.shared.foxLaunches = 0
         CrashTrail.mark("收起來了，記憶體 \(Int(mb))MB 太高（還剩 \(Int(CrashTrail.remainingMB()))MB）：重新開始鍵盤")
         CrashTrail.remember("\(Int(mb))→重新開始")
         CrashTrail.screens.willExit("鍵盤自己重新開始（\(Int(mb))MB）")
         UserDefaults.standard.synchronize()   // 主題和設定
-        if let onRestart = Self.onRestart { onRestart(); return }
+        if let onRestart { onRestart(); return }
         exit(0)
     }
 
@@ -1302,6 +1339,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         }
         if let pair = pendingPair, documentID != pair.document { cancelPendingPaste() }
         sameField(.told)
+        let place = (fieldID, fieldTurn)
+        if place != lastPlace { lastPlace = place; Boards.moved() }
         if composer.isComposing { zhuyin.noticed(textBefore(documentID, textDocumentProxy.documentContextBeforeInput ?? "")) }
         // 注音打到一半，App 自己改了字、或換了輸入框：選字要照新的前文重查，還在背景算的舊結果不要了
         if !composer.readings.isEmpty, pinyinBuffer.isEmpty, kanaBuffer.isEmpty,
@@ -1331,7 +1370,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     /// 沒有變過才敢當成同一欄
     private var fieldTurn = 0
     /// 剛剛自己送出去的字。系統接著說「有變」，而且游標前面就是這些字：是自己改的，不是換欄
-    private var justSent: (text: String, at: CFTimeInterval)?
+    private var justSent: (text: String, at: CFTimeInterval, field: (before: String, after: String, kind: String)?)?
+    private var lastPlace: (UUID?, Int) = (nil, 0)
     /// 現在是哪一欄；連問兩次不一樣的編號不能拿來分輸入框，當成不知道
     private var fieldID: UUID? { let a = documentID; return a == documentID ? a : nil }
     private var appearedAt: CFTimeInterval = 0
@@ -1370,13 +1410,20 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             result = .left
         }
         Self.dropOldParked()
-        guard let now, !isPrivateField, let i = Self.parked.lastIndex(where: { $0.document == now && (!$0.staying || $0.mode == mode) }) else { return result }
+        guard let now, !isPrivateField, let i = Self.parked.lastIndex(where: { $0.document == now && (!$0.staying || $0.mode == mode) && settings.enabledModes.contains($0.mode) }) else { return result }
         restoreParked(i)
         return .returned
     }
     private var isOwnEcho: Bool {
-        guard let sent = justSent, CACurrentMediaTime() - sent.at < 1 else { return false }
-        return textDocumentProxy.documentContextBeforeInput?.hasSuffix(sent.text) == true
+        guard let sent = justSent, let field = sent.field, CACurrentMediaTime() - sent.at < 1 else { return false }
+        // 別欄的最後也可能剛好是同一個字：前面、後面、是哪一種輸入框都要和送出時對得上
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        return before.hasSuffix(sent.text) && before.suffix(20) == field.before.suffix(20) && textAfter == field.after && fieldKind == field.kind
+    }
+    private var textAfter: String { String((textDocumentProxy.documentContextAfterInput ?? "").prefix(20)) }
+    private var fieldKind: String {
+        let p = textDocumentProxy
+        return "\(p.keyboardType?.rawValue ?? -1) \(p.returnKeyType?.rawValue ?? -1) \(p.isSecureTextEntry ?? false) \((p.textContentType ?? nil)?.rawValue ?? "")"
     }
 
     private func park(staying: Bool = false) {
@@ -1785,10 +1832,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         clearSuggestions(refresh: false)
         if c == "'" && (pinyinBuffer.isEmpty || pinyinBuffer.hasSuffix("'")) { return }
         pinyinBuffer.append(c)
-        if pinyinBuffer.count >= 60 {
-            commitAll()
-            return
-        }
+        if pinyinBuffer.count >= 60, let p = pinyinEngine { sendFront(\.pinyinBuffer, p.overflowLength(pinyinBuffer)) }
         updateCandidates()
     }
 
@@ -1801,15 +1845,24 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     private func typeRomaji(_ c: Character) {
         clearSuggestions(refresh: false)
         kanaBuffer.append(c)
-        if kanaBuffer.count >= 60 {
-            commitAll()
-            return
-        }
+        if kanaBuffer.count >= 60 { sendFront(\.kanaBuffer, Romaji.overflowLength(kanaBuffer)) }
         updateCandidates()
+    }
+
+    /// 打太長：前面的先送出，最後一兩個音留著（下一個字母可能還會改到）。要照現在打的重查，不能用上一個字母時的候選
+    private func sendFront(_ buffer: ReferenceWritableKeyPath<KeyboardViewController, String>, _ length: Int) {
+        guard length > 0, sameField() == .same else { return }
+        let whole = self[keyPath: buffer]
+        self[keyPath: buffer] = String(whole.prefix(length))
+        updateCandidates()
+        let left = commitAll() ? String(whole.dropFirst(length)) : self[keyPath: buffer].isEmpty ? "" : whole
+        self[keyPath: buffer] = left
+        clearSuggestions(refresh: false)
     }
 
     private func typeJamo(_ c: Character) {
         clearSuggestions()
+        if !hangulIsHere { finishHangul() }   // 已經換了一欄：上一欄那個字就到那裡，這一欄從頭拼
         let out = hangul.input(c)
         showHangul(out.commit + out.composing, composing: out.composing)
         if shift == .on {
@@ -1823,6 +1876,15 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         for _ in hangulShown { deleteOutput() }
         output(text)
         hangulShown = composing
+        hangulField = (fieldID, fieldTurn)
+    }
+    private var hangulField: (UUID?, Int) = (nil, 0)
+    /// 正在拼的那個字還在游標前面、還是同一欄：才可以刪掉它換成新的
+    private var hangulIsHere: Bool {
+        guard !hangulShown.isEmpty, editorText == nil else { return true }
+        let now = fieldID
+        guard now == hangulField.0, now != nil || fieldTurn == hangulField.1 else { return false }
+        return textDocumentProxy.documentContextBeforeInput?.hasSuffix(hangulShown) ?? true
     }
 
     private func finishHangul() {
@@ -1853,7 +1915,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             refreshCandidatesSoon()
             return
         }
-        if !hangulShown.isEmpty && hangul.backspace() {
+        if !hangulShown.isEmpty && hangulIsHere && hangul.backspace() {
             showHangul(hangul.composing, composing: hangul.composing)
             return
         }
@@ -2012,8 +2074,11 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     /// 送進文章的字都走這裡：又打了別的東西，就不是「剛打完一組空的符號」了
     private func insertDirectly(_ s: String) {
         cancelPendingPaste()
+        // 不知道是哪一欄的時候，才要記下送出後應該長什麼樣子
+        let field: (before: String, after: String, kind: String)? = fieldID != nil ? nil
+            : (before: (textDocumentProxy.documentContextBeforeInput ?? "") + s, after: textAfter, kind: fieldKind)
         WaitTrace.part("送字到輸入框") { textDocumentProxy.insertText(s) }
-        justSent = (s, CACurrentMediaTime())
+        justSent = (text: s, at: CACurrentMediaTime(), field: field)
         Self.lastPair = nil
     }
 
@@ -2588,20 +2653,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     private func toldMissing(_ sound: String) { toast("「\(sound)」沒有這個字，改一下再送（打的都還在）") }
 
     private func pinyinSentence() -> String? {
-        guard let p = pinyinEngine, var top = candidates.first else { return nil }
-        var rest = pinyinBuffer, text = ""
-        while true {
-            text += top.text
-            let seg = p.segment(rest)
-            if top.span > seg.pieces.count || (top.span == seg.pieces.count && seg.partial.isEmpty) { return text }
-            rest = top.span == seg.pieces.count ? seg.partial : String(rest.dropFirst(p.consumedLength(rest, span: top.span)))
-            while rest.hasPrefix("'") { rest.removeFirst() }
-            guard !rest.isEmpty else { return text }
-            guard top.span > 0, rest != seg.partial, let next = p.candidates(for: rest).first, next.span > 0 else {
-                return text + rest.replacingOccurrences(of: "'", with: "")
-            }
-            top = Candidate(text: simplify(next.text), span: next.span, kind: next.kind)
-        }
+        guard let p = pinyinEngine, let top = candidates.first else { return nil }
+        return p.sentence(pinyinBuffer, first: top, convert: simplify)
     }
 
     /// 要先送出才能做別的事（換鍵盤、開面板）：送不出去就先收好，在同一欄切回這個鍵盤再打字時自己放回來
@@ -3139,25 +3192,36 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     private func captureClipboard() {
         guard hasFullAccess, settings.clipboardHistoryEnabled else { return }
-        let known = settings.lastPasteboardChange
-        Boards.ask("剪貼簿紀錄 \(screenID)", shared: true, { () -> (count: Int, text: String?)? in
+        let known = settings.lastPasteboardChange, place = Boards.place
+        // 等回答的時候，使用者可能關掉了紀錄、收回權限、換了一欄，或是鍵盤自己剛寫了東西進去：都不算
+        let stillWanted = { [weak self] () -> Bool in
+            guard let self = self else { return false }
+            return self.viewIsShowing && self.hasFullAccess && self.settings.clipboardHistoryEnabled
+                && self.settings.lastPasteboardChange == known && Boards.place == place
+        }
+        // 先只問有沒有新的、可不可以記；回到主執行緒確認過，才去讀內容
+        Boards.ask("剪貼簿紀錄 \(screenID)", shared: true, { () -> (count: Int, readable: Bool)? in
             let pb = UIPasteboard.general, count = pb.changeCount
-            // 排隊的時候可能剛關掉紀錄：真的要讀內容之前再看一次
             guard count != known, KeyboardSettings.shared.clipboardHistoryEnabled else { return nil }
-            guard ClipboardPrivacy.mayRecord(types: pb.types), pb.hasStrings else { return pb.changeCount == count ? (count, nil) : nil }
-            // 前面每問一次系統都可能等很久：真的要讀內容的前一刻，再確認鍵盤還開著、沒關掉紀錄、還是同一份
-            Boards.beforeReading?()
-            guard Boards.stillOpen, KeyboardSettings.shared.clipboardHistoryEnabled, pb.changeCount == count else { return nil }
-            let text = pb.string
-            if text != nil { DispatchQueue.main.async { Boards.contentReads += 1 } }
-            // 讀到一半換了內容：這份可能和剛剛檢查的不是同一個，不要（下一秒會再看）
-            return pb.changeCount == count ? (count, text) : nil
-        }) { [weak self] now in
-            // 等回答的時候，使用者可能關掉了紀錄，或是鍵盤自己剛寫了東西進去
-            guard let self = self, let now, self.viewIsShowing, self.hasFullAccess, self.settings.clipboardHistoryEnabled,
-                  self.settings.lastPasteboardChange == known else { return }
-            self.settings.lastPasteboardChange = now.count
-            if let s = now.text, self.clipStore.add(s) { (self.panelView as? ClipboardPanelView)?.reload() }
+            let readable = ClipboardPrivacy.mayRecord(types: pb.types) && pb.hasStrings
+            return pb.changeCount == count ? (count, readable) : nil
+        }) { [weak self] found in
+            guard let self = self, let found, stillWanted() else { return }
+            guard found.readable else { self.settings.lastPasteboardChange = found.count; return }
+            Boards.ask("剪貼簿內容 \(self.screenID)", shared: true, { () -> (text: String?, same: Bool) in
+                let pb = UIPasteboard.general
+                // 每問一次系統都可能等很久：真的要讀內容的前一刻，再確認鍵盤還開著、同一欄、沒關掉紀錄、還是同一份
+                Boards.beforeReading?()
+                guard Boards.stillOpen, Boards.place == place, KeyboardSettings.shared.clipboardHistoryEnabled, pb.changeCount == found.count else { return (nil, false) }
+                let text = pb.string
+                if text != nil { DispatchQueue.main.async { Boards.contentReads += 1 } }
+                // 讀到一半換了內容：這份可能和剛剛檢查的不是同一個，不要（下一秒會再看）
+                return (text, pb.changeCount == found.count)
+            }) { [weak self] read in
+                guard let self = self, read.same, stillWanted() else { return }
+                self.settings.lastPasteboardChange = found.count
+                if let text = read.text, self.clipStore.add(text) { (self.panelView as? ClipboardPanelView)?.reload() }
+            }
         }
     }
 

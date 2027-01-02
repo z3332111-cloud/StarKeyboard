@@ -1,6 +1,8 @@
 package com.startown.starkeyboard
 
 import com.startown.starkeyboard.core.Bopomofo
+import com.startown.starkeyboard.ime.*
+import com.startown.starkeyboard.core.*
 import android.view.inputmethod.EditorInfo
 import com.startown.starkeyboard.core.ZhuyinEngine
 import org.junit.Assert.*
@@ -52,6 +54,24 @@ class RealDictionaryTest : KeyboardHarness() {
             // 一半照聲調打，一半不打聲調
             if (r.nextBoolean()) line.joinToString("") else line.joinToString("") { s -> s.filter { Bopomofo.TONES.indexOf(it) < 0 } }
         }, longest = 30, slowAt = slowAt))
+    }
+
+    /** 拼音、假名一直打不送出：滿 60 個字母會先送前面，不能把一個音切成兩半，送出的加剩下的一個字都不能少 */
+    @Test fun sixtyLettersNeverCutASoundInHalf() {
+        for ((word, n) in listOf("zhongguo" to 2, "hao" to 1, "xian" to 1, "nihao" to 2)) for (lead in listOf("", "hen")) {
+            attach(Field()); set("mode", InputMode.PINYIN)
+            val count = 130 / word.length
+            for (c in lead + word.repeat(count)) { press(KeyAction.Pinyin(c)); settle(); assertTrue("一直沒送出", get<String>("pinyinBuffer").length < 70) }
+            assertTrue(field.sent.isNotEmpty())
+            press(KeyAction.Text("，")); settle(); settle()
+            assertFalse("${lead}…$word → ${field.text}", field.text.any { it in 'a'..'z' })
+            assertEquals("${lead}…$word → ${field.text}", count * n + (if (lead.isEmpty()) 0 else 1) + 1, field.text.length)
+        }
+        attach(Field()); set("mode", InputMode.ENGLISH)
+        for (c in "konnichiha".repeat(3) + "kya" + "konnichiha".repeat(20)) press(KeyAction.Romaji(c))
+        assertTrue(get<String>("kanaBuffer").length < 60)
+        press(KeyAction.Return); settle()
+        assertEquals("こんにちは".repeat(3) + "きゃ" + "こんにちは".repeat(20), field.text)
     }
 
     /** 種子 5 第 20 步剛好是「換輸入框」，雲端慢的時候字典還沒查好：注音曾經留在文章裡。這裡讓它一定卡住 */

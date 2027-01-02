@@ -7,15 +7,24 @@ final class UnsentFieldTests: XCTestCase {
     private func pump(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
     private func all<T>(_ type: T.Type, in v: UIView) -> [T] { ((v as? T).map { [$0] } ?? []) + v.subviews.flatMap { all(type, in: $0) } }
     private var window: UIWindow!
+    private var empty: URL!
 
     override func setUp() {
         KeyboardViewController.allowsRestart = false
         KeyboardViewController.forgetParked()
+        // 這一組都是「沒有字典」的情況：前面的測試載好的字典會整個程式共用，要先放掉
+        empty = FileManager.default.temporaryDirectory.appendingPathComponent("no-dictionary-" + UUID().uuidString)
+        try? FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        KeyboardViewController.testResources = empty
+        KeyboardViewController.forgetSharedEnginesForTest()
         window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.isHidden = false
     }
     override func tearDown() {
         window.isHidden = true; window = nil
+        KeyboardViewController.testResources = nil
+        KeyboardViewController.forgetSharedEnginesForTest()
+        try? FileManager.default.removeItem(at: empty)
         Boards.testDelay = 0
         Boards.beforeReading = nil
         CrashTrail.remainingForTest = nil
@@ -181,26 +190,30 @@ final class UnsentFieldTests: XCTestCase {
     func testClipboardIsCheckedAgainRightBeforeReading() {
         let settings = KeyboardSettings.shared, old = settings.clipboardHistoryEnabled, count = settings.lastPasteboardChange
         defer { settings.clipboardHistoryEnabled = old; settings.lastPasteboardChange = count }
-        for how in ["照常", "關掉", "收起來", "換了內容"] {
+        for how in ["照常", "關掉", "收起來", "換了內容", "換了欄"] {
             settings.clipboardHistoryEnabled = true
             settings.lastPasteboardChange = -5
             UIPasteboard.general.string = "測試用假資料"
             Boards.contentReads = 0
             let vc = RealUseTests.FullKeyboard()
-            var asked = 0
+            var asked = 0, readsBeforeSecond: Int?
             Boards.beforeReading = {
                 DispatchQueue.main.sync {
                     asked += 1
+                    if asked == 2 { readsBeforeSecond = Boards.contentReads }
                     guard asked == 1 else { return }
                     if how == "關掉" { settings.clipboardHistoryEnabled = false }
                     if how == "收起來" { self.hide(vc) }
+                    if how == "換了欄" { vc.host.documentIdentifier = UUID(); vc.textDidChange(nil) }
                     if how == "換了內容" { UIPasteboard.general.string = "另一份假資料"; settings.clipboardHistoryEnabled = false }
                 }
             }
             show(vc)
             pump(2)
             XCTAssertGreaterThan(asked, 0, "\(how)：這次沒有走到讀取，等於沒測到")
-            if how == "照常" { XCTAssertGreaterThan(Boards.contentReads, 0) } else { XCTAssertEqual(Boards.contentReads, 0, how) }
+            // 換了欄：那一次不讀，下一秒在新的一欄重新確認過才可以
+            if how == "換了欄" { XCTAssertEqual(readsBeforeSecond ?? Boards.contentReads, 0, how) }
+            else if how == "照常" { XCTAssertGreaterThan(Boards.contentReads, 0) } else { XCTAssertEqual(Boards.contentReads, 0, how) }
             Boards.beforeReading = nil
             if how != "收起來" { hide(vc) }
             pump(0.3)
@@ -211,6 +224,7 @@ final class UnsentFieldTests: XCTestCase {
     func testLettersStayWithoutADictionary() {
         let vc = HostedKeyboard()
         show(vc)
+        XCTAssertFalse(vc.dictionaryReady, "這裡沒有放字典")
         for c in "nihao" { press(vc, .pinyin(c)) }
         press(vc, .space); press(vc, .text("，"))
         XCTAssertEqual(vc.typedLetters, "nihao"); XCTAssertEqual(vc.host.text, "")
@@ -227,10 +241,52 @@ final class UnsentFieldTests: XCTestCase {
         XCTAssertEqual(vc.host.text, String(repeating: "안녕하세요.", count: 40))
         vc.host.place("", cursor: 0); vc.textDidChange(nil)
         for _ in 0..<40 { for c in "konnichiha" { press(vc, .romaji(c)) } }
-        XCTAssertEqual(vc.typedLetters, String(repeating: "konnichiha", count: 40))
+        // 每滿 60 個字母前面的先送出：已經送出的加上還在打的，要剛好是打過的全部
+        XCTAssertLessThan(vc.typedLetters.count, 60)
+        XCTAssertEqual(vc.host.text + Romaji.finalize(vc.typedLetters), String(repeating: "こんにちは", count: 40))
         press(vc, .returnKey)
         XCTAssertEqual(vc.host.text, String(repeating: "こんにちは", count: 40)); XCTAssertEqual(vc.typedLetters, "")
         hide(vc)
+    }
+
+    /// 韓文拼到一半換了欄（系統有說、沒說、不給編號）：別欄最後剛好也是同一個字，不能被刪掉重寫
+    func testKoreanNeverDeletesInAnotherField() {
+        for how in ["有編號", "沒通知", "不給編號"] {
+            let vc = HostedKeyboard()
+            vc.host.hidesIdentifier = how == "不給編號"
+            show(vc)
+            for c in "ㄱㅏ" { press(vc, .jamo(c)); vc.textDidChange(nil) }
+            XCTAssertEqual(vc.host.text, "가", how + "：同一欄要照常拼在一起")
+            vc.host.place("나는 가", cursor: 4); vc.host.documentIdentifier = UUID()
+            if how != "沒通知" { vc.textDidChange(nil) }
+            for c in "ㄴㅏ" { press(vc, .jamo(c)); vc.textDidChange(nil) }
+            XCTAssertEqual(vc.host.text, "나는 가나", how)
+            vc.host.place("가", cursor: 1); vc.host.documentIdentifier = UUID()
+            if how != "沒通知" { vc.textDidChange(nil) }
+            press(vc, .backspace)
+            XCTAssertEqual(vc.host.text, "", how + "：刪除在新的一欄就是刪一個字")
+            hide(vc)
+        }
+    }
+
+    /// 自動紀錄剪貼簿，問到一半收回了「完整取用」：內容不能讀
+    func testClipboardIsNotReadWithoutPermission() {
+        let settings = KeyboardSettings.shared, old = settings.clipboardHistoryEnabled, count = settings.lastPasteboardChange
+        defer { settings.clipboardHistoryEnabled = old; settings.lastPasteboardChange = count }
+        settings.clipboardHistoryEnabled = true
+        settings.lastPasteboardChange = -5
+        UIPasteboard.general.string = "測試用假資料"
+        Boards.testDelay = 0.6
+        let vc = RealUseTests.FullKeyboard()
+        show(vc)
+        Boards.contentReads = 0
+        vc.access = false
+        pump(3)
+        XCTAssertEqual(Boards.contentReads, 0)
+        vc.access = true
+        hide(vc)
+        Boards.testDelay = 0
+        pump(0.7)
     }
 
     /// 打字中記憶體一路變少再變多：打的字都要在

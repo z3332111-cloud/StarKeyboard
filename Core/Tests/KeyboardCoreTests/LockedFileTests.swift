@@ -454,3 +454,96 @@ final class LockedFileTests: XCTestCase {
         XCTAssertEqual(result.stickers, 3); XCTAssertEqual(result.missing, 0); XCTAssertEqual(pictures().count, 3)
     }
 }
+
+/// 兩個鍵盤畫面同時開著、各自記著剪貼簿：後面那個不能用舊的內容蓋掉前面那個剛做的事
+final class TwoScreensStoreTests: XCTestCase {
+    private var dir: URL!
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+    override func tearDown() { try? FileManager.default.removeItem(at: dir) }
+    private var clips: URL { dir.appendingPathComponent("clipboard.json") }
+    private func id(_ s: ClipboardStore, _ text: String) -> UUID { s.items.first { $0.text == text }!.id }
+
+    /// 只放得下一個：那邊剛釘住「甲」，這邊還以為沒釘就把它擠掉
+    func testAJustPinnedItemIsNotSqueezedOut() {
+        ClipboardStore(fileURL: clips, limit: 1).add("甲")
+        let here = ClipboardStore(fileURL: clips, limit: 1), there = ClipboardStore(fileURL: clips, limit: 1)
+        there.togglePin(id(there, "甲"))
+        here.add("乙")
+        let now = ClipboardStore(fileURL: clips, limit: 1)
+        XCTAssertEqual(Set(now.items.map { $0.text }), ["甲", "乙"])
+        XCTAssertTrue(now.items.first { $0.text == "甲" }?.pinned ?? false)
+    }
+
+    func testAJustFiledItemIsNotSqueezedOut() throws {
+        ClipboardStore(fileURL: clips, limit: 1).add("甲")
+        let here = ClipboardStore(fileURL: clips, limit: 1), there = ClipboardStore(fileURL: clips, limit: 1)
+        try there.addCategory("工作"); try there.assign(id(there, "甲"), to: "工作")
+        here.add("乙")
+        XCTAssertEqual(ClipboardStore(fileURL: clips, limit: 1).items.first { $0.text == "甲" }?.category, "工作")
+    }
+
+    /// 那邊釘住、這邊改字：同一個東西，改好的字要是釘住的，也不能變成兩個
+    func testEditingKeepsThePinFromTheOtherScreen() {
+        ClipboardStore(fileURL: clips, limit: 1).add("甲")
+        let here = ClipboardStore(fileURL: clips, limit: 1), there = ClipboardStore(fileURL: clips, limit: 1)
+        there.togglePin(id(there, "甲"))
+        XCTAssertTrue(here.updateText(id(here, "甲"), "甲改"))
+        there.add("乙"); there.add("丙")
+        let now = ClipboardStore(fileURL: clips, limit: 1)
+        XCTAssertEqual(now.items.filter { $0.pinned }.map { $0.text }, ["甲改"])
+        XCTAssertEqual(Set(now.items.map { $0.text }), ["甲改", "丙"])
+    }
+
+    /// 兩邊畫面上都是沒釘，兩邊都按了釘：是釘住，不是變回沒釘
+    func testPinningOnBothScreensStaysPinned() {
+        ClipboardStore(fileURL: clips).add("甲")
+        let here = ClipboardStore(fileURL: clips), there = ClipboardStore(fileURL: clips)
+        there.togglePin(id(there, "甲")); here.togglePin(id(here, "甲"))
+        XCTAssertEqual(ClipboardStore(fileURL: clips).items.map { $0.pinned }, [true])
+    }
+
+    /// 檔案壞了，兩個畫面同時打開：一邊已經移走壞的、存好新的，另一邊不能把新的也當成壞的移走
+    func testADamagedFileIsSetAsideOnlyOnce() throws {
+        try Data("壞掉".utf8).write(to: clips)
+        let other = DispatchGroup()
+        _ = GuardedFile(clips).read { _ in
+            // 讀到壞的、還沒移走的那一刻，另一個畫面打開並存了東西
+            other.enter()
+            DispatchQueue.global().async { ClipboardStore(fileURL: self.clips).add("新的"); other.leave() }
+            _ = other.wait(timeout: .now() + 0.5)
+            return false
+        }
+        XCTAssertEqual(other.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(ClipboardStore(fileURL: clips).items.map { $0.text }, ["新的"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.contains("damaged") }.count, 1)
+    }
+
+    /// 還原貼圖：清單存好之前，備份那邊的圖都要還在（這時候被系統關掉，再還原一次才不會少圖）
+    func testRestoringStickersKeepsTheSourceUntilTheListIsSaved() throws {
+        let from = EmoticonStore(directory: dir.appendingPathComponent("a")), ref = from.addSticker(pngData: Data([1, 2, 3]))!
+        let list = try Data(contentsOf: from.file.url!), source = from.stickerURL(ref)!
+        let to = EmoticonStore(directory: dir.appendingPathComponent("b"))
+        var stillThere: Bool?
+        to.file.beforeWrite = { stillThere = FileManager.default.fileExists(atPath: source.path) }
+        XCTAssertEqual(try to.mergeBackup(list, files: from.stickerDirectory!).stickers, 1)
+        XCTAssertEqual(stillThere, true)
+        XCTAssertEqual(try Data(contentsOf: to.stickerURL(to.stickers[0])!), Data([1, 2, 3]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path), "存好之後暫存的要清掉，不佔空間")
+    }
+
+    /// 表符、片語：那邊剛刪的，這邊再加別的時不會跑回來；那邊剛加的也都在
+    func testEmoticonsAndPhrasesFollowTheOtherScreen() throws {
+        let a = EmoticonStore(directory: dir), b = EmoticonStore(directory: dir)
+        let folder = try a.addStickerFolder("貓")
+        let sticker = a.addSticker(pngData: Data([1]))!
+        b.addCustom("(甲)"); XCTAssertEqual(try b.addStickerFolder("狗"), "狗")
+        b.moveSticker(sticker.id, to: folder); b.pushRecent("x", kind: "k")
+        a.pushRecent("y", kind: "k")
+        let now = EmoticonStore(directory: dir)
+        XCTAssertEqual(Set(now.stickerFolders), ["貓", "狗"]); XCTAssertEqual(now.stickers.map { $0.category }, ["貓"])
+        XCTAssertEqual(now.recents("k"), ["y", "x"]); XCTAssertEqual(now.custom.first, "(甲)")
+    }
+}

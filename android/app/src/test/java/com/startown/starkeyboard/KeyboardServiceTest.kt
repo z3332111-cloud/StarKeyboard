@@ -485,6 +485,52 @@ class KeyboardServiceTest : KeyboardHarness() {
         }
     }
 
+    /** 拒絕清除的那段，App 後來自己定下來、或使用者在同一欄又打了一樣的字：那是真的字了，不能刪 */
+    @Test fun aSettledWordInTheSameFieldIsNeverCleared() {
+        for (how in 0..1) {
+            attach(Field()); ime.onStartInputView(box(7), false); type("ㄋㄧˇ"); field.gone = true
+            repeat(3) { call("backspace") }; settle(); ime.onFinishInputView(false); ime.onFinishInput()
+            field.gone = false
+            if (how == 0) field.finishComposingText() else { field.editable!!.clear(); field.commitText("你", 1) }
+            ime.onStartInput(box(7), false); ime.onStartInputView(box(7), false)
+            assertEquals("你", field.text)
+            call("resetComposition"); get<ArrayDeque<Any>>("drafts").clear()
+        }
+    }
+
+    /** 按住「放回」的時候換到別欄，在那裡放開：別欄不能多出字 */
+    @Test fun aHeldDraftChipDoesNothingInAnotherField() {
+        openBox(box(7)); field.gone = true; type("ㄋㄧˇ"); ime.onFinishInputView(false); ime.onFinishInput()
+        openBox(box(7)); val token = get<Any>("offeredDraft")
+        openBox(box(8)); call("tapped", 0, token); settle()
+        assertEquals("", field.text); assertEquals(1, drafts().size)
+        openBox(box(7)); tap(get<List<String>>("suggestions").first()); assertEquals("你", field.text)
+    }
+
+    /** 字典卡住時按了送出和標點，App 自己定下底線、游標也被移走：舊的動作不能在新的位置重做 */
+    @Test fun waitingKeysAreNotReplayedSomewhereElse() {
+        openBox(box(7)); field.commitText("早安，再見", 1); field.setSelection(3, 3); type("ㄋㄧˇ")
+        ime.onUpdateSelection(3, 3, 4, 4, 3, 4)
+        val hold = stuck(); press("ㄏㄠˇ"); press(KeyAction.Space); press(KeyAction.Text("！")); press("ㄇㄚ")
+        field.finishComposingText(); field.setSelection(0, 0)
+        Thread { Thread.sleep(60); hold.countDown() }.start()
+        ime.onUpdateSelection(4, 4, 0, 0, -1, -1); settle(); idle(); settle()
+        assertEquals("早安，你再見", field.text)
+        assertEquals("還沒放進去的收起來", listOf(listOf("ㄏㄠˇ", "ㄇㄚ*")), drafts())
+    }
+
+    /** 韓文：App 不收，換到別欄。沒收下的字要留著，已經收下的不能再送一次 */
+    @Test fun refusedKoreanSurvivesLeavingTheField() {
+        openBox(box(7)); for (c in "ㅎㅏㄴ") call("typeJamo", c)
+        field.gone = true; for (c in "ㄱㅜㄱ") call("typeJamo", c)
+        val old = field
+        ime.onFinishInputView(false); ime.onFinishInput()
+        openBox(box(8)); assertEquals("", field.text); assertFalse(offered())
+        openBox(box(7)); assertTrue("沒收下的韓文不見了，原本那欄是「${old.text}」", offered())
+        tap(get<List<String>>("suggestions").first())
+        assertEquals("한국", old.text.take(1) + field.text)
+    }
+
     /** 離開時還沒查好：注音不能留在文章裡，收起來、回到同一欄可以放回 */
     @Test fun unfinishedSoundsAreKeptAsideWhenLeaving() {
         for (first in listOf("", "ㄋㄧˇ")) {

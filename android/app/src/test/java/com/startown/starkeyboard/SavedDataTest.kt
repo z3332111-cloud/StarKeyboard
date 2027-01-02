@@ -330,7 +330,8 @@ class SavedDataTest {
         assertEquals("還沒寫完的也要帶過來", 1, new.pickCount(nihao, "妳好"))
         new.record(nihao, "你好"); new.flush()
         old.record(nihao, "擬好"); old.flush(); new.flush()
-        assertEquals(listOf("你好", "妳好").sorted(), UserPhraseModel(f("learned.txt")).phrases(nihao))
+        // 舊的那份後來才記的也是使用者選的字：由新的那份存，三個都在
+        assertEquals(listOf("你好", "妳好", "擬好").sorted(), UserPhraseModel(f("learned.txt")).phrases(nihao).sorted())
     }
 
     private fun <T> quickRetry(body: () -> T): T { UserPhraseModel.retryAfterMs = 0; try { return body() } finally { UserPhraseModel.retryAfterMs = 10_000 } }
@@ -409,5 +410,48 @@ class SavedDataTest {
         assertNotNull(m.reset())
         bak.deleteRecursively()
         assertNull(m.reset()); m.flush(); assertEquals(0, UserPhraseModel(file).pickCount(nihao, "妳好"))
+    }
+
+    /** 鍵盤連續重開兩次，中間那個一個字都沒打：舊的交過來的也要在 */
+    @Test fun wordsSurviveTwoReopensInARow() {
+        val file = f("learned.txt")
+        val old = UserPhraseModel(file)
+        val middle = UserPhraseModel(file)
+        old.record(nihao, "妳好")
+        val last = UserPhraseModel(file)
+        assertEquals(1, last.pickCount(nihao, "妳好")); last.flush()
+        assertEquals(1, UserPhraseModel(file).pickCount(nihao, "妳好")); assertNotNull(middle)
+    }
+
+    /** 收起來之後就沒再打開：舊的交過來、還沒記的也要存進檔案 */
+    @Test fun wordsHandedToAnIdleKeyboardAreSaved() {
+        val file = f("learned.txt")
+        val old = UserPhraseModel(file); val idle = UserPhraseModel(file)
+        old.record(nihao, "妳好"); idle.keepSafe(); idle.flush()
+        assertTrue(file.exists() && file.readText().contains("妳好"))
+    }
+
+    /** 存不進去的時候鍵盤重開，之後又存得進去了：那段時間記的要在 */
+    @Test fun wordsLearnedWhileTheDiskWasFullMoveToTheNextKeyboard() {
+        val file = f("learned.txt")
+        val old = UserPhraseModel(file); old.record(nihao, "妳好"); old.flush()
+        val new = diskFull { repeat(3) { old.record(nihao, "你號") }; old.flush(); UserPhraseModel(file) }
+        new.record(nihao, "妳好"); new.flush()
+        val m = UserPhraseModel(file)
+        assertEquals(3, m.pickCount(nihao, "你號")); assertEquals(2, m.pickCount(nihao, "妳好"))
+    }
+
+    /** 主檔是空的（以前的事故留下的）、備份在但暫時讀不到：不能當成「沒有學過」從空的寫 */
+    @Test fun anEmptyMainWithAnUnreadableBackupWaits() = quickRetry {
+        val file = f("learned.txt"); val bak = SafeFile.backup(file)
+        UserPhraseModel(file).apply { repeat(4) { record(nihao, "妳好") }; flush() }
+        UserPhraseModel(file).flush(); assertTrue(bak.isFile)
+        file.writeText("")
+        val unlock = lock(bak)
+        val m = UserPhraseModel(file); m.record(nihao, "你號"); m.flush()
+        assertEquals("還不知道備份裡有什麼，不能寫", "", file.readText())
+        unlock(); m.record(nihao, "你號"); m.flush()
+        val again = UserPhraseModel(file)
+        assertEquals(4, again.pickCount(nihao, "妳好")); assertEquals(2, again.pickCount(nihao, "你號"))
     }
 }

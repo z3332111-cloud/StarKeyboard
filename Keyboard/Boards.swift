@@ -11,8 +11,12 @@ enum Boards {
     /// 鍵盤打開、收起都換一號。自動讀一般剪貼簿的，輪到時鍵盤已經收起來就不讀（使用者可能已經去做別的事）
     private static let lock = NSLock()
     private static var number = 0
-    static func newSession() { lock.lock(); number += 1; lock.unlock() }
+    static func newSession() { lock.lock(); number += 1; places += 1; lock.unlock() }
     private static var session: Int { lock.lock(); defer { lock.unlock() }; return number }
+    /// 換了一欄、換了畫面就加一：自動讀剪貼簿的，問到一半換了欄就不讀
+    private static var places = 0
+    static func moved() { lock.lock(); places += 1; lock.unlock() }
+    static var place: Int { lock.lock(); defer { lock.unlock() }; return places }
     /// 正在背景問的那一次是在哪一號問的。一般剪貼簿的都排在同一條佇列，一次只有一個
     private static var asking = 0
     /// 在 work 裡面用：從開始問到現在，鍵盤沒有收起來過

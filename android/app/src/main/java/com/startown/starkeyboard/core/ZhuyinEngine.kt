@@ -778,19 +778,35 @@ class UserPhraseModel(private val file: File?) {
     private val inbox = java.util.concurrent.ConcurrentLinkedQueue<UserPhraseModel.() -> Unit>()
     /** 這個檔案已經換別人管了：交給它，回傳 true */
     private fun handedOver(what: UserPhraseModel.() -> Unit): Boolean {
-        val owner = owners[path ?: return false]?.get()
-        if (owner == null || owner === this) return false
-        owner.inbox.add(what)
-        return true
+        synchronized(owners) {
+            val owner = owners[path ?: return false]?.get()
+            if (owner == null || owner === this) return false
+            owner.inbox.add(what)
+            return true
+        }
     }
-    private fun takeInbox() { while (true) (inbox.poll() ?: return)(this) }
+    /** 已經記了、還沒寫進檔案的：存不進去時鍵盤重開，整串交給新的那份 */
+    private val unsaved = ArrayList<UserPhraseModel.() -> Unit>()
+    private fun note(what: UserPhraseModel.() -> Unit) { if (path != null) synchronized(unsaved) { unsaved.add(what); if (unsaved.size > 5000) unsaved.removeAt(0) } }
+    private fun takeUnsaved() = synchronized(unsaved) { ArrayList(unsaved).also { unsaved.clear() } }
+    private var taking = false
+    private fun takeInbox() {
+        if (taking) return   // 記的時候又會進來這裡：一個做完再做下一個，不要一層疊一層
+        taking = true
+        try { while (true) (inbox.poll() ?: break)(this) } finally { taking = false }
+    }
 
     init {
         // 上一個鍵盤畫面可能還有沒寫完的：先讓它寫完，之後這個檔案只有這一份可以寫
         file?.let { f ->
             runCatching { saver.submit {
-                owners[path!!]?.get()?.writeWaiting()
-                owners[path] = java.lang.ref.WeakReference(this)
+                val old = synchronized(owners) { owners[path!!]?.get() }
+                old?.writeWaiting(again = true)
+                synchronized(owners) {
+                    // 舊的沒存成的、別人交給它還沒記的，都接過來（它的內容只有它自己的執行緒能動）
+                    old?.let { inbox.addAll(it.takeUnsaved()); while (true) inbox.add(it.inbox.poll() ?: break) }
+                    owners[path!!] = java.lang.ref.WeakReference(this)
+                }
                 SafeFile.cleanUp(f)
             }.get() }
         }
@@ -867,7 +883,8 @@ class UserPhraseModel(private val file: File?) {
         val main = text?.let { parse(it) }
         // 主檔不能用、備份又是「在但是讀不到」：不能當成沒有備份，從空的開始
         val backup = try { SafeFile.read(SafeFile.backup(f)) } catch (_: java.io.IOException) {
-            if (main == null || !main.good) { cannotRead(); return }
+            // 空的主檔（以前的事故留下的）也不算能用
+            if (main == null || !main.good || main.rows.isEmpty() && !main.finished) { cannotRead(); return }
             null
         }
         val saved = backup?.let { parse(it) }?.takeIf { it.good && it.rows.isNotEmpty() }
@@ -1018,6 +1035,7 @@ class UserPhraseModel(private val file: File?) {
         recency.getOrPut(reading) { HashMap() }[phrase] = clock
         counts.getOrPut("") { HashMap() }[phrase] = (counts[""]?.get(phrase) ?: 0) + 1
         raise(reading, phrase, tier)
+        note { record(reading, phrase, tier) }
         abbreviation(reading)?.let { abbr ->
             index(abbr)
             val previous = counts.getOrPut(abbr) { HashMap() }[phrase] ?: 0
@@ -1082,6 +1100,7 @@ class UserPhraseModel(private val file: File?) {
         if (phrase.isEmpty() || handedOver { block(phrase) }) return
         retryRead()
         blocked.add(phrase)
+        note { block(phrase) }
         clearCaches()
         for (reading in counts.keys.toList()) if (counts[reading]?.containsKey(phrase) == true) remove(reading, phrase)
         saveBlocked()   // 先存這個：就算接著被關掉，下次讀到舊的紀錄也會跳過它
@@ -1091,7 +1110,7 @@ class UserPhraseModel(private val file: File?) {
     fun unblock(phrase: String) {
         if (handedOver { unblock(phrase) }) return
         retryRead()
-        if (blocked.remove(phrase)) saveBlocked()
+        if (blocked.remove(phrase)) { note { unblock(phrase) }; saveBlocked() }
     }
 
     private fun saveBlocked() {
@@ -1120,6 +1139,7 @@ class UserPhraseModel(private val file: File?) {
             }.get() }.exceptionOrNull()
             if (problem != null) return (problem.cause ?: problem).let { it.localizedMessage ?: it.toString() }
         }
+        takeUnsaved()
         synchronized(this) {
             forgetAll()
         }
@@ -1164,14 +1184,19 @@ class UserPhraseModel(private val file: File?) {
 
     private var writes = 0
     /** 只在存檔的執行緒叫 */
-    private fun writeWaiting() {
+    private fun writeWaiting(again: Boolean = false) {
         val f = file ?: return
-        if (!waiting.getAndSet(false)) return
-        if (owners[path!!]?.get() !== this) return   // 鍵盤已經重開，換新的那份在管了
+        if (!waiting.getAndSet(false) && !(again && !unreadable && synchronized(unsaved) { unsaved.isNotEmpty() })) return
+        synchronized(owners) {
+            val owner = owners[path!!]?.get()
+            if (owner !== this) { owner?.inbox?.addAll(takeUnsaved()); return }   // 鍵盤已經重開，換新的那份在管了
+        }
         try {
-            val text = synchronized(this) { serialized() }   // 整理幾千行也在背景做，不佔打字的時間
+            var noted = 0
+            val text = synchronized(this) { noted = synchronized(unsaved) { unsaved.size }; serialized() }   // 整理幾千行也在背景做，不佔打字的時間
             // 備份跟著走，最多落後 20 次（每次都寫兩份太傷儲存空間）
             SafeFile.write(f, text)
+            synchronized(unsaved) { unsaved.subList(0, minOf(noted, unsaved.size)).clear() }
             behind = true
             if (writes % 20 != 0 || SafeFile.keepBackup(f)) { if (writes % 20 == 0) backedUp(); writes++ }   // 備份沒寫成，下一次再寫
             saveProblem = null
@@ -1187,12 +1212,14 @@ class UserPhraseModel(private val file: File?) {
     /** 收起鍵盤時叫：超過五分鐘沒備份、又有新的，就備份一次 */
     fun keepSafe() {
         val f = file ?: return
+        takeInbox()
         if (unreadable) return
-        saver.execute { if (behind && System.nanoTime() - backupAt > 300_000_000_000L && owners[path!!]?.get() === this && SafeFile.keepBackup(f)) backedUp() }
+        saver.execute { writeWaiting(again = true); if (behind && System.nanoTime() - backupAt > 300_000_000_000L && owners[path!!]?.get() === this && SafeFile.keepBackup(f)) backedUp() }
     }
 
     /** 等排著的存檔寫完（測試用；畫面的執行緒不要等） */
     fun flush() {
+        takeInbox()
         runCatching { saver.submit {}.get(10, java.util.concurrent.TimeUnit.SECONDS) }
     }
 

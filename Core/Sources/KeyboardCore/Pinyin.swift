@@ -158,6 +158,30 @@ final class PinyinEngine {
         return seg.pieces.prefix(span).reduce(0) { $0 + $1.length }
     }
 
+    /// 打太長要先送出前面：可以送幾個字元。最後兩個音留著，下一個字母可能還會改到它們（xia＋n）；斷不出音就整串送
+    func overflowLength(_ input: String) -> Int {
+        let seg = segment(input)
+        guard seg.pieces.count > 2 else { return input.count }
+        return consumedLength(input, span: seg.pieces.count - 2)
+    }
+
+    /// 整句要送出的字。first：照 input 現在的字母查到的第一個候選；它沒蓋到的後面接著查，查不到、沒打完的照打的字母
+    func sentence(_ input: String, first: Candidate, convert: (String) -> String) -> String {
+        var top = first, rest = input, text = ""
+        while true {
+            text += top.text
+            let seg = segment(rest)
+            if top.span > seg.pieces.count || (top.span == seg.pieces.count && seg.partial.isEmpty) { return text }
+            rest = top.span == seg.pieces.count ? seg.partial : String(rest.dropFirst(consumedLength(rest, span: top.span)))
+            while rest.hasPrefix("'") { rest.removeFirst() }
+            guard !rest.isEmpty else { return text }
+            guard top.span > 0, rest != seg.partial, let next = candidates(for: rest).first, next.span > 0 else {
+                return text + rest.replacingOccurrences(of: "'", with: "")
+            }
+            top = Candidate(text: convert(next.text), span: next.span, kind: next.kind)
+        }
+    }
+
     /// 上面那條顯示的拼音，例如「ni hao」
     func display(_ input: String) -> String {
         let seg = segment(input)

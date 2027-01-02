@@ -224,6 +224,17 @@ object Romaji {
         return out.toString() to ""
     }
 
+    /** 打太長要先送出前面：可以送幾個字母。最後那個音留著，切開的地方兩邊合起來要和沒切一樣；找不到就整串送 */
+    fun overflowLength(input: String): Int {
+        val (kana, rest) = convert(input)
+        for (n in input.length - 1 downTo maxOf(1, input.length - 11)) {
+            val (front, left) = convert(input.take(n))
+            val (back, tail) = convert(input.drop(n))
+            if (left.isEmpty() && back.isNotEmpty() && front + back == kana && tail == rest) return n
+        }
+        return input.length
+    }
+
     /** 送出時：最後單獨的 n 當成ん，其他沒打完的照原樣 */
     fun finalize(input: String): String {
         val (kana, rest) = convert(input)

@@ -126,6 +126,12 @@ class PinyinEngine(val engine: ZhuyinEngine, private val table: Map<String, Stri
         return seg.pieces.take(span).sumOf { it.length }
     }
 
+    /** 打太長要先送出前面：可以送幾個字母。最後兩個音留著，下一個字母可能還會改到它們（xia＋n）；斷不出音就整串送 */
+    fun overflowLength(input: String): Int {
+        val seg = segment(input)
+        return if (seg.pieces.size > 2) consumedLength(input, seg.pieces.size - 2) else input.length
+    }
+
     /** 上面那條顯示的拼音，例如「ni hao」 */
     fun display(input: String): String {
         val seg = segment(input)

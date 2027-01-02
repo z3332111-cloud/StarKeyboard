@@ -293,12 +293,13 @@ final class PanelReleaseTests: XCTestCase {
         KeyboardViewController.testResources = try XCTUnwrap(resources())
         defer { KeyboardViewController.testResources = nil; KeyboardViewController.forgetParked() }
         // 換輸入框；不知道是哪個輸入框；同一個輸入框但前面的字被清掉
-        for (how, press) in [("點候選", nil), ("標點", KeyAction.text("，")), ("編號不明", nil), ("清掉文字", nil)] as [(String, KeyAction?)] {
+        for (how, press) in [("點候選", nil), ("標點", KeyAction.text("，")), ("編號不明", nil), ("不給編號、最後一個字一樣", nil), ("清掉文字", nil)] as [(String, KeyAction?)] {
             KeyboardViewController.forgetParked()
             let keyboard = HostedKeyboard()
             try withKeyboard(keyboard) { vc in
                 for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
                 @MainActor func wait() { for _ in 0..<100 where !vc.candidatesAreCurrent { pump(0.05) } }
+                keyboard.host.hidesIdentifier = how.hasPrefix("不給編號")
                 for c in "ㄍㄨㄛˊㄐㄧㄚ" { allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: .zhuyin(c))) }
                 wait()
                 let word = ["ㄍㄨㄛˊ", "ㄐㄧㄚ"]
@@ -308,7 +309,9 @@ final class PanelReleaseTests: XCTestCase {
                 bar.pressCandidate(try XCTUnwrap(vc.shownCandidates.firstIndex(of: "國")))
                 XCTAssertEqual(keyboard.host.text, "國")
                 vc.textDidChange(nil)
+                XCTAssertEqual(vc.typedReadings.count, 1, "自己送的字不是換欄，剩下的要還在：\(how)")
                 switch how {
+                case "不給編號、最後一個字一樣": keyboard.host.place("我愛國", cursor: 3)
                 case "編號不明": keyboard.host.hidesIdentifier = true
                 case "清掉文字": keyboard.host.place("", cursor: 0)
                 default: keyboard.host.documentIdentifier = UUID(); keyboard.host.place("", cursor: 0)
@@ -331,6 +334,44 @@ final class PanelReleaseTests: XCTestCase {
                 XCTAssertTrue(keyboard.host.text.contains("家"), how + keyboard.host.text)
                 XCTAssertFalse(vc.hasLearned(word, "國家"), how)
             }
+        }
+    }
+
+    /// 拼音打到滿 60 個字母會先送前面：最後一個字母讓音變了（ma→man）也要照新的送，全部加起來一個字都不能少
+    func testSixtyPinyinLetters() throws {
+        KeyboardViewController.testResources = try XCTUnwrap(resources())
+        defer { KeyboardViewController.testResources = nil }
+        for (word, last) in [("hao", "mantou"), ("zhongguo", "manman"), ("ni", "xianzai")] {
+            let keyboard = HostedKeyboard()
+            try withKeyboard(keyboard) { vc in
+                for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
+                @MainActor func press(_ a: KeyAction) { allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: a)) }
+                let typed = String(repeating: word, count: 57 / word.count) + last + String(repeating: word, count: 30 / word.count) + last
+                for c in typed { press(.pinyin(c)); XCTAssertLessThan(vc.typedLetters.count, 60) }
+                XCTAssertFalse(keyboard.host.text.isEmpty)
+                press(.text("，"))
+                XCTAssertEqual(vc.typedLetters, "")
+                let syllables = (57 / word.count + 30 / word.count) * (word == "zhongguo" ? 2 : 1) + 4
+                XCTAssertEqual(keyboard.host.text.count, syllables + 1, "\(typed) → \(keyboard.host.text)")
+                XCTAssertFalse(keyboard.host.text.dropLast().contains { $0.isASCII }, keyboard.host.text)
+            }
+        }
+    }
+
+    /// 引擎還在查很久的字時收起鍵盤、或系統說記憶體不夠：主畫面不能停下來等它
+    func testHidingDoesNotWaitForTheEngine() throws {
+        KeyboardViewController.testResources = try XCTUnwrap(resources())
+        defer { KeyboardViewController.testResources = nil }
+        try withKeyboard(HostedKeyboard()) { vc in
+            for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
+            vc.keepEngineBusy(2)
+            pump(0.1)
+            for (what, work) in [("記憶體警告", { vc.didReceiveMemoryWarning() }), ("收起來", { vc.viewWillDisappear(false); vc.viewDidDisappear(false) })] as [(String, () -> Void)] {
+                let t = CACurrentMediaTime()
+                work()
+                XCTAssertLessThan(CACurrentMediaTime() - t, 0.5, what)
+            }
+            pump(2.5)
         }
     }
 

@@ -43,10 +43,16 @@ abstract class KeyboardHarness {
         var refusesComposing = false
         /** 讀不到整段內容（有的 App 不給） */
         var hidden = false
+        /** 像網頁輸入框：只給文字，不說哪一段在組字 */
+        var plain = false
         override fun setComposingText(text: CharSequence?, pos: Int) = if (gone || refusesComposing) false else super.setComposingText(text, pos)
         override fun commitText(text: CharSequence?, pos: Int) = if (gone || accepts-- <= 0) false else super.commitText(text, pos)
         override fun getExtractedText(request: android.view.inputmethod.ExtractedTextRequest?, flags: Int) = if (hidden) null else android.view.inputmethod.ExtractedText().also {
-            it.text = text; it.selectionStart = android.text.Selection.getSelectionStart(editable); it.selectionEnd = cursor
+            // 和手機上的輸入框一樣：說要看樣式時，正在組的那段帶著「組字中」的底線
+            val e = editable!!; val a = getComposingSpanStart(e); val b = getComposingSpanEnd(e)
+            it.text = if (request!!.flags and android.view.inputmethod.InputConnection.GET_TEXT_WITH_STYLES == 0 || plain) text
+                else android.text.SpannableString(text).also { s -> if (a in 0 until b) s.setSpan(android.text.style.UnderlineSpan(), a, b, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE or android.text.Spanned.SPAN_COMPOSING) }
+            it.selectionStart = android.text.Selection.getSelectionStart(editable); it.selectionEnd = cursor
         }
         /** 輸入框裡全部的字，包括還在組的 */
         val text: String get() = editable?.toString() ?: ""
@@ -108,6 +114,7 @@ abstract class KeyboardHarness {
     }
     @Suppress("UNCHECKED_CAST")
     protected fun <T> get(name: String): T = StarKeyboardService::class.java.getDeclaredField(name).let { it.isAccessible = true; it.get(ime) as T }
+    protected fun set(name: String, value: Any?) = StarKeyboardService::class.java.getDeclaredField(name).let { it.isAccessible = true; it.set(ime, value) }
     protected fun call(name: String, vararg args: Any?) = StarKeyboardService::class.java.declaredMethods.first { it.name == name && it.parameterCount == args.size }.let { it.isAccessible = true; it.invoke(ime, *args) }
     protected fun attach(f: Field) {
         field = f
@@ -251,7 +258,7 @@ abstract class KeyboardHarness {
                 if (added.any { Bopomofo.kind(it) != null }) rawSent++
             }
             for ((o, text) in closed) assertEquals("以前的輸入框又被改了：$why", text, o.text)
-            if (f.sent.length > 1500) { settle(); call("resetComposition"); closed.add(f to f.text); attach(Field()); left = "" }
+            if (f.sent.length > 1500 && composer.readings.isEmpty()) { settle(); call("resetComposition"); closed.add(f to f.text); attach(Field()); left = "" }
         }
         settle()
         // 最後還在打的那一欄也要對得起來

@@ -107,6 +107,16 @@ enum Romaji {
         return kana + (rest == "n" ? "ん" : rest)
     }
 
+    /// 打太長要先送出前面：可以送幾個字元。最後那個音留著，切開的地方兩邊合起來要和沒切一樣；找不到就整串送
+    static func overflowLength(_ input: String) -> Int {
+        let whole = convert(input)
+        for n in stride(from: input.count - 1, to: max(0, input.count - 12), by: -1) {
+            let front = convert(String(input.prefix(n))), back = convert(String(input.dropFirst(n)))
+            if front.rest.isEmpty, !back.kana.isEmpty, front.kana + back.kana == whole.kana, back.rest == whole.rest { return n }
+        }
+        return input.count
+    }
+
     static func katakana(_ hiragana: String) -> String {
         var out = String.UnicodeScalarView()
         for s in hiragana.unicodeScalars {

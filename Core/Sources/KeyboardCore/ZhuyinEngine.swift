@@ -1277,6 +1277,9 @@ final class ZhuyinEngine {
         if column == "plain" || used.count == 1 && lookup(used[0]).isEmpty { alternativeCache.removeAll() }
     }
 
+    /// 測試用：佔住查字的鎖這麼久
+    func holdForTest(_ seconds: Double) { queryLock.lock(); Thread.sleep(forTimeInterval: seconds); queryLock.unlock() }
+
     /// 記憶體快不夠時：丟掉查過的暫存（之後要用再重查，不會壞）
     func trimCaches() {
         queryLock.lock()

@@ -446,14 +446,19 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
 
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
-        if (isComposing && !restarting) resetComposition()
+        if ((isComposing || hangulComposing) && !restarting) {
+            keepHangul()   // 這時候已經是新的那一欄了，不能再寫
+            forgetHangul()
+            resetComposition()
+        }
         here = info
         // 留著的底線留到 onStartInputView 重設完才清：同一欄再打開時，中間結束組字會把刪掉的字變成真的
     }
 
     private var here: EditorInfo? = null
     /** 輸入框不收、還沒送出的字：只記在記憶體裡五分鐘。欄位編號可能重複，不確定是不是同一格，所以問過才放 */
-    private class Draft(val app: String, /** 在哪一欄。null：不知道，不會自己問，要到 ⚙ 裡放回來 */ val field: String?, val mode: InputMode, val keys: List<Char>, val pinyin: String, val kana: String, val at: Long)
+    private class Draft(val app: String, /** 在哪一欄。null：不知道，不會自己問，要到 ⚙ 裡放回來 */ val field: String?, val mode: InputMode, val keys: List<Char>, val pinyin: String, val kana: String, val at: Long,
+        /** 已經拼好、App 沒收的韓文：原封不動放回去 */ val text: String = "")
     /** 新的在最後面，最多五段 */
     private val drafts = ArrayDeque<Draft>()
     private fun dropOldDrafts() { val now = android.os.SystemClock.uptimeMillis(); drafts.removeAll { now - it.at > 300_000 } }
@@ -563,11 +568,18 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         return keys.drop(n).takeIf { sounds(it) == now.drop(words.size) }
     }
 
-    private fun keepDraft(info: EditorInfo? = here, keys: List<Char> = composer.keys.toList()) {
+    /** App 還沒收下的韓文：收起來，不含已經在輸入框裡的那段 */
+    private fun keepHangul() {
+        val whole = hangulUnsent + hangul.composing
+        if (editorText != null || whole.isEmpty() || whole == hangulShown) return
+        keepDraft(keys = emptyList(), text = if (whole.startsWith(hangulShown)) whole.drop(hangulShown.length) else whole)
+    }
+
+    private fun keepDraft(info: EditorInfo? = here, keys: List<Char> = composer.keys.toList(), text: String = "") {
         val app = info?.packageName ?: return
         if (isPrivate(info)) return
         dropOldDrafts()
-        drafts.addLast(Draft(app, fieldKey(info), mode, keys, pinyinBuffer, kanaBuffer, android.os.SystemClock.uptimeMillis()))
+        drafts.addLast(Draft(app, fieldKey(info), mode, keys, if (text.isEmpty()) pinyinBuffer else "", if (text.isEmpty()) kanaBuffer else "", android.os.SystemClock.uptimeMillis(), text))
         if (drafts.size > 5) drafts.removeFirst()
     }
     /** 選字列上那個「放回」說的是哪一段 */
@@ -598,6 +610,11 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         dropOldDrafts()   // 放著沒點、過了很久才點的也不算
         if (isComposing || isPrivate(here)) return
         val d = drafts.firstOrNull { it === wanted && it.app == here?.packageName && it.mode in settings.enabledModes } ?: return
+        if (d.text.isNotEmpty()) {
+            finishHangul()
+            if (currentInputConnection?.commitText(d.text, 1) == true) drafts.remove(d)
+            return
+        }
         drafts.remove(d)
         if (mode != d.mode) {
             mode = d.mode
@@ -637,7 +654,12 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         zyCursor = null
         kanaBuffer = ""
         pinyinBuffer = ""
-        if (editorText == null && !finishHangul()) leave(hangulShown)
+        if (editorText == null && !finishHangul()) {
+            val whole = hangulUnsent + hangul.composing
+            keepHangul()
+            // 輸入框裡的是前半段、是對的：就留著。刪過或改過的才是多出來、要拿掉的
+            if (hangulShown.isNotEmpty() && (whole.isEmpty() || !whole.startsWith(hangulShown))) leave(hangulShown)
+        }
         forgetHangul()
         clearShown()
         suggestions = emptyList()
@@ -704,8 +726,8 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
                 if (confirm) restoreQuickTranslate() else { quick = null; refreshTopBar() }
             } else if (confirm) confirmEditor() else endEditor()
         } }
-        topBar.onEditorExtra = { inOrder({ isComposing }, typing = false, ::editorExtra) }
-        topBar.onEditorSource = { inOrder({ isComposing }, typing = false, ::editorSource) }
+        topBar.onEditorExtra = { inOrder({ isComposing }, typing = false, run = ::editorExtra) }
+        topBar.onEditorSource = { inOrder({ isComposing }, typing = false, run = ::editorSource) }
     }
 
         private fun editorExtra() {
@@ -787,7 +809,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
      * 按了要送出的鍵、字典還沒查好：這一個先排著，畫面照常反應；後面按的都接著排，不會超車。
      * 查好了就照順序做完。needs：這一個做之前要不要先有查好的字。typing：打字的動作，要離開這一欄時也得做完
      */
-    private class Held(val needs: () -> Boolean, val typing: Boolean, val run: () -> Unit)
+    private class Held(val needs: () -> Boolean, val typing: Boolean, /** 只是改正在打的那串、不會碰到輸入框的才有：現在做的話還是不是這樣 */ val quiet: (() -> Boolean)?, val run: () -> Unit)
     private val held = ArrayDeque<Held>()
     private var holding = false
     private var draining = false
@@ -797,13 +819,13 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     private var again = false
     private val giveUp = Runnable { if (holding) { notYet(); held.removeFirstOrNull(); drain(skipWait = false) } }
 
-    private fun inOrder(needs: () -> Boolean = { false }, typing: Boolean = true, run: () -> Unit) {
+    private fun inOrder(needs: () -> Boolean = { false }, typing: Boolean = true, quiet: (() -> Boolean)? = null, run: () -> Unit) {
         if (!holding) {
             if (!needs() || !mustWait()) { run(); return }
             holding = true
             startTimer()
         }
-        held.addLast(Held(needs, typing, run))
+        held.addLast(Held(needs, typing, quiet, run))
     }
     private fun startTimer() { mainHandler.removeCallbacks(giveUp); mainHandler.postDelayed(giveUp, HOLD_LIMIT) }
 
@@ -838,6 +860,18 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     }
     private fun stopHolding() { holding = false; held.clear(); mainHandler.removeCallbacks(giveUp) }
 
+    /** 使用者已經點到別的地方：排著的送出、標點不能在新的位置做，只把還在打的注音接上去，好收起來 */
+    private fun dropHeld() {
+        if (!holding) return
+        val rest = held.toList()
+        stopHolding()
+        for (h in rest) if (h.quiet?.invoke() == true) {
+            patient = false
+            try { h.run() } finally { patient = true; again = false }
+        }
+        if (rest.any { it.quiet == null }) toast("剛剛點了別的地方，還沒送出的先收著")
+    }
+
     /** 要離開這一欄了：排著的打字動作馬上做完，總共最多等 0.3 秒；開面板那些不做了 */
     private fun finishHeld() {
         if (!holding) return
@@ -855,13 +889,17 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         KeyAction.Space -> !(mode == InputMode.ZHUYIN && layer == KeyboardLayer.LETTERS && (zyCursor != null || composer.hasPendingSyllable))
         KeyAction.Return -> pinyinBuffer.isEmpty()
         is KeyAction.Text, is KeyAction.Panel, KeyAction.NextMode -> true
-        is KeyAction.Pinyin -> pinyinBuffer.length >= 60
         else -> false
     }
 
     private fun handle(spec: KeySpec) {
         val at = System.currentTimeMillis()
-        inOrder({ needsWords(spec.action) }, spec.action !is KeyAction.Panel && spec.action != KeyAction.NextMode) { keyTime = at; try { press(spec) } finally { keyTime = 0 } }
+        val quiet: (() -> Boolean)? = when (spec.action) {
+            is KeyAction.Zhuyin, is KeyAction.Pinyin -> { { true } }
+            KeyAction.Backspace -> { { isComposing } }
+            else -> null
+        }
+        inOrder({ needsWords(spec.action) }, spec.action !is KeyAction.Panel && spec.action != KeyAction.NextMode, quiet) { keyTime = at; try { press(spec) } finally { keyTime = 0 } }
     }
     /** 這個鍵是什麼時候按的：排隊的晚一點才做，連按兩下空白要看按的時候，不是做的時候 */
     private var keyTime = 0L
@@ -981,8 +1019,9 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     private fun typePinyin(c: Char) {
         suggestions = emptyList()
         if (c == '\'' &&(pinyinBuffer.isEmpty() || pinyinBuffer.endsWith("'"))) return
-        if (pinyinBuffer.length >= 60 && !commitAll()) return
+        if (pinyinBuffer.length >= 200) { toast("打太長了，先送出再繼續"); return }   // 前面一直送不出去
         pinyinBuffer += c
+        sendFrontLetters()
         updateCandidates()
     }
 
@@ -994,8 +1033,12 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
 
     private fun typeRomaji(c: Char) {
         suggestions = emptyList()
-        if (kanaBuffer.length >= 60 && !commitAll()) return
+        if (kanaBuffer.length >= 200) { toast("打太長了，先送出再繼續"); return }
         kanaBuffer += c
+        if (kanaBuffer.length >= 60) {
+            val n = Romaji.overflowLength(kanaBuffer)
+            if (output(Romaji.finalize(kanaBuffer.take(n)))) { composition++; kanaBuffer = kanaBuffer.drop(n) }
+        }
         updateCandidates()
     }
 
@@ -1569,7 +1612,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     private fun tapped(i: Int, token: Any?) {
         feedback()
         when {
-            token is Draft -> restoreDraft(token)
+            token is Draft -> if (token.field != null && token.field == fieldKey(here)) restoreDraft(token)   // 按住的時候換到別欄：不放
             token is Shown -> if (isComposing && token.session == session) selectCandidate(i, true, token)
             // 聯想、搜尋結果：那一排已經換掉、或已經開始打新的字，就不算
             isComposing -> {}
@@ -1857,6 +1900,28 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         }
     }
 
+    /** 拼音也一樣：滿 60 個字母就在背景把前面的算好再送。不能把一個音切成兩半（zhon｜g） */
+    private fun sendFrontLetters() {
+        val p = pinyinEngine
+        if (sendingFront == composition || pinyinBuffer.length < 60 || p == null) return
+        val which = composition
+        sendingFront = which
+        val typed = pinyinBuffer
+        val simplified = settings.pinyinSimplified
+        queue.job {
+            val n = p.overflowLength(typed)
+            val from = Source.Pinyin(typed.take(n), simplified)
+            val text = safely { lookUp(from) { false }.sentence }
+            mainHandler.post {
+                if (sendingFront == which) sendingFront = -1
+                if (text.isNullOrEmpty() || destroyed || which != composition || !pinyinBuffer.startsWith(from.buffer) || !output(text)) return@post
+                composition++
+                pinyinBuffer = pinyinBuffer.drop(n)
+                updateCandidates()
+            }
+        }
+    }
+
     private fun showAssociations(text: String) {
         suggestions = emptyList()
         suggestionSource = SuggestionSource.ASSOCIATION
@@ -1906,10 +1971,6 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
      */
     private fun cursorMoved(start: Int, end: Int, from: Int, to: Int) {
         if (from >= 0 && start == to) return   // 後面多選了一段：有的 App 會自己接上建議的字
-        if (holding) {   // 排著的先做完；做完游標和底線都變了，等下一次回報
-            finishHeld()
-            return
-        }
         val typing = composingShown
         if (typing.isEmpty()) return
         val ic = currentInputConnection ?: return
@@ -1917,12 +1978,14 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             // 底線不見了：可能是剛送出前一段、晚到的回報
             val before = ic.getTextBeforeCursor(typing.length, 0)?.toString() ?: return
             if (before == typing || !composingSeen) return
+            dropHeld()
             // 底線沒了、游標也不在那裡：已經放進去的留在原地，還沒放進去的不能跟著不見
             if (candidatesAreOld || compositionText != typing) {
                 keepDraft(keys = tailKeys() ?: composer.keys.toList())
                 if (fieldKey(here) == null) toast("剛剛最後幾個字沒放進去：⚙ › 其他 ›「放回沒送出的字」")
             }
         } else {
+            dropHeld()
             // 輸入框裡可能還是上一拍的字：補成完整的，再把游標放回使用者點的地方
             // 等字典的時候使用者可能又點了別的地方：以等完那時的為準（放字進去會移動游標，要在那之前看）
             waitToLeave()

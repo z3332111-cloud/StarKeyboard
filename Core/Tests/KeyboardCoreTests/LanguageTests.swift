@@ -146,6 +146,47 @@ final class PinyinTests: XCTestCase {
         p.segment(s).pieces.map { $0.pinyin }
     }
 
+    /// 一直打、不送出，滿 60 個字母會先送出前面的：送出的加上剩下的，一個音都不能少也不能變
+    func testLongPinyinSendsTheFrontAndKeepsTheLastSounds() {
+        let p = makePinyin()
+        for word in ["hao", "nihao", "zhongguo", "xian", "keneng", "shenme", "suoyi", "nh"] {
+            for lead in ["", "an", "he", "hao"] {
+                var typed = "", buffer = "", sent = ""
+                for c in lead + String(repeating: word, count: 90 / word.count) {
+                    typed.append(c); buffer.append(c)
+                    guard buffer.count >= 60 else { continue }
+                    let n = p.overflowLength(buffer)
+                    XCTAssertGreaterThan(n, 0); XCTAssertLessThan(buffer.count - n, 20, "留太多，下一個鍵又要送：\(buffer)")
+                    sent += String(buffer.prefix(n)); buffer = String(buffer.dropFirst(n))
+                }
+                XCTAssertEqual(sent + buffer, typed)
+                XCTAssertEqual(pieces(p, sent) + pieces(p, buffer), pieces(p, typed), "\(lead)…\(word) 切開的地方把音切壞了")
+            }
+        }
+        // 送出去的字要照現在打的算：第 60 個字母讓最後一個音變了，不能用上一個字母時的候選
+        let whole = String(repeating: "hao", count: 19) + "lai", before = p.candidates(for: String(whole.dropLast()))[0]
+        XCTAssertEqual(before.span, 20)
+        XCTAssertEqual(p.sentence(whole, first: p.candidates(for: whole)[0]) { $0 }.last, "來")
+        XCTAssertEqual(p.sentence(whole, first: before) { $0 }.last, "啦", "上一個字母的候選會送錯：所以一定要先重查")
+        XCTAssertEqual(p.overflowLength("iiii"), 4, "斷不出音的整串送")
+    }
+
+    func testLongRomajiKeepsTheLastSounds() {
+        for word in ["konnichiha", "kitte", "tenki", "shashin", "kanna", "nn", "kya", "xtu"] {
+            for lead in ["", "a", "ka", "n", "sh"] {
+                var typed = "", buffer = "", kana = ""
+                for c in lead + String(repeating: word, count: 150 / word.count) {
+                    typed.append(c); buffer.append(c)
+                    guard buffer.count >= 60 else { continue }
+                    let n = Romaji.overflowLength(buffer)
+                    XCTAssertGreaterThan(n, 0)
+                    kana += Romaji.finalize(String(buffer.prefix(n))); buffer = String(buffer.dropFirst(n))
+                }
+                XCTAssertEqual(kana + Romaji.finalize(buffer), Romaji.finalize(typed), "\(lead)…\(word)")
+            }
+        }
+    }
+
     func testAbbreviation() {
         let p = makePinyin()
         XCTAssertEqual(pieces(p, "nh"), ["n", "h"])
