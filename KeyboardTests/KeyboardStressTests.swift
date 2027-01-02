@@ -17,6 +17,14 @@ final class KeyboardStressTests: XCTestCase {
             .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("zhuyin.sqlite").path) }
     }
 
+    /// 主執行緒真正在算的時間（毫秒）。比實際經過的時間少很多，就表示是在等別人（系統、鎖、別的執行緒）
+    private func cpu() -> Double {
+        var t = timespec()
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)
+        return Double(t.tv_sec) * 1000 + Double(t.tv_nsec) / 1_000_000
+    }
+    private struct Slow { let ms, cpu: Double; let what: String }
+
     private func percentiles(_ times: [Double]) -> String {
         let s = times.sorted()
         func p(_ q: Double) -> Double { s.isEmpty ? 0 : s[min(s.count - 1, Int(Double(s.count) * q))] }
@@ -62,11 +70,19 @@ final class KeyboardStressTests: XCTestCase {
         var peak = start, curve: [Double] = [start], times: [Double] = [], waits: [Double] = []
         var keys = 0, shown = 0, rounds = 0, withCandidates = 0
         let began = now()
+        var slow: [Slow] = [], byAction: [String: [Double]] = [:]
+        func timed(_ what: String, _ f: () -> Void) {
+            let length = vc.typedReadings.count, t = now(), c = cpu()
+            f()
+            let ms = (now() - t) * 1000
+            times.append(ms)
+            byAction[what, default: []].append(ms)
+            slow.append(Slow(ms: ms, cpu: cpu() - c, what: "\(what) 第\(keys)鍵 \(length)音節 開始後\(Int(t - began))秒"))
+            if slow.count > 200 { slow = Array(slow.sorted { $0.ms > $1.ms }.prefix(8)) }
+        }
         while keys < 20000, now() - began < 150 {
             for c in words[next(words.count)] {
-                let t = now()
-                press(.zhuyin(c))
-                times.append((now() - t) * 1000)
+                timed("打字") { press(.zhuyin(c)) }
                 keys += 1
                 pump(0.002)
             }
@@ -75,18 +91,16 @@ final class KeyboardStressTests: XCTestCase {
             let asked = now()
             while vc.candidateCount == 0, now() - asked < 2 { pump(0.01) }
             if vc.candidateCount > 0 { withCandidates += 1; waits.append((now() - asked) * 1000) }
-            let t = now()
             switch next(8) {
             case 0, 1, 2:
                 shown += 1
-                all(TopBarView.self, in: vc.view).first?.onCandidate?(0)
-            case 3: press(.returnKey)
-            case 4: for _ in 0..<6 { press(.backspace); keys += 1 }
-            case 5: press(.space)
-            case 6: press(.text("，"))
+                timed("選字") { all(TopBarView.self, in: vc.view).first?.onCandidate?(0) }
+            case 3: timed("換行送出") { press(.returnKey) }
+            case 4: for _ in 0..<6 { timed("刪除") { press(.backspace) }; keys += 1 }
+            case 5: timed("空白") { press(.space) }
+            case 6: timed("標點") { press(.text("，")) }
             default: break   // 接著打，組字區越來越長
             }
-            times.append((now() - t) * 1000)
             keys += 1
             if keys / 2000 >= curve.count { curve.append(CrashTrail.footprintMB()) }
             peak = max(peak, CrashTrail.footprintMB())
@@ -94,6 +108,8 @@ final class KeyboardStressTests: XCTestCase {
         pump(1)
         let typed = CrashTrail.footprintMB()
         print("STRESS typing keys=\(keys) picks=\(shown) seconds=\(Int(now() - began)) main " + percentiles(times))
+        for (what, list) in byAction.sorted(by: { $0.key < $1.key }) { print("STRESS action \(what) n=\(list.count) " + percentiles(list)) }
+        for x in slow.sorted(by: { $0.ms > $1.ms }).prefix(8) { print(String(format: "STRESS slowest %.0fms（自己在算 %.0fms）", x.ms, x.cpu) + x.what) }
         print("STRESS typing memory start=\(Int(start)) peak=\(Int(peak)) end=\(Int(typed)) curve=\(curve.map { Int($0) }) " + CrashTrail.breakdown())
         print("STRESS typing rounds=\(rounds) with_candidates=\(withCandidates) candidate_wait " + percentiles(waits))
         XCTAssertGreaterThan(keys, 2000)
@@ -194,7 +210,6 @@ final class KeyboardStressTests: XCTestCase {
         defer {
             KeyboardViewController.allowsRestart = true
             KeyboardViewController.testResources = nil
-            KeyboardViewController.testOldLoads = false
             for f in files { if let i = settings.photos.firstIndex(where: { $0.file == f }) { settings.removePhoto(at: i) } }
         }
         // 手機拍的那種大照片
@@ -233,8 +248,7 @@ final class KeyboardStressTests: XCTestCase {
             appear(vc, false)
         }
         pump(2)
-        for old in [true, false, true, false] {
-            KeyboardViewController.testOldLoads = old
+        for round in 1...2 {
             KeyboardViewController.photoDecodes = (0, 0)
             let before = CrashTrail.footprintMB(), alive = KeyboardViewController.alive
             XCTAssertGreaterThan(before, 1)
@@ -255,15 +269,15 @@ final class KeyboardStressTests: XCTestCase {
             pump(4)
             let top = peak.stop(), after = CrashTrail.footprintMB()
             let glide = screens.filter { $0.holding.glide }.count, photo = screens.filter { $0.holding.photo }.count
-            print(String(format: "STRESS screens %@ before=%.1f peak=%.1f after=%.1f holding_glide=%d holding_photo=%d photo_decodes=%d stale=%d ", old ? "old" : "new",
+            print(String(format: "STRESS screens %d before=%.1f peak=%.1f after=%.1f holding_glide=%d holding_photo=%d photo_decodes=%d stale=%d ", round,
                          before, top, after, glide, photo, KeyboardViewController.photoDecodes.all, KeyboardViewController.photoDecodes.stale) + CrashTrail.breakdown())
-            if !old {
-                XCTAssertEqual(glide, 0, "收起來的畫面不能還拿著滑行字表")
-                XCTAssertEqual(photo, 0, "收起來的畫面不能還拿著照片")
-            }
+            XCTAssertEqual(glide, 0, "收起來的畫面不能還拿著滑行字表")
+            XCTAssertEqual(photo, 0, "收起來的畫面不能還拿著照片")
             autoreleasepool { screens.removeAll() }
-            pump(2)
-            print(String(format: "STRESS screens %@ released=%.1f alive=%d", old ? "old" : "new", CrashTrail.footprintMB(), KeyboardViewController.alive - alive))
+            // 系統有時晚一點才放：最多等 10 秒，記下等了多久；等完還在就是真的漏了
+            let released = now()
+            while KeyboardViewController.alive > alive, now() - released < 10 { pump(0.1) }
+            print(String(format: "STRESS screens %d released=%.1f alive=%d waited=%.1fs", round, CrashTrail.footprintMB(), KeyboardViewController.alive - alive, now() - released))
             XCTAssertEqual(KeyboardViewController.alive, alive, "沒有人用的畫面還活著")
         }
     }

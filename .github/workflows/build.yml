@@ -182,6 +182,7 @@ jobs:
             -destination "platform=iOS Simulator,id=$THEME_SIMULATOR_ID" \
             -resultBundlePath "$RUNNER_TEMP/fox-letter-tests.xcresult" \
             -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO \
+            SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule \
             2>&1 | tee "$RUNNER_TEMP/fox-letter-tests.log"
 
       - name: 保存角色主題測試結果（包含效能量測）

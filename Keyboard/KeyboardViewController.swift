@@ -231,8 +231,6 @@ final class KeyboardViewController: UIInputViewController {
     static func resource(_ name: String, _ ext: String) -> URL? {
         testResources.map { $0.appendingPathComponent(name + "." + ext) } ?? Bundle.main.url(forResource: name, withExtension: ext)
     }
-    /// 模擬器測試用：改成以前的背景載入（收起來之後字表還會塞回來、過期的照片照樣解開），才能在同一次量出差多少
-    static var testOldLoads = false
     /// 模擬器測試用：解開過幾張照片、其中幾張解開時已經沒人要了
     static var photoDecodes = (all: 0, stale: 0)
     /// 模擬器測試用：這個畫面現在拿著什麼大東西
@@ -1984,7 +1982,7 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - 英文滑行輸入
 
     private func loadGlideWords() {
-        guard glide == nil, !glideLoading || Self.testOldLoads, let url = Self.resource("glide_words", "txt") else { return }
+        guard glide == nil, !glideLoading, let url = Self.resource("glide_words", "txt") else { return }
         glideLoading = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let decoder = (try? String(contentsOf: url, encoding: .utf8)).map { GlideDecoder(text: $0) }
@@ -1992,7 +1990,7 @@ final class KeyboardViewController: UIInputViewController {
                 guard let self = self else { return }
                 self.glideLoading = false
                 // 載好時鍵盤已經收起來：不要塞回去，不然這個畫面會一直佔著字表，也不會再被清掉
-                guard !self.isLight || Self.testOldLoads else { return }
+                guard !self.isLight else { return }
                 self.glide = decoder
             }
         }
@@ -3112,7 +3110,7 @@ final class KeyboardViewController: UIInputViewController {
             let tight = CrashTrail.remainingBelow(Self.photoNeedsMB)
             // 排隊時鍵盤已經收起來、或換了別張：不要再解開（每張要十幾 MB）
             let stale = ticket.cancelled
-            if stale && !Self.testOldLoads { return }
+            if stale { return }
             let image = tight ? nil : autoreleasepool { UIImage.downsampled(url: url, maxSide: need) }
             DispatchQueue.main.async { Self.photoDecodes.all += 1; if stale { Self.photoDecodes.stale += 1 } }
             DispatchQueue.main.async {
