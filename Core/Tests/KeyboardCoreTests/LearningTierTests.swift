@@ -48,6 +48,27 @@ final class LearningTierTests: XCTestCase {
         XCTAssertEqual(session(e, "ㄍㄢㄐ").candidates.first?.text, "國安局")
     }
 
+    /// 使用者回報：注音容易被拆開、組不成一個字。選過「動物、食物、是我」之後，打 ㄉㄨ、ㄕㄨ、ㄕㄨㄛ 還是一個字，句子裡也一樣
+    func testLearnedWordsDoNotBreakASyllableApart() throws {
+        for times in [1, 3, 20] {
+            let m = UserPhraseModel(fileURL: nil)
+            for (r, p) in [("ㄉㄨㄥˋ-ㄨˋ", "動物"), ("ㄕˊ-ㄨˋ", "食物"), ("ㄕˋ-ㄨㄛˇ", "是我"), ("ㄎㄜˇ-ㄞˋ", "可愛"), ("ㄗˋ-ㄨㄛˇ", "自我")] {
+                for _ in 0..<times { m.record(reading: r, phrase: p, tier: .picked) }
+            }
+            let e = try engine(m)
+            for (keys, want) in [("ㄕㄨ", "書"), ("ㄕㄨㄛ", "說"), ("ㄎㄞ", "開"), ("ㄨㄛㄑㄩㄎㄢㄕㄨ", "我去看書"), ("ㄨㄛㄇㄞㄕㄨ", "我買書"),
+                                 ("ㄋㄧㄕㄨㄛㄕㄣㄇㄜ", "你說什麼"), ("ㄊㄧㄥㄨㄛㄕㄨㄛ", "聽我說"), ("ㄎㄨㄞㄉㄧㄢㄗㄨㄛ", "快點做")] {
+                XCTAssertEqual(session(e, keys).candidates.first?.text, want, "選過 \(times) 次，打 \(keys)")
+            }
+            let du = session(e, "ㄉㄨ")
+            XCTAssertEqual(du.composer.readings, ["ㄉㄨ*"])
+            XCTAssertEqual(du.candidates.first?.text.count, 1)
+            XCTAssertEqual(du.candidates.dropFirst().first?.text, "動物", "選過的詞還在旁邊")
+            // 真的是兩個字的照樣拆得開
+            XCTAssertEqual(session(e, "ㄓㄜㄕㄨㄛㄉㄜ").candidates.first?.text, "這是我的")
+        }
+    }
+
     /// 自己按送出接受的，排在自動記的前面、自己點選的後面
     func testAcceptedSitsBetweenPickedAndAuto() {
         let m = UserPhraseModel(fileURL: nil)

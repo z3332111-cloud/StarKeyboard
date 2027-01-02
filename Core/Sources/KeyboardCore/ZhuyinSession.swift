@@ -138,6 +138,8 @@ final class ZhuyinSession {
         guard hasBreaks || !composer.gluedIndices.isEmpty else { return composer }
         var base = composer
         base.replay(composer.keys.filter { $0 != ZhuyinComposer.openBreak })
+        // 整串只有一個字（ㄕㄨ、ㄔㄨㄢ）：照打的就是那個字。不然選過「食物」之後，打 ㄕㄨ 會變成 ㄕ ㄨ，「書」就選不到了
+        guard base.syllables.count > 1 else { return base }
         // 每個字都打了聲調（或按了空白）的人，「吃完」會打成 ㄔ＋空白＋ㄨㄢˊ；沒按空白的 ㄔㄨㄢˊ 就是「傳」，不用猜
         let tonesEverywhere = base.syllables.count >= Self.tonedSyllables && base.syllables.allSatisfy { !$0.open }
         var chosen = Set<Int>()
@@ -147,7 +149,9 @@ final class ZhuyinSession {
             trial.insert(g)
             var c = base
             c.replay(base.keys(splitting: trial))
-            let fit = engine.sentenceFit(c.readings, before: context)
+            // 每拆一個，後面的字就往後挪一格
+            let breaks = Set(trial.sorted().enumerated().map { $0.element + $0.offset + 1 })
+            let fit = engine.sentenceFit(c.readings, before: context, breaks: breaks)
             if fit.errors < best.errors || (fit.errors == best.errors && fit.score > best.score + Self.gluedSplitCost) {
                 chosen = trial
                 best = fit

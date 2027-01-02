@@ -462,19 +462,22 @@ final class ZhuyinEngine {
 
     /// 整串注音當成一句話有多通順：猜錯幾個音、總分多少（越大越好）。
     /// 給「黏在一起的兩個字要不要拆開」比較用（ㄕㄨ 是「書」還是「是＋無…」）
-    func sentenceFit(_ readings: [String], before context: String = "") -> (errors: Int, score: Double) {
+    /// breaks：哪幾個字是從前一個字拆出來的。跨過拆開處的詞（ㄕ｜ㄨ 食物）不算選過的加分：
+    /// 選過「食物」「是我」是記得那個詞，不代表每個「書」「說」都要拆開（想看書 不是 想看食物）
+    func sentenceFit(_ readings: [String], before context: String = "", breaks: Set<Int> = []) -> (errors: Int, score: Double) {
         queryLock.lock()
         defer { queryLock.unlock() }
         contextTail = Self.hanTail(context)
-        let r = segmentationResult(of: Self.settleSplits(readings), contextual: true)
+        let settled = Self.settleSplits(readings)
+        let r = segmentationResult(of: settled, contextual: true, breaks: settled.count == readings.count ? breaks : [])
         return (r.errors, r.score)
     }
 
-    private func segmentationResult(of readings: [String], contextual: Bool)
+    private func segmentationResult(of readings: [String], contextual: Bool, breaks: Set<Int> = [])
         -> (parts: [(start: Int, text: String, score: Double)], errors: Int, score: Double) {
-        let memoKey = (contextual ? "c" + contextTail : "-") + "|" + readings.joined(separator: "-")
+        let memoKey = (contextual ? "c" + contextTail : "-") + "|" + readings.joined(separator: "-") + (breaks.isEmpty ? "" : "|\(breaks.sorted())")
         if let known = segmentationMemo[memoKey] { return known }
-        let result = computeSegmentation(of: readings, contextual: contextual)
+        let result = computeSegmentation(of: readings, contextual: contextual, breaks: breaks)
         if segmentationMemo.count >= 16 { segmentationMemo.removeAll() }
         segmentationMemo[memoKey] = result
         return result
@@ -503,7 +506,7 @@ final class ZhuyinEngine {
         recentRuns.removeAll()
     }
 
-    private func computeSegmentation(of readings: [String], contextual: Bool)
+    private func computeSegmentation(of readings: [String], contextual: Bool, breaks: Set<Int> = [])
         -> (parts: [(start: Int, text: String, score: Double)], errors: Int, score: Double) {
         let n = readings.count
         guard n > 0 else { return ([], 0, 0) }
@@ -522,9 +525,10 @@ final class ZhuyinEngine {
         states[0][contextual ? contextTail : ""] = State(score: 0, errors: 0, start: 0, fromTail: "", text: "", partScore: 0)
         // 上次算過、前面一樣的部分直接拿來用。最後一個位置有句尾加分，不能共用
         var done = 0
+        let runKey = breaks.isEmpty ? contextTail : contextTail + "|\(breaks.sorted())"
         if contextual {
             var source: [[String: PathState]] = []
-            for run in recentRuns where run.context == contextTail {
+            for run in recentRuns where run.context == runKey {
                 let limit = min(run.readings.count, n) - 1
                 var same = 0
                 while same < limit, run.readings[same] == readings[same] { same += 1 }
@@ -543,21 +547,24 @@ final class ZhuyinEngine {
                         ? Array(pool.prefix(6).filter { $0.corrections == floor })
                         : Array(pool.prefix(1))
                     let spanKey = Self.learnKey(readings[start..<i])
+                    let crossing = breaks.contains { $0 > start && $0 < i }
                     // 照固定順序走（字典的順序每次開鍵盤都不一樣）：分數一樣時才不會這次「我好開心」、下次「我好可惜」
                     for (tail, prev) in states[start].sorted(by: { $0.key < $1.key }) {
                         for opt in options {
                             // 自己選過的詞：前後文不能把它擠掉（給前後文能給的最高分），選字記憶才不會失靈
-                            let learned = contextual && userModel.preference(reading: spanKey, phrase: opt.text).count > 0
+                            let picked = contextual && userModel.preference(reading: spanKey, phrase: opt.text).count > 0
+                            let learned = picked && !crossing
                             // 學過的詞（兩個字以上）再多加一點：不然「夏」+「下去」會把學過的「夏夏」拆掉
                             let extra = !contextual ? 0
                                 : learned ? Self.contextWeight * Self.contextClip + Self.learnedPhraseBonus * Double(opt.text.count - 1)
                                 : Self.contextWeight * min(Self.contextClip, max(-Self.contextClip, index.contextBonus(tail: tail, phrase: opt.text)))
                                 + (i == n && k == 1 && start > 0 && Self.isEndingParticle(opt.text, after: tail, reading: readings[start]) ? Self.endingParticleBonus : 0)
-                            let s = prev.score + opt.score + extra
+                            let own = picked && crossing ? opt.score - userModel.boost(reading: spanKey, phrase: opt.text) : opt.score
+                            let s = prev.score + own + extra
                             let e = prev.errors + opt.corrections
                             let key = contextual ? String((tail + opt.text).suffix(2)) : ""
                             if better(e, s, than: next[key]) {
-                                next[key] = State(score: s, errors: e, start: start, fromTail: tail, text: opt.text, partScore: opt.score + extra)
+                                next[key] = State(score: s, errors: e, start: start, fromTail: tail, text: opt.text, partScore: own + extra)
                             }
                         }
                     }
@@ -580,7 +587,7 @@ final class ZhuyinEngine {
         }
         if contextual {
             if recentRuns.count >= Self.recentRunLimit { recentRuns.removeFirst() }
-            recentRuns.append((contextTail, readings, states))
+            recentRuns.append((runKey, readings, states))
         }
         guard let bestEnd = states[n].min(by: { ranksFirst($0, $1) }) else { return ([], n, -Double.infinity) }
         var key = bestEnd.key
@@ -866,15 +873,16 @@ final class ZhuyinEngine {
         for extra in longerSuggestions(readings: readings, context: context, initials: initials, leading: out.first?.text, seen: &listed) {
             out.append(extra)
         }
-        // 單獨一個 ㄨㄢ 也可能是簡拼的兩個字。學過、分數比單字高就放第一個，否則放第二個。
+        // 單獨一個 ㄨㄢ 也可能是簡拼的兩個字（晚安）：放第二個。
+        // 就算常選也不放第一個：選過「動物」「食物」之後，打 ㄉㄨ、ㄕㄨ 是要「都、書」，不能先跳兩個字的
         if readings.count == 1, let parts = Self.splitAbbreviation(readings[0] + "~"),
            let best = phrases(parts[...]).first {
             let top = fuzzyPhrases(readings[...]).first?.score ?? -.infinity
             if best.score > top - Self.loneSplitRange {
-                let at = best.score > top ? 0 : min(1, out.count)
+                let at = min(1, out.count)
                 if let existing = out.firstIndex(where: { $0.text == best.text }) {
                     let item = out.remove(at: existing)
-                    out.insert(item, at: min(at, out.count))
+                    out.insert(item, at: min(1, out.count))
                 } else {
                     out.insert(Candidate(text: best.text, span: 1, kind: .phrase), at: at)
                 }

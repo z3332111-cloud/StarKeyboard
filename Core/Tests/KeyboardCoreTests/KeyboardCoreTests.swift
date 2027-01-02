@@ -337,13 +337,13 @@ final class ZhuyinEngineTests: XCTestCase {
     }
 
     func testLoneSyllableSplit() {
-        // 單獨的 ㄨㄢ：第一個還是單字，簡拼的「晚安」排第二；選過之後排第一
+        // 單獨的 ㄨㄢ：第一個一定是單字，簡拼的「晚安」排第二，常選也一樣（使用者回報：一個字被拆成兩個字的詞）
         let e = makeEngine(extra: [("ㄨㄢ", "灣", -3.2), ("ㄨㄢˇ-ㄢ", "晚安", -3.5)])
         XCTAssertEqual(e.candidates(for: ["ㄨㄢ*"]).prefix(2).map { $0.text }, ["灣", "晚安"])
         e.learn(readings: ["ㄨㄢ*"], text: "晚安")
         e.learn(readings: ["ㄨㄢ*"], text: "晚安")
         XCTAssertTrue(e.userModel.phrases(for: "ㄨ*-ㄢ*").contains("晚安"))
-        XCTAssertEqual(e.candidates(for: ["ㄨㄢ*"]).first?.text, "晚安")
+        XCTAssertEqual(e.candidates(for: ["ㄨㄢ*"]).prefix(2).map { $0.text }, ["灣", "晚安"])
         // 拆開的詞分數差太多就不列（ㄋㄧ 不會冒出「那一」）
         let f = makeEngine(extra: [("ㄋㄚˋ-ㄧ", "那一", -6.0)])
         XCTAssertFalse(f.candidates(for: ["ㄋㄧ*"]).contains { $0.text == "那一" })
