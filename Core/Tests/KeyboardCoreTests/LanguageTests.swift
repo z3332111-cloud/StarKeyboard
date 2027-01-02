@@ -199,6 +199,14 @@ final class PinyinTests: XCTestCase {
         XCTAssertEqual(p.consumedLength("nihao", span: 2), 5)
     }
 
+    /// 選了蓋到最後一個完整音節的字：還沒打完的尾巴要留著，不能跟著不見
+    func testUnfinishedTailIsKept() {
+        let p = makePinyin()
+        for (typed, span, rest) in [("nih", 1, "h"), ("nihao", 2, ""), ("nihaom", 2, "m"), ("nihao", 1, "hao")] {
+            XCTAssertEqual(String(typed.dropFirst(p.consumedLength(typed, span: span))), rest, typed)
+        }
+    }
+
     func testSimplified() {
         let table = ["灣": "湾", "頭髮": "头发", "頭": "头", "髮": "发", "臺": "台", "國": "国"]
         let c = ChineseConverter { table[$0] }

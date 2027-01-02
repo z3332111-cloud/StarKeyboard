@@ -118,8 +118,8 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
             }
         }
 
-    private val cache = HashMap<String, List<Scored>>()
-    private val fuzzyCache = HashMap<String, List<Scored>>()
+    private val cache = TwoBatches<List<Scored>>(512)
+    private val fuzzyCache = TwoBatches<List<Scored>>(512)
     private val alternativeCache = HashMap<String, List<Pair<String, Double>>>()
 
     companion object {
@@ -253,7 +253,6 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
         }
             .sortedWith(Comparator<Scored> { a, b -> userModel.compare(key, a.text, key, b.text) }.thenByDescending { it.score })
         // 快取要有上限：打字打久了會越存越多
-        if (cache.size >= 512) cache.clear()
         cache[key] = result
         return result
     }
@@ -289,7 +288,6 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
         // 照打的音查到的排在猜錯字的前面
         val result = best.entries.map { Scored(it.key, it.value, errors[it.key]!!) }
             .sortedWith(compareBy<Scored> { it.corrections }.thenByDescending { it.score })
-        if (fuzzyCache.size >= 512) fuzzyCache.clear()
         fuzzyCache[key] = result
         return result
     }
@@ -719,6 +717,22 @@ enum class LearnTier {
 }
 
 /**
+ * 查過的暫存：新的一批放滿就變成舊的，更舊的才丟；舊的被用到會搬回新的。
+ * 不能滿了就整個清空：很長的句子還沒送出時，那一下要把整句重查一遍
+ */
+private class TwoBatches<V>(private val limit: Int) {
+    private var new = HashMap<String, V>()
+    private var old = HashMap<String, V>()
+    operator fun get(key: String): V? = new[key] ?: old.remove(key)?.also { set(key, it) }
+    operator fun set(key: String, value: V) {
+        if (new.size >= limit && key !in new) { old = new; new = HashMap() }
+        new[key] = value
+    }
+    inline fun getOrPut(key: String, make: () -> V): V = get(key) ?: make().also { set(key, it) }
+    fun clear() { new.clear(); old.clear() }
+}
+
+/**
  * 記住使用者選過的字詞。每行：讀音 TAB 字詞 TAB 次數 TAB 最近一次 TAB 怎麼學到的（0～2，舊檔沒有這欄）。
  * 最後一行是 #end，看得到就表示整份都寫完了。舊版看得懂新檔（多的會略過）。
  * 存檔在背景做，連續記好幾個詞只存最後的樣子。
@@ -727,8 +741,8 @@ class UserPhraseModel(private val file: File?) {
     private val counts = HashMap<String, HashMap<String, Int>>()
     private val recency = HashMap<String, HashMap<String, Int>>()
     private val tiers = HashMap<String, LearnTier>()
-    private val matchingCache = HashMap<String, Map<String, Int>>()
-    private val recencyCache = HashMap<String, Map<String, Int>>()
+    private val matchingCache = TwoBatches<Map<String, Int>>(512)
+    private val recencyCache = TwoBatches<Map<String, Int>>(512)
     private val tierCache = HashMap<String, Map<String, LearnTier>>()
     private var clock = 0
     private val blocked = HashSet<String>()
@@ -759,20 +773,28 @@ class UserPhraseModel(private val file: File?) {
         buckets[key]?.let { it.remove(reading); if (it.isEmpty()) buckets.remove(key) }
     }
 
+    private val path = file?.let { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+    /** 鍵盤重開後，舊的那份還有排著的學習：交給新的那份記，不然會不見。新的那份在自己的執行緒拿 */
+    private val inbox = java.util.concurrent.ConcurrentLinkedQueue<UserPhraseModel.() -> Unit>()
+    /** 這個檔案已經換別人管了：交給它，回傳 true */
+    private fun handedOver(what: UserPhraseModel.() -> Unit): Boolean {
+        val owner = owners[path ?: return false]?.get()
+        if (owner == null || owner === this) return false
+        owner.inbox.add(what)
+        return true
+    }
+    private fun takeInbox() { while (true) (inbox.poll() ?: return)(this) }
+
     init {
         // 上一個鍵盤畫面可能還有沒寫完的：先讓它寫完，之後這個檔案只有這一份可以寫
         file?.let { f ->
             runCatching { saver.submit {
-                val key = f.absolutePath
-                owners[key]?.get()?.writeWaiting()
-                owners[key] = java.lang.ref.WeakReference(this)
+                owners[path!!]?.get()?.writeWaiting()
+                owners[path] = java.lang.ref.WeakReference(this)
                 SafeFile.cleanUp(f)
             }.get() }
         }
-        blockedFile?.takeIf { it.exists() }?.let { f ->
-            runCatching { f.readLines() }.onSuccess { lines -> lines.forEach { if (it.isNotBlank()) blocked.add(it.trim()) } }
-                .onFailure { blockedUnreadable = true }
-        }
+        readBlocked()
         file?.let { load(it) }
         for (reading in counts.keys) index(reading)
     }
@@ -790,30 +812,76 @@ class UserPhraseModel(private val file: File?) {
         text.lineSequence().forEach { line ->
             if (line.isEmpty()) return@forEach
             if (ended) bad++   // 結尾後面還有東西
-            if (line.startsWith(END)) { ended = true; end = line.substringAfter('\t', "").toIntOrNull(); return@forEach }
+            if (line.startsWith(END)) { ended = true; end = if (line == END) rows.size else line.substringAfter('\t', "").toIntOrNull(); return@forEach }
             val parts = line.split('\t')
             if (parts.size == 5) new = true
-            if (parts.size in 3..5 && parts[1].isNotEmpty() && (parts[2].toIntOrNull() ?: 0) > 0) rows.add(parts.toTypedArray()) else bad++
+            if (parts.size in 3..5 && parts[1].isNotEmpty() && (parts[2].toIntOrNull() ?: 0) > 0 && (parts.getOrNull(3)?.toIntOrNull() ?: 0) < Int.MAX_VALUE / 2) rows.add(parts.toTypedArray()) else bad++
         }
         val finished = ended && end == rows.size
         return Parsed(rows, bad == 0 && (finished || (!ended && !new)), finished)
     }
 
+    private fun readBlocked() {
+        blockedUnreadable = false
+        try { blockedFile?.let { SafeFile.read(it) }?.lineSequence()?.forEach { if (it.isNotBlank()) blocked.add(it.trim()) } }
+        catch (_: java.io.IOException) { blockedUnreadable = true }
+    }
+
+    /** 暫時讀不到：先不准寫，過一下再試 */
+    private fun cannotRead() { unreadable = true; triedAt = System.nanoTime(); saveProblem = "選字記憶暫時讀不到，先不存，等一下會再試" }
+    private var triedAt = 0L
+
+    /** 之前讀不到：隔一陣子再讀一次，讀到就和這段時間新記的合在一起，再存 */
+    private fun retryRead() {
+        if (!unreadable && !blockedUnreadable || System.nanoTime() - triedAt < retryAfterMs * 1_000_000) return
+        triedAt = System.nanoTime()
+        if (blockedUnreadable) { readBlocked(); if (!blockedUnreadable) saveBlocked() }
+        val f = file ?: return
+        if (!unreadable) return
+        unreadable = false
+        val mine = synchronized(this) { parse(serialized()).rows.also { forgetAll() } }
+        load(f)
+        merge(mine)
+        for (phrase in blocked) for (reading in counts.keys.toList()) if (counts[reading]?.containsKey(phrase) == true) remove(reading, phrase)
+        for (reading in counts.keys) index(reading)
+        clearCaches()
+        if (!unreadable) { saveProblem = null; save() }
+    }
+
+    /** 加上這幾筆：次數相加，這幾筆比較新 */
+    private fun merge(rows: List<Array<String>>) {
+        val start = clock
+        for (parts in rows) {
+            val (reading, phrase) = parts
+            val m = counts.getOrPut(reading) { HashMap() }
+            m[phrase] = (m[phrase] ?: 0) + parts[2].toInt()
+            val seen = parts[3].toInt()
+            if (seen > 0) { recency.getOrPut(reading) { HashMap() }[phrase] = start + seen; clock = maxOf(clock, start + seen) }
+            raise(reading, phrase, LearnTier.values()[parts[4].toInt()])
+        }
+    }
+
     private fun load(f: File) {
         // 檔案在、但打不開，和檔案不存在是兩回事
-        val main = try { SafeFile.read(f)?.let { parse(it) } } catch (_: java.io.IOException) { unreadable = true; saveProblem = "選字記憶暫時讀不到"; return }
-        val saved = runCatching { SafeFile.read(SafeFile.backup(f))?.let { parse(it) } }.getOrNull()?.takeIf { it.good && it.rows.isNotEmpty() }
+        val text = try { SafeFile.read(f) } catch (_: java.io.IOException) { cannotRead(); return }
+        val main = text?.let { parse(it) }
+        // 主檔不能用、備份又是「在但是讀不到」：不能當成沒有備份，從空的開始
+        val backup = try { SafeFile.read(SafeFile.backup(f)) } catch (_: java.io.IOException) {
+            if (main == null || !main.good) { cannotRead(); return }
+            null
+        }
+        val saved = backup?.let { parse(it) }?.takeIf { it.good && it.rows.isNotEmpty() }
         // 空的又沒有結尾：以前的版本寫到一半被關掉。有結尾的空檔是使用者自己清除的
         if (main != null && main.good && (main.rows.isNotEmpty() || main.finished)) {
             apply(main)
             // 舊格式看不出來是不是只剩一半：備份的詞多很多的話，兩份都留著
             if (saved != null && !main.finished && saved.rows.size > main.rows.size * 2) SafeFile.setAside(SafeFile.backup(f))
-            if (main.rows.isNotEmpty()) SafeFile.keepBackup(f)
+            if (main.rows.isNotEmpty()) SafeFile.keepBackup(f) else SafeFile.forgetCopies(f)   // 空的是使用者清掉的：上次沒刪乾淨的備份再刪一次
             return
         }
         if (main == null && saved == null) return
         // 主檔壞了或不見了：壞的先留著，用備份，再加上主檔裡還看得懂的（那是比較新的）
-        if (main != null && main.rows.isNotEmpty() && !SafeFile.setAside(f)) { unreadable = true; saveProblem = "選字記憶的檔案壞了，而且移不開" }
+        if (main != null && text.isNotEmpty() && !SafeFile.setAside(f)) { unreadable = true; saveProblem = "選字記憶的檔案壞了，而且移不開" }
         saved?.let { apply(it) }
         main?.let { apply(it) }
         if (counts.isNotEmpty()) save()
@@ -822,6 +890,7 @@ class UserPhraseModel(private val file: File?) {
     private fun apply(p: Parsed) {
         for (parts in p.rows) {
             val (reading, phrase) = parts
+            if (phrase in blocked) continue   // 備份可能比「移除這個詞」還舊
             counts.getOrPut(reading) { HashMap() }[phrase] = parts[2].toInt()
             val whenSeen = parts.getOrNull(3)?.toIntOrNull() ?: 0
             if (whenSeen > 0) recency.getOrPut(reading) { HashMap() }[phrase] = whenSeen
@@ -878,12 +947,11 @@ class UserPhraseModel(private val file: File?) {
         if (reading.isEmpty()) emptyList() else matchingCounts(reading).keys.sorted()
 
     private fun matchingCounts(reading: String): Map<String, Int> {
-        if (matchingCache.size >= 512) matchingCache.clear()
+        if (inbox.isNotEmpty()) takeInbox()
         return matchingCache.getOrPut(reading) { matched(reading).mapValues { it.value.count } }
     }
 
     private fun matchingRecency(reading: String): Map<String, Int> {
-        if (recencyCache.size >= 512) recencyCache.clear()
         return recencyCache.getOrPut(reading) { matched(reading).mapValues { it.value.recency } }
     }
 
@@ -939,6 +1007,9 @@ class UserPhraseModel(private val file: File?) {
     @Synchronized fun record(reading: String, phrase: String, tier: LearnTier = LearnTier.PICKED) {
         // 分隔、換行會讓檔案對不起來
         if (reading.isEmpty() || phrase.isEmpty() || phrase.any { it == '\t' || it == '\n' || it == '\r' }) return
+        if (handedOver { record(reading, phrase, tier) }) return
+        takeInbox()
+        retryRead()
         clearCaches()
         clock += 1
         index(reading)
@@ -1008,15 +1079,18 @@ class UserPhraseModel(private val file: File?) {
 
     /** 移除不要的詞：記下來不再出現，選過的次數也一起忘掉 */
     @Synchronized fun block(phrase: String) {
-        if (phrase.isEmpty()) return
+        if (phrase.isEmpty() || handedOver { block(phrase) }) return
+        retryRead()
         blocked.add(phrase)
         clearCaches()
         for (reading in counts.keys.toList()) if (counts[reading]?.containsKey(phrase) == true) remove(reading, phrase)
+        saveBlocked()   // 先存這個：就算接著被關掉，下次讀到舊的紀錄也會跳過它
         save()
-        saveBlocked()
     }
 
     fun unblock(phrase: String) {
+        if (handedOver { unblock(phrase) }) return
+        retryRead()
         if (blocked.remove(phrase)) saveBlocked()
     }
 
@@ -1024,7 +1098,7 @@ class UserPhraseModel(private val file: File?) {
         val f = blockedFile ?: return
         if (blockedUnreadable) return
         val text = blocked.sorted().joinToString("\n")
-        saver.execute { runCatching { SafeFile.write(f, text) }.onFailure { saveProblem = it.localizedMessage ?: it.toString() } }
+        saver.execute { runCatching { SafeFile.write(f, text); SafeFile.keepBackup(f) }.onFailure { saveProblem = it.localizedMessage ?: it.toString() } }
     }
 
     /**
@@ -1034,21 +1108,33 @@ class UserPhraseModel(private val file: File?) {
     fun reset(): String? {
         val f = file
         if (f != null) {
+            val owner = owners[path!!]?.get()
+            if (owner != null && owner !== this) return "鍵盤剛剛重新打開過，請再按一次"
+            inbox.clear()
+            triedAt = 0; retryRead()
             if (unreadable) return saveProblem ?: "選字記憶暫時讀不到"
-            val problem = runCatching { saver.submit { SafeFile.write(f, "$END\t0\n"); SafeFile.forgetCopies(f) }.get() }.exceptionOrNull()
+            val problem = runCatching { saver.submit {
+                SafeFile.write(f, "$END\t0\n")
+                // 備份刪不掉就蓋成空的。兩樣都不行就要說：之後主檔萬一壞了，舊的會跑回來
+                if (!SafeFile.forgetCopies(f) && !SafeFile.keepBackup(f)) throw java.io.IOException("主要的已經清空，但備份刪不掉，請再按一次")
+            }.get() }.exceptionOrNull()
             if (problem != null) return (problem.cause ?: problem).let { it.localizedMessage ?: it.toString() }
         }
         synchronized(this) {
-            counts.clear()
-            recency.clear()
-            tiers.clear()
-            parts.clear()
-            buckets.clear()
-            clearCaches()
-            clock = 0
+            forgetAll()
         }
         save()   // 清除的時候如果剛好又記了一個，排著的舊內容不能寫回去
         return null
+    }
+
+    private fun forgetAll() {
+        counts.clear()
+        recency.clear()
+        tiers.clear()
+        parts.clear()
+        buckets.clear()
+        clearCaches()
+        clock = 0
     }
 
     /** 記住了幾個字詞、最近記住的幾個（給設定裡「看看記住了哪些字」） */
@@ -1081,16 +1167,28 @@ class UserPhraseModel(private val file: File?) {
     private fun writeWaiting() {
         val f = file ?: return
         if (!waiting.getAndSet(false)) return
-        if (owners[f.absolutePath]?.get() !== this) return   // 鍵盤已經重開，換新的那份在管了
+        if (owners[path!!]?.get() !== this) return   // 鍵盤已經重開，換新的那份在管了
         try {
             val text = synchronized(this) { serialized() }   // 整理幾千行也在背景做，不佔打字的時間
             // 備份跟著走，最多落後 20 次（每次都寫兩份太傷儲存空間）
             SafeFile.write(f, text)
-            if (writes++ % 20 == 0) SafeFile.keepBackup(f)
+            behind = true
+            if (writes % 20 != 0 || SafeFile.keepBackup(f)) { if (writes % 20 == 0) backedUp(); writes++ }   // 備份沒寫成，下一次再寫
             saveProblem = null
         } catch (e: Exception) {
             saveProblem = e.localizedMessage ?: e.toString()   // 內容都還在記憶體裡，下次記住新的詞時會再存一次
         }
+    }
+
+    /** 備份比主檔舊 */
+    private var behind = false
+    private var backupAt = System.nanoTime()
+    private fun backedUp() { behind = false; backupAt = System.nanoTime() }
+    /** 收起鍵盤時叫：超過五分鐘沒備份、又有新的，就備份一次 */
+    fun keepSafe() {
+        val f = file ?: return
+        if (unreadable) return
+        saver.execute { if (behind && System.nanoTime() - backupAt > 300_000_000_000L && owners[path!!]?.get() === this && SafeFile.keepBackup(f)) backedUp() }
     }
 
     /** 等排著的存檔寫完（測試用；畫面的執行緒不要等） */
@@ -1101,8 +1199,10 @@ class UserPhraseModel(private val file: File?) {
     companion object {
         const val ENTRY_CAP = 6000
         private const val END = "#end"
-        /** 每個檔案現在由誰寫。只在存檔的執行緒用 */
-        private val owners = HashMap<String, java.lang.ref.WeakReference<UserPhraseModel>>()
+        /** 讀不到之後隔多久再試（測試時縮短） */
+        @Volatile var retryAfterMs = 10_000L
+        /** 每個檔案現在由誰寫。只在存檔的執行緒改 */
+        private val owners = java.util.concurrent.ConcurrentHashMap<String, java.lang.ref.WeakReference<UserPhraseModel>>()
         private val saver = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "learned-save").also { it.isDaemon = true } }
     }
 }

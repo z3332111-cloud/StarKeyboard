@@ -52,11 +52,19 @@ final class TopBarView: UIView {
     var onPaste: (() -> Void)?
     private let pasteButton = UIButton(type: .system)
     var onToolbar: ((ToolbarItem) -> Void)?
-    var onCandidate: ((Int) -> Void)?
-    /// 手指點的那顆按鈕上寫的是什麼字（onCandidate 之前放好）。和現在的候選對不上就不能送
-    var tappedText: String?
+    /// 第幾個、手指按下去那一刻的編號（onCandidateDown 給的）。放開時由鍵盤核對，對不上就不能送
+    var onCandidate: ((Int, AnyHashable?) -> Void)?
+    /// 手指剛按下第幾個：這是哪一欄、什麼字、用掉哪幾個音
+    var onCandidateDown: ((Int) -> AnyHashable?)?
+    /// 測試用：真的按一下那顆按鈕（按下、放開）
+    func pressCandidate(_ i: Int, whileDown: () -> Void = {}) {
+        guard candidateButtons.indices.contains(i) else { return }
+        candidateButtons[i].sendActions(for: .touchDown)
+        whileDown()
+        candidateButtons[i].sendActions(for: .touchUpInside)
+    }
     /// 長按候選字：移除不要的詞
-    var onCandidateLongPress: ((Int, String) -> Void)?
+    var onCandidateLongPress: ((Int, AnyHashable?) -> Void)?
     /// 選字列變高時字也變大。
     var candidateFontSize: CGFloat = 24
     var onHeightDrag: ((CGFloat) -> Void)?
@@ -255,8 +263,8 @@ final class TopBarView: UIView {
         override func layoutSubviews() { WaitTrace.part("按鈕裡的字") { super.layoutSubviews() } }
     }
 
-    private var pressedCandidate: String?
-    fileprivate var heldCandidate: String?
+    private var pressedCandidate: AnyHashable?
+    fileprivate var heldCandidate: AnyHashable?
 
     private func rebuildCandidates(_ items: [String]) {
         let changed = candidateButtons.map { $0.title(for: .normal) ?? "" } != items
@@ -268,16 +276,13 @@ final class TopBarView: UIView {
             // system 按鈕換標題會有轉場；候選字改用 custom，直接顯示新文字。
             let b = CandidateButton(type: .custom)
             b.tag = i
-            b.addAction(UIAction { [weak self, weak b] _ in self?.pressedCandidate = b?.title(for: .normal) }, for: .touchDown)
-            b.addAction(UIAction { [weak self, weak b] _ in
+            b.addAction(UIAction { [weak self, weak b] _ in self?.pressedCandidate = self?.onCandidateDown?(b?.tag ?? i) }, for: .touchDown)
+            b.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
                 let pressed = self.pressedCandidate
                 self.pressedCandidate = nil
-                // 按下去之後、放開之前候選換了：送出去的會不是看到的那個字，這次不算
-                guard pressed == nil || pressed == b?.title(for: .normal) else { return }
-                self.tappedText = b?.title(for: .normal)
-                self.onCandidate?(i)
-                self.tappedText = nil
+                // 按下去之後、放開之前候選可能換了：由鍵盤照編號找那時候看到的那一個
+                self.onCandidate?(i, pressed)
             }, for: .touchUpInside)
             b.addAction(UIAction { [weak self] _ in self?.pressedCandidate = nil }, for: [.touchCancel, .touchUpOutside])
             let hold = UILongPressGestureRecognizer(target: self, action: #selector(candidateHeld(_:)))
@@ -708,6 +713,10 @@ final class ChipGridView: UIView, UICollectionViewDataSource, UICollectionViewDe
         }
     }
 
+    /// 手指按下第幾格
+    var onPress: ((Int) -> Void)?
+    func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) { onPress?(indexPath.item) }
+
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: false)
         let i = indexPath.item
@@ -854,7 +863,7 @@ final class ChipCell: UICollectionViewCell {
 extension TopBarView: UIGestureRecognizerDelegate {
     /// 手指剛碰到：記住按住的是哪個詞
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        heldCandidate = (g.view as? UIButton)?.title(for: .normal)
+        if let b = g.view as? UIButton { holdStarted(on: b) }
         return true
     }
 
@@ -863,11 +872,8 @@ extension TopBarView: UIGestureRecognizerDelegate {
         longPressed(b)
     }
 
-    /// 按滿時間了。按住的期間候選換了就不算，不然會移除到別的詞
-    func longPressed(_ b: UIButton) {
-        guard let text = heldCandidate, text == b.title(for: .normal) else { return }
-        onCandidateLongPress?(b.tag, text)
-    }
+    /// 按滿時間了。按住的期間候選換了，鍵盤照編號就知道，不會移除到別的詞
+    func longPressed(_ b: UIButton) { onCandidateLongPress?(b.tag, heldCandidate) }
 
-    func holdStarted(on b: UIButton) { heldCandidate = b.title(for: .normal) }
+    func holdStarted(on b: UIButton) { heldCandidate = onCandidateDown?(b.tag) }
 }

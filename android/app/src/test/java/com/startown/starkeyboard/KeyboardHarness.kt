@@ -41,9 +41,11 @@ abstract class KeyboardHarness {
         var accepts = Int.MAX_VALUE
         /** 只不收組字、其他都收 */
         var refusesComposing = false
+        /** 讀不到整段內容（有的 App 不給） */
+        var hidden = false
         override fun setComposingText(text: CharSequence?, pos: Int) = if (gone || refusesComposing) false else super.setComposingText(text, pos)
         override fun commitText(text: CharSequence?, pos: Int) = if (gone || accepts-- <= 0) false else super.commitText(text, pos)
-        override fun getExtractedText(request: android.view.inputmethod.ExtractedTextRequest?, flags: Int) = android.view.inputmethod.ExtractedText().also {
+        override fun getExtractedText(request: android.view.inputmethod.ExtractedTextRequest?, flags: Int) = if (hidden) null else android.view.inputmethod.ExtractedText().also {
             it.text = text; it.selectionStart = android.text.Selection.getSelectionStart(editable); it.selectionEnd = cursor
         }
         /** 輸入框裡全部的字，包括還在組的 */
@@ -115,6 +117,15 @@ abstract class KeyboardHarness {
     }
     protected val queue get() = get<EngineQueue>("queue")
     protected fun settle() { repeat(3) { queue.ask(10000) {}; idle() } }
+    /** 走真的按鍵那條路（會排隊、不會停下來等），回傳畫面被佔住幾毫秒 */
+    protected fun press(a: KeyAction): Double { val t = System.nanoTime(); call("handle", KeySpec("", a)); return (System.nanoTime() - t) / 1e6 }
+    protected fun press(s: String) = s.maxOf { press(KeyAction.Zhuyin(it)) }
+    protected fun box(id: Int, type: Int = android.text.InputType.TYPE_CLASS_TEXT) = EditorInfo().apply { fieldId = id; packageName = "app.test"; inputType = type }
+    /** 收起來、之後可以放回來的那幾段打的是哪些音，舊的在前面 */
+    protected fun drafts(): List<List<String>> = get<ArrayDeque<Any>>("drafts").map { d ->
+        @Suppress("UNCHECKED_CAST") val keys = d.javaClass.getDeclaredField("keys").let { it.isAccessible = true; it.get(d) as List<Char> }
+        ZhuyinComposer().also { it.validPrefixes = composer.validPrefixes; it.validSyllables = composer.validSyllables; it.replay(keys) }.readings.toList()
+    }
     protected fun key(c: Char) { call("typeZhuyin", c) }
     protected fun type(s: String) { for (c in s) { key(c); clock(150) }; settle() }
     protected fun clock(ms: Long) = SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + ms)
@@ -172,8 +183,9 @@ abstract class KeyboardHarness {
      * 2. 有字的音不會送出注音
      * 3. 換輸入框前，舊的那欄內容要完整；之後每一個舊的都不能再變，新的從空白開始
      */
-    protected fun stress(seed: Long, keys: Int, syllables: () -> String, longest: Int = 20): List<Double> {
+    protected fun stress(seed: Long, keys: Int, syllables: () -> String, longest: Int = 20, slowAt: Set<Int> = emptySet()): List<Double> {
         val r = java.util.Random(seed)
+        ime.onStartInputView(box(100), false)
         val ms = ArrayList<Double>()
         val closed = ArrayList<Pair<Field, String>>()
         var left = ""
@@ -196,15 +208,20 @@ abstract class KeyboardHarness {
                 else -> { if (left.isEmpty()) left = syllables(); "打${left[0]}" }
             }
             log.addLast(what); if (log.size > 12) log.removeFirst()
+            // 這一步開始前字典就卡住，最後一批打的都還沒查好
+            val hold = if (n in slowAt) java.util.concurrent.CountDownLatch(1).also { h -> queue.job { h.await() }; composer.readings.size.let { if (it > 0) { key('ㄅ'); call("backspace") } } } else null
+            val before = drafts().size
             val t = System.nanoTime()
             when {
-                what == "刪除" -> call("backspace")
+                what == "刪除" -> press(KeyAction.Backspace)
                 tapped != null -> tapped.performClick()
-                what == "送出" -> { call("commitAll", false); limit = 4 + r.nextInt(longest) }
-                what == "換輸入框" -> { ime.onFinishInputView(false); closed.add(field to field.text); attach(Field()); ime.onStartInputView(EditorInfo(), false); left = "" }
-                else -> { key(left[0]); left = left.drop(1) }
+                what == "送出" -> { press(KeyAction.Return); limit = 4 + r.nextInt(longest) }
+                what == "換輸入框" -> { ime.onFinishInputView(false); closed.add(field to field.text); attach(Field()); openings++; ime.onStartInputView(box(openings + 100), false); left = "" }
+                else -> { press(KeyAction.Zhuyin(left[0])); left = left.drop(1) }
             }
             ms.add((System.nanoTime() - t) / 1e6)
+            hold?.countDown()
+            if (get("holding")) until("排著的做完") { !get<Boolean>("holding") }   // 點的字要等新的結果：查好才送，畫面沒有停住
             clock(60)
             if (r.nextInt(3) == 0) idle()
             f.gone = false
@@ -212,7 +229,12 @@ abstract class KeyboardHarness {
             val why = "種子 $seed 第 $n 步 $log，原本「$sent」＋$typed，現在「${f.sent}」＋$now"
             if (what == "換輸入框") {
                 assertEquals("新的輸入框要是空的：$why", "", field.text)
-                mismatch(typed, emptyList(), f.text.removePrefix(sent))?.let { fail("換輸入框時舊的那欄不完整：$it，$why「${f.text}」") }
+                // 沒查好的不能把注音留在文章裡：放進去的＋收起來的，要剛好是打過的全部，不多不少
+                val kept = if (drafts().size > before) drafts().last() else emptyList()
+                if (kept.isNotEmpty()) parkedTimes++
+                assertEquals("收起來的不是最後那幾個音：$why", typed.takeLast(kept.size), kept)
+                mismatch(typed, kept, f.text.removePrefix(sent))?.let { fail("換輸入框時舊的那欄不完整：$it，收著 $kept，$why「${f.text}」") }
+                get<ArrayDeque<Any>>("drafts").clear()
             } else {
                 assertTrue("已經送出的字被改了：$why", f.sent.startsWith(sent))
                 val added = f.sent.drop(sent.length)
@@ -236,13 +258,17 @@ abstract class KeyboardHarness {
         val typed = composer.readings.toList()
         val sent = field.sent
         mismatch(typed, emptyList(), field.text.removePrefix(sent))?.let { fail("最後那一欄不完整：$it") }
+        get<ArrayDeque<Any>>("drafts").clear()
         ime.onFinishInputView(false)
-        mismatch(typed, emptyList(), field.text.removePrefix(sent))?.let { fail("收起鍵盤後不完整：$it") }
+        mismatch(typed, drafts().lastOrNull().orEmpty(), field.text.removePrefix(sent))?.let { fail("收起鍵盤後不完整：$it") }
         for ((o, text) in closed) assertEquals("以前的輸入框又被改了", text, o.text)
         return ms.sorted()
     }
 
     private var rawSent = 0
-    protected fun report(name: String, ms: List<Double>) = println("ANDROID $name keys=${ms.size} p50=%.2f p95=%.2f p99=%.2f max=%.1f 照打的送出注音=$rawSent 次 waits=%s".format(ms[ms.size / 2], ms[ms.size * 95 / 100], ms[ms.size * 99 / 100], ms.last(),
+    private var openings = 0
+    /** 換欄時來不及查好、收起來的次數 */
+    protected var parkedTimes = 0
+    protected fun report(name: String, ms: List<Double>) = println("ANDROID $name keys=${ms.size} p50=%.2f p95=%.2f p99=%.2f max=%.1f 照打的送出注音=$rawSent 次 換欄時收起來=$parkedTimes 次 waits=%s".format(ms[ms.size / 2], ms[ms.size * 95 / 100], ms[ms.size * 99 / 100], ms.last(),
         queue.waited().sorted().let { w -> if (w.isEmpty()) "0" else "%d 次 p95=%.1f max=%.1f".format(w.size, w[w.size * 95 / 100], w.last()) }))
 }

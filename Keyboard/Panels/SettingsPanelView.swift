@@ -489,7 +489,7 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
     private var textColor: UIColor { style.theme.keyText }
 
     /// 展開了哪幾段（鍵盤開著的時候記得；一次全部排好會卡好幾秒，所以平常收起來，點標題才展開）
-    private static var openSections: Set<String> = []
+    static var openSections: Set<String> = []
     /// 現在這一段收起來了：後面的內容先不放進畫面
     private var collapsed = false
     private weak var lastHeader: UIView?

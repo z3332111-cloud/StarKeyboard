@@ -13,6 +13,12 @@ enum Boards {
     private static var number = 0
     static func newSession() { lock.lock(); number += 1; lock.unlock() }
     private static var session: Int { lock.lock(); defer { lock.unlock() }; return number }
+    /// 正在背景問的那一次是在哪一號問的。一般剪貼簿的都排在同一條佇列，一次只有一個
+    private static var asking = 0
+    /// 在 work 裡面用：從開始問到現在，鍵盤沒有收起來過
+    static var stillOpen: Bool { lock.lock(); defer { lock.unlock() }; return number == asking }
+    /// 測試用：快要讀內容之前
+    static var beforeReading: (() -> Void)?
     /// 測試用：假裝系統要這麼多秒才回答
     static var testDelay = 0.0
     /// 測試用：自動紀錄真的讀了幾次內容
@@ -25,6 +31,7 @@ enum Boards {
         let delay = testDelay
         (shared ? general : named).async {
             if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+            if shared { lock.lock(); asking = mine; lock.unlock() }
             let value: T? = shared && session != mine ? nil : autoreleasepool(invoking: work)
             DispatchQueue.main.async {
                 waiting.remove(kind)

@@ -36,7 +36,7 @@ object SafeFile {
     fun read(file: File): String? = try { String(Files.readAllBytes(file.toPath()), Charsets.UTF_8) } catch (_: NoSuchFileException) { null }
 
     /** 把現在好的這份複製成備份 */
-    fun keepBackup(file: File) { runCatching { if (file.isFile) write(backup(file), file.readBytes(), sync = false) } }
+    fun keepBackup(file: File): Boolean = runCatching { if (file.isFile) write(backup(file), file.readBytes(), sync = false); true }.getOrDefault(false)
 
     /** 壞掉或可疑的檔案改名留著（最近三份） */
     fun setAside(file: File): Boolean = runCatching {
@@ -53,7 +53,7 @@ object SafeFile {
     fun backup(file: File) = File(file.absoluteFile.parentFile, file.nameWithoutExtension + ".bak." + file.extension)
 
     /** 使用者自己清掉的：備份和壞掉的那些也不要留。主檔確定存好了才能叫 */
-    fun forgetCopies(file: File) { backup(file).delete(); olds(file).forEach { it.delete() } }
+    fun forgetCopies(file: File): Boolean = (listOf(backup(file)) + olds(file)).map { it.delete() || !it.exists() }.all { it }
 
     /** 上次寫到一半被關掉留下來的 */
     fun cleanUp(file: File) {
@@ -94,7 +94,10 @@ abstract class SavedFile(target: File?) {
     /** 放在 change 裡面：排一次背景存檔 */
     protected fun save() {
         val d = doc ?: return
-        if (d.state == State.UNREADABLE) return
+        if (d.state == State.UNREADABLE) {
+            if (!d.complained) { d.complained = true; onProblem?.invoke("這份資料暫時讀不到，新加的先不存") }
+            return
+        }
         val text = snapshot()
         d.pending = lazy { text() }
         mine = ++d.revision
@@ -161,8 +164,14 @@ abstract class SavedFile(target: File?) {
         if (!restore(d)) { startEmpty(true); mine = ++d.revision; d.state = State.MISSING }
     }
 
+    /** 用備份。回傳 false：真的沒有能用的備份，可以從空的開始 */
     private fun restore(d: Doc): Boolean {
-        val raw = runCatching { SafeFile.read(SafeFile.backup(d.file)) }.getOrNull() ?: return false
+        val raw = try { SafeFile.read(SafeFile.backup(d.file)) } catch (_: IOException) {
+            // 備份在、只是現在讀不到：不能當成沒有，從空的開始寫會把它蓋掉
+            d.state = State.UNREADABLE
+            if (mine < 0) startEmpty(false)
+            return true
+        } ?: return false
         val use = runCatching { parse(raw) }.getOrNull() ?: return false
         use()
         d.state = State.GOOD
@@ -182,7 +191,7 @@ abstract class SavedFile(target: File?) {
         /** 還沒寫進檔案的最新內容 */
         var pending: Lazy<String>? = null
         var stamp: Pair<Long, Long>? = null
-        var mark: Pair<Int, Int>? = null
+        var mark: String? = null
         /** 已經說過存不進去了 */
         var complained = false
 
@@ -190,7 +199,7 @@ abstract class SavedFile(target: File?) {
 
         companion object {
             private val all = HashMap<String, Doc>()
-            fun of(file: File): Doc = synchronized(all) { all.getOrPut(file.absolutePath) { SafeFile.cleanUp(file); Doc(file) } }
+            fun of(file: File): Doc = synchronized(all) { all.getOrPut(runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)) { SafeFile.cleanUp(file); Doc(file) } }
             fun clear() = synchronized(all) { all.clear() }
         }
     }
@@ -200,7 +209,7 @@ abstract class SavedFile(target: File?) {
         /** 背景存檔失敗：同一次問題只說一次 */
         @Volatile var onProblem: ((String) -> Unit)? = null
 
-        private fun mark(s: String) = s.length to s.hashCode()
+        private fun mark(s: String) = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
         /** 先換主檔，成功了再把同一份存成備份。中間被關掉，至少有一份是好的 */
         private fun put(d: Doc, text: String) {

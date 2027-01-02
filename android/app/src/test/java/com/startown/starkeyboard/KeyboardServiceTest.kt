@@ -396,8 +396,6 @@ class KeyboardServiceTest : KeyboardHarness() {
         assertEquals("你好", field.text)
     }
 
-    private fun box(id: Int, type: Int = android.text.InputType.TYPE_CLASS_TEXT) = EditorInfo().apply { fieldId = id; packageName = "app.test"; inputType = type }
-
     private fun openBox(info: EditorInfo) { attach(Field()); ime.onStartInput(info, false); ime.onStartInputView(info, false); settle() }
     private fun offered() = get<List<String>>("suggestions").any { "沒送出" in it }
 
@@ -418,10 +416,152 @@ class KeyboardServiceTest : KeyboardHarness() {
     /** 兩段都沒送出：後面那段不能蓋掉前面那段；放太久才點的不算 */
     @Test fun aSecondRefusalDoesNotReplaceTheFirst() {
         for (s in listOf("ㄋㄧˇ", "ㄏㄠˇ")) { openBox(box(7)); field.gone = true; type(s); ime.onFinishInputView(false); ime.onFinishInput() }
-        for (want in listOf("好", "你")) { openBox(box(9)); tap(get<List<String>>("suggestions").first()); assertEquals(want, field.text); ime.onFinishInputView(false); ime.onFinishInput() }
+        openBox(box(9)); assertFalse("別的欄位不問", offered())
+        for (want in listOf("好", "你")) { openBox(box(7)); tap(get<List<String>>("suggestions").first()); assertEquals(want, field.text); ime.onFinishInputView(false); ime.onFinishInput() }
         openBox(box(7)); field.gone = true; type("ㄋㄧˇ"); ime.onFinishInputView(false); ime.onFinishInput()
-        openBox(box(9)); assertTrue(offered()); clock(400_000)
+        openBox(box(7)); assertTrue(offered()); clock(400_000)
         tap(get<List<String>>("suggestions").first()); assertEquals("", field.text)
+    }
+
+    /** 先問 A，按住的時候又存了 B：放開拿到的還是 A。A 不在了就什麼都不做 */
+    @Test fun theDraftUnderTheFingerIsTheOneRestored() {
+        for (gone in listOf(false, true)) {
+            openBox(box(7)); field.gone = true; type("ㄋㄧˇ"); ime.onFinishInputView(false); ime.onFinishInput()
+            openBox(box(7)); layout()
+            val a = get<Any>("offeredDraft"); val chip = get<List<String>>("suggestions").first()
+            val (x, y) = middle(chip(chip)); touch(MotionEvent.ACTION_DOWN, x, y)
+            openBox(box(8)); field.gone = true; type("ㄏㄠˇ"); ime.onFinishInputView(false); ime.onFinishInput()
+            if (gone) get<ArrayDeque<Any>>("drafts").remove(a)
+            openBox(box(7))
+            touch(MotionEvent.ACTION_UP, x, y); idle(); settle()
+            assertEquals(if (gone) "" else "你", field.text)
+            call("resetComposition"); get<ArrayDeque<Any>>("drafts").clear()
+        }
+    }
+
+    /** ⚙ 裡自己按「放回」：同一個 App 的別欄也可以，密碼欄不行 */
+    @Test fun restoringByHand() {
+        openBox(box(7)); field.gone = true; type("ㄋㄧˇ"); ime.onFinishInputView(false); ime.onFinishInput()
+        openBox(box(8, 0x81)); call("restoreLastDraft"); settle(); assertEquals("", field.text)
+        openBox(box(9)); call("restoreLastDraft"); settle(); assertEquals("你", field.text)
+    }
+
+    /** A 欄拒絕清除；換到 B 欄，B 剛好也有一樣的字、也有底線：B 一個字都不能少 */
+    @Test fun clearingNeverTouchesAnotherField() {
+        attach(Field()); ime.onStartInputView(box(7), false)
+        type("ㄋㄧˇ"); field.gone = true
+        repeat(3) { call("backspace") }; settle()
+        ime.onFinishInputView(false); ime.onFinishInput()
+        val a = field
+        attach(Field()); field.commitText("早安", 1); field.setComposingText("你", 1)
+        ime.onStartInput(box(7), false); ime.onStartInputView(box(7), false)   // 編號一樣、連線不一樣
+        assertEquals("早安你", field.text); assertEquals("你", a.text)
+        // 讀不到選取範圍：也不能動
+        attach(Field()); ime.onStartInputView(box(7), false); type("ㄋㄧˇ"); field.gone = true
+        repeat(3) { call("backspace") }; settle(); ime.onFinishInputView(false); ime.onFinishInput()
+        field.gone = false; field.hidden = true
+        ime.onStartInput(box(7), false); ime.onStartInputView(box(7), false)
+        assertEquals("你", field.text)
+    }
+
+    /** 「早安，你」加上還沒放進去的「好」，點到別處時 App 先把底線取消了：不能插在新的位置，「好」也不能不見 */
+    @Test fun aCancelledUnderlineIsNeverWrittenTwice() {
+        for (reported in listOf(true, false)) {   // App 還說得出底線在哪、說已經沒有了
+            openBox(box(7)); field.commitText("早安，再見", 1); field.setSelection(3, 3); type("ㄋㄧˇ")
+            ime.onUpdateSelection(3, 3, 4, 4, 3, 4)
+            val hold = stuck(); val old = field
+            for (c in "ㄏㄠˇ") key(c)
+            old.finishComposingText(); old.setSelection(6, 6)
+            if (reported) Thread { Thread.sleep(60); hold.countDown() }.start()
+            ime.onUpdateSelection(4, 4, 6, 6, if (reported) 3 else -1, if (reported) 4 else -1)
+            hold.countDown(); settle()
+            if (reported) { assertEquals("早安，你好再見", old.text); assertEquals(7, old.cursor) }
+            else {
+                assertEquals("早安，你再見", old.text)
+                assertTrue(offered()); assertEquals("只收還沒放進去的", listOf(listOf("ㄏㄠˇ")), drafts())
+                tap(get<List<String>>("suggestions").first()); assertEquals("早安，你再見好", old.text)
+            }
+            call("resetComposition"); get<ArrayDeque<Any>>("drafts").clear()
+        }
+    }
+
+    /** 離開時還沒查好：注音不能留在文章裡，收起來、回到同一欄可以放回 */
+    @Test fun unfinishedSoundsAreKeptAsideWhenLeaving() {
+        for (first in listOf("", "ㄋㄧˇ")) {
+            openBox(box(7)); if (first.isNotEmpty()) type(first)
+            val old = field; val hold = stuck()
+            for (c in "ㄏㄠˇ") key(c)
+            ime.onFinishInputView(false); ime.onFinishInput()
+            val front = if (first.isEmpty()) "" else "你"
+            assertEquals(front, old.text)
+            openBox(box(8)); hold.countDown(); settle()
+            assertEquals("", field.text); assertFalse(offered()); assertEquals(front, old.text)
+            openBox(box(7)); assertTrue(offered()); tap(get<List<String>>("suggestions").first())
+            assertEquals("好", field.text)
+            call("resetComposition"); get<ArrayDeque<Any>>("drafts").clear()
+        }
+    }
+
+    /** 字典卡住 3 秒：畫面照常反應，按的全部照順序排著，查好了一次照順序做完 */
+    @Test fun nothingOvertakesWhileTheDictionaryIsSlow() {
+        openBox(box(7)); val hold = stuck()
+        val slowest = maxOf(press("ㄋㄧˇㄏㄠˇ"), press(KeyAction.Space), press(KeyAction.Text("，")), press("ㄇㄚ"), press(KeyAction.Backspace), press("ㄠ"), press(KeyAction.Text("！")))
+        idle()
+        assertTrue("畫面被佔住 $slowest 毫秒", slowest < 200)
+        assertEquals("還沒查好不能先送", "", field.sent)
+        hold.countDown(); until("排著的做完") { !get<Boolean>("holding") }; settle()
+        assertEquals("你好，貓！", field.text)
+    }
+
+    /** 等太久：說一聲，沒送出的留著，後面打的也在 */
+    @Test fun afterWaitingTooLongEverythingStays() {
+        openBox(box(7)); val hold = stuck()
+        press("ㄋㄧˇ"); press(KeyAction.Space); press("ㄏㄠˇ")
+        assertEquals(1, composer.readings.size)
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(4))
+        assertEquals(2, composer.readings.size); assertEquals("", field.sent)
+        hold.countDown(); settle()
+        press(KeyAction.Space); settle(); assertEquals("你好", field.sent)
+    }
+
+    /** 排著的時候離開、或 App 不收：對得上「送的＋留著的」，沒有多也沒有少 */
+    @Test fun leavingWhileKeysAreWaiting() {
+        openBox(box(7)); val old = field; val hold = stuck()
+        press("ㄋㄧˇ"); press(KeyAction.Text("，")); press("ㄏㄠˇ")
+        Thread { Thread.sleep(80); hold.countDown() }.start()
+        ime.onFinishInputView(false); ime.onFinishInput(); openBox(box(8)); settle()
+        assertEquals("你，", old.text.take(2)); assertEquals("", field.text)
+        assertTrue(old.text == "你，好" || drafts() == listOf(listOf("ㄏㄠˇ")))
+        get<ArrayDeque<Any>>("drafts").clear()
+        openBox(box(9)); val again = stuck(); press("ㄋㄧˇ"); press(KeyAction.Space); press("ㄏㄠˇ"); field.gone = true
+        again.countDown(); settle()
+        assertEquals("不收就都留著", 2, composer.readings.size); field.gone = false
+        press(KeyAction.Space); settle(); assertEquals("你好", field.sent)
+    }
+
+    /** 同一串亂按的鍵，一次慢慢按、一次背景一直卡：打出來的字要完全一樣 */
+    @Test fun aSlowDictionaryTypesTheSameText() {
+        val words = listOf("ㄋㄧˇ", "ㄏㄠˇ", "ㄇㄚ˙", "ㄇㄠ", "ㄋㄧㄠˇ", "ㄏㄠˋ", "ㄋㄧ", "ㄏㄠ")
+        for (seed in 1L..12L) {
+            val r = java.util.Random(seed); val keys = ArrayList<KeyAction>()
+            while (keys.size < 120) when (r.nextInt(12)) {
+                0 -> keys.add(KeyAction.Text("，")); 1, 2 -> keys.add(KeyAction.Space); 3 -> keys.add(KeyAction.Return)
+                4 -> keys.add(KeyAction.Backspace); else -> words[r.nextInt(words.size)].forEach { keys.add(KeyAction.Zhuyin(it)) }
+            }
+            fun run(slow: Boolean): String {
+                assertNull(get<ZhuyinEngine>("engine").resetLearning()); openBox(box(50))
+                for (k in keys) {
+                    if (slow && r.nextInt(3) == 0) { val ms = r.nextInt(12).toLong(); queue.job { Thread.sleep(ms) } }
+                    // 連按兩下空白會變句號，是看真的時間的，這裡當成一樣
+                    StarKeyboardService::class.java.getDeclaredField("lastSpaceTime").let { it.isAccessible = true; it.setLong(ime, 0) }
+                    val t = press(k); assertTrue("$t", t < 250)   // 不撥快時鐘：電腦忙的時候會湊滿「等了三秒」，那是另一項在測的
+                    if (!slow) settle() else if (r.nextInt(5) == 0) idle()
+                }
+                until("做完") { !get<Boolean>("holding") }; settle()
+                return field.text.replace("。", "  ")
+            }
+            assertEquals("種子 $seed", run(false), run(true))
+        }
     }
 
     /** 密碼、不給記的、不是文字的欄位：不記也不問 */

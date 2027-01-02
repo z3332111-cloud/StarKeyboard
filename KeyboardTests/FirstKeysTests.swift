@@ -92,7 +92,7 @@ final class FirstKeysTests: XCTestCase {
             while !vc.candidatesAreCurrent, WaitTrace.now() - asked < 20_000 { pump(0.01) }
             print("FIRST \(label) 第\(round)輪等候選 \(Int(WaitTrace.now() - asked))ms")
             // 送出整句後，選字列會換成標點、聯想詞和表情：上次就是卡在這一下
-            timed("第\(round)輪選字") { all(TopBarView.self, in: vc.view).first?.onCandidate?(0) }
+            timed("第\(round)輪選字") { all(TopBarView.self, in: vc.view).first?.pressCandidate(0) }
             timed("第\(round)輪畫出來") { pump(0.3) }
         }
         for m in WaitTrace.takeMarks() { print("FIRST \(label) \(m.name) at=\(at(m.at))") }
@@ -119,13 +119,21 @@ final class FirstKeysTests: XCTestCase {
             vc.view.layoutIfNeeded()
         }
         pump(1)
+        // 滑桿在收起來的那幾段裡，要展開才有；每次都真的拉一下「選字列高度」再關掉
+        let settings = KeyboardSettings.shared, oldHeight = settings.candidateBarHeight, oldOpen = SettingsPanelView.openSections
+        SettingsPanelView.openSections = ["選字列"]
+        defer { settings.candidateBarHeight = oldHeight; SettingsPanelView.openSections = oldOpen }
         func toggle() { autoreleasepool { all(TopBarView.self, in: vc.view).first?.onToolbar?(.settings); vc.view.layoutIfNeeded() } }
         var curve = [Int(CrashTrail.footprintMB())], held: [Weak] = [], sliders: [Weak] = [], left: [Int] = []
         for i in 1...300 {
             let before = autoreleasepool { Set(all(UIView.self, in: vc.view).map(ObjectIdentifier.init)) }
             toggle()
             XCTAssertTrue(vc.panelIsOpen)
-            autoreleasepool { sliders += all(UISlider.self, in: vc.view).map { Weak(view: $0) } }
+            autoreleasepool {
+                let found = all(UISlider.self, in: vc.view)
+                sliders += found.map { Weak(view: $0) }
+                for (n, s) in found.enumerated() { s.value = s.minimumValue + (s.maximumValue - s.minimumValue) * Float((i + n) % 5) / 4; s.sendActions(for: .valueChanged) }
+            }
             if i % 20 == 0 { autoreleasepool { held += all(UIView.self, in: vc.view).filter { !before.contains(ObjectIdentifier($0)) }.map { Weak(view: $0) } } }
             pump(0.02)
             toggle()
@@ -137,6 +145,7 @@ final class FirstKeysTests: XCTestCase {
         pump(1)
         HostTools.ask("vmmap", "settings-300"); HostTools.ask("heap", "settings-heap-300")
         left.append(sliders.filter { $0.view != nil }.count)
+        XCTAssertGreaterThanOrEqual(sliders.count, 300, "沒有看到滑桿，等於沒測到")
         XCTAssertEqual(left.last, 0, "關掉的設定面板還留著滑桿")
         let alive = held.filter { $0.view != nil }.count
         print("FIRST 設定面板 每10次=\(curve) 看過的畫面=\(held.count) 還留著=\(alive) 滑桿看過=\(sliders.count) 第10、100、300次還留著=\(left) " + CrashTrail.breakdown())

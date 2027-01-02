@@ -332,4 +332,82 @@ class SavedDataTest {
         old.record(nihao, "擬好"); old.flush(); new.flush()
         assertEquals(listOf("你好", "妳好").sorted(), UserPhraseModel(f("learned.txt")).phrases(nihao))
     }
+
+    private fun <T> quickRetry(body: () -> T): T { UserPhraseModel.retryAfterMs = 0; try { return body() } finally { UserPhraseModel.retryAfterMs = 10_000 } }
+    /** 裝成「檔案在，但是讀不到」：換成同名的資料夾。回傳「解開」 */
+    private fun lock(file: java.io.File): () -> Unit {
+        val away = java.io.File(file.path + ".away"); assertTrue(file.renameTo(away)); assertTrue(java.io.File(file, "x").mkdirs())
+        return { file.deleteRecursively(); assertTrue(away.renameTo(file)) }
+    }
+
+    /** 開的時候讀不到，這段時間又記了新的：讀得到之後兩邊都在，原本的檔案中間一個字都沒變 */
+    @Test fun learnedWordsAreMergedAfterTheFileComesBack() = quickRetry {
+        val file = f("learned.txt")
+        UserPhraseModel(file).apply { repeat(3) { record(nihao, "妳好") }; flush() }
+        val before = file.readText(); val unlock = lock(file)
+        val m = UserPhraseModel(file)
+        m.record(nihao, "你號"); m.record(nihao, "妳好"); m.flush()
+        assertNotNull(m.saveProblem)
+        unlock(); assertEquals(before, file.readText())
+        m.record(nihao, "你號"); m.flush()
+        assertNull(m.saveProblem)
+        val again = UserPhraseModel(file)
+        assertEquals(4, again.pickCount(nihao, "妳好")); assertEquals(2, again.pickCount(nihao, "你號"))
+        assertTrue("後來記的比較新", again.recency(nihao, "你號") > again.recency(nihao, "妳好"))
+    }
+
+    /** 主檔不見、備份在但讀不到：不能從空的開始把它蓋掉 */
+    @Test fun anUnreadableBackupIsNotTreatedAsMissing() = quickRetry {
+        val file = f("learned.txt"); val bak = SafeFile.backup(file)
+        UserPhraseModel(file).apply { record(nihao, "妳好"); flush() }
+        UserPhraseModel(file).flush()
+        assertTrue(bak.isFile && file.delete())
+        val unlock = lock(bak)
+        val m = UserPhraseModel(file); m.record(nihao, "你號"); m.flush()
+        assertFalse(file.exists()); unlock()
+        m.record(nihao, "你號"); m.flush()
+        assertEquals(1, UserPhraseModel(file).pickCount(nihao, "妳好")); assertEquals(2, UserPhraseModel(file).pickCount(nihao, "你號"))
+    }
+
+    /** 整份看不懂：改名留著，不能直接蓋掉 */
+    @Test fun aCompletelyBrokenFileIsSetAside() {
+        val file = f("learned.txt"); file.writeText("這不是學習紀錄")
+        UserPhraseModel(file).apply { record(nihao, "妳好"); flush() }
+        assertTrue(file.parentFile!!.listFiles()!!.any { it.name.startsWith("learned.txt.old") && it.readText() == "這不是學習紀錄" })
+        assertEquals(1, UserPhraseModel(file).pickCount(nihao, "妳好"))
+    }
+
+    /** 移除過的詞：主檔壞了改用舊備份時也不能跑回來 */
+    @Test fun aRemovedWordDoesNotComeBackFromTheBackup() {
+        val file = f("learned.txt")
+        UserPhraseModel(file).apply { record(nihao, "妳好"); record(nihao, "你號"); flush() }
+        UserPhraseModel(file).apply { block("妳好"); flush() }
+        SafeFile.backup(file).writeText(file.readText().substringBefore("#end") + "$nihao\t妳好\t5\t9\t2\n" + "#end\t" + (file.readText().lines().count { it.contains('\t') }))
+        file.writeText("壞掉\n")
+        val m = UserPhraseModel(file)
+        assertEquals(0, m.pickCount(nihao, "妳好")); assertTrue(m.isBlocked("妳好")); assertEquals(1, m.pickCount(nihao, "你號"))
+    }
+
+    /** 鍵盤重開，舊的那份還有排著沒記的：新的那份要收到，而且新的已經記的也都在 */
+    @Test fun wordsFromTheOldKeyboardAreNotLost() {
+        val file = f("learned.txt")
+        val old = UserPhraseModel(file); old.record(nihao, "妳好"); old.flush()
+        val new = UserPhraseModel(file)
+        val a = Thread { repeat(200) { old.record(nihao, "你號") } }; val b = Thread { repeat(200) { new.record(nihao, "擬好") } }
+        a.start(); b.start(); a.join(); b.join()
+        assertNotNull("舊的不能清掉新的", old.reset())
+        assertEquals(1, new.pickCount(nihao, "妳好")); assertEquals(200, new.pickCount(nihao, "你號")); assertEquals(200, new.pickCount(nihao, "擬好"))
+        new.flush()
+        assertEquals(200, UserPhraseModel(file).pickCount(nihao, "你號"))
+    }
+
+    /** 備份刪不掉：清除要說沒有清乾淨，不能說好了 */
+    @Test fun resetSaysSoWhenTheBackupCannotBeRemoved() {
+        val file = f("learned.txt"); val bak = SafeFile.backup(file)
+        val m = UserPhraseModel(file); m.record(nihao, "妳好"); m.flush()
+        bak.delete(); java.io.File(bak, "x").mkdirs()
+        assertNotNull(m.reset())
+        bak.deleteRecursively()
+        assertNull(m.reset()); m.flush(); assertEquals(0, UserPhraseModel(file).pickCount(nihao, "妳好"))
+    }
 }

@@ -32,10 +32,12 @@ final class ZhuyinEngine {
     private let index: PhraseIndex
     /// 用哪一欄查：注音用 reading（有聲調），拼音用 plain（沒聲調）
     private let column: String
-    private var cache: [String: [Scored]] = [:]
-    private var lookupCache: [String: [(phrase: String, score: Double)]] = [:]
+    // 滿了換一批，不整個清空：很長的句子還沒送出時，整個清空那一下要重查兩萬多次（電腦上就要 2.8 秒）
+    private var cache = TwoBatches<String, [Scored]>()
+    private var lookupCache = TwoBatches<String, [(phrase: String, score: Double)]>()
+    /// 新的一批裡有幾筆
     private var lookupEntries = 0
-    private var fuzzyCache: [String: [Scored]] = [:]
+    private var fuzzyCache = TwoBatches<String, [Scored]>()
     private struct Completion {
         let text: String
         let reading: String
@@ -189,15 +191,17 @@ final class ZhuyinEngine {
 
     /// 查字典：讀音裡有沒打完的音節（*）就用開頭注音查，再一個一個比
     private func lookup(_ key: String) -> [(phrase: String, score: Double)] {
-        if let cached = lookupCache[key] { return cached }
+        if let cached = lookupCache.new[key] { return cached }
+        if let cached = lookupCache.get(key) { lookupEntries += cached.count; return cached }
         var out: [(phrase: String, score: Double)] = []
         defer {
             // 用總筆數管記憶體（大多數組合是空的），不是用幾組：以前 512 組，長句子一輪就滿、一直重查
-            if lookupCache.count >= 3000 || lookupEntries + out.count > 24000 {
-                lookupCache.removeAll()
+            if lookupCache.new.count >= 2000 || lookupEntries + out.count > 16000 {
+                lookupCache.turnOver()
                 lookupEntries = 0
             }
-            if lookupCache.updateValue(out, forKey: key) == nil { lookupEntries += out.count }
+            lookupCache.set(key, out)
+            lookupEntries += out.count
         }
         if key.contains("|") {
             // 拼音簡拼 s 可能是 ㄙ 或 ㄕ（寫成「ㄙ|ㄕ*」）：每種組合都查
@@ -260,7 +264,7 @@ final class ZhuyinEngine {
 
     func phrases(_ readings: ArraySlice<String>) -> [Scored] {
         let key = readings.joined(separator: "-")
-        if let cached = cache[key] { return cached }
+        if let cached = cache.get(key) { return cached }
 
         var best: [String: Double] = [:]
         var order: [String] = []
@@ -295,15 +299,15 @@ final class ZhuyinEngine {
         }
         let result = list.map { $0.1 }
         // 快取要有上限：打字打久了會越存越多，iPhone 鍵盤記憶體很少會被系統關掉
-        if cache.count >= 1024 { cache.removeAll() }
-        cache[key] = result
+        if cache.new.count >= 1024 { cache.turnOver() }
+        cache.set(key, result)
         return result
     }
 
     /// 和 phrases 一樣，但也算進打錯的可能（每個詞最多猜錯一個音節，分數扣一點）
     func fuzzyPhrases(_ readings: ArraySlice<String>) -> [Scored] {
         let key = readings.joined(separator: "-")
-        if let cached = fuzzyCache[key] { return cached }
+        if let cached = fuzzyCache.get(key) { return cached }
         var best: [String: Double] = [:]
         var order: [String] = []
         var corrections: [String: Int] = [:]
@@ -350,8 +354,8 @@ final class ZhuyinEngine {
             return $0.1.score != $1.1.score ? $0.1.score > $1.1.score : $0.0 < $1.0
         }
         let result = list.map { $0.1 }
-        if fuzzyCache.count >= 512 { fuzzyCache.removeAll() }
-        fuzzyCache[key] = result
+        if fuzzyCache.new.count >= 512 { fuzzyCache.turnOver() }
+        fuzzyCache.set(key, result)
         return result
     }
 
@@ -1266,8 +1270,8 @@ final class ZhuyinEngine {
             func affected(_ key: String) -> Bool {
                 key.contains("~") || key.utf8.reduce(1) { $0 + ($1 == UInt8(ascii: "-") ? 1 : 0) } == used.count
             }
-            cache = cache.filter { !affected($0.key) }
-            fuzzyCache = fuzzyCache.filter { !affected($0.key) }
+            cache.keep { !affected($0) }
+            fuzzyCache.keep { !affected($0) }
         }
         // 「這個音有沒有字」只有學到字典沒有的音才會變
         if column == "plain" || used.count == 1 && lookup(used[0]).isEmpty { alternativeCache.removeAll() }

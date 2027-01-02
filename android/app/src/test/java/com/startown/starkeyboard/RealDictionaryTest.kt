@@ -45,13 +45,23 @@ class RealDictionaryTest : KeyboardHarness() {
     """.trim().lines().map { it.trim() }
 
     /** 四個種子，每個一萬鍵。要跑更久：-Dkeys=50000 */
-    private fun run(seed: Long) {
+    private fun run(seed: Long, keys: Int = (System.getProperty("keys") ?: "10000").toInt(), slowAt: Set<Int> = emptySet()) {
         val r = java.util.Random(seed)
-        report("REAL 種子 $seed", stress(seed, (System.getProperty("keys") ?: "10000").toInt(), {
+        report("REAL 種子 $seed", stress(seed, keys, {
             val line = lines[r.nextInt(lines.size)].split(" ")
             // 一半照聲調打，一半不打聲調
             if (r.nextBoolean()) line.joinToString("") else line.joinToString("") { s -> s.filter { Bopomofo.TONES.indexOf(it) < 0 } }
-        }, longest = 30))
+        }, longest = 30, slowAt = slowAt))
+    }
+
+    /** 種子 5 第 20 步剛好是「換輸入框」，雲端慢的時候字典還沒查好：注音曾經留在文章裡。這裡讓它一定卡住 */
+    @Test fun seed5LeavesBeforeTheLookupIsDone() {
+        for (n in 1..3) {
+            // 每輪都從一樣的樣子開始：前一輪學到的字會讓後面按到的東西不同，第 20 步就不一定還有字
+            call("resetComposition"); get<ArrayDeque<Any>>("drafts").clear(); assertNull(get<ZhuyinEngine>("engine").resetLearning()); attach(Field())
+            run(5, keys = 21, slowAt = setOf(20))
+            assertTrue("第 20 步要真的有收起來", parkedTimes > 0); parkedTimes = 0
+        }
     }
 
     @Test fun tenThousandKeysSeed5() = run(5)
@@ -102,8 +112,13 @@ class RealDictionaryTest : KeyboardHarness() {
         val env = System.getenv()
         val file = env["SWEEP_FILE"]
         assumeTrue("沒有指定外部句子檔", file != null)
+        // 題數、分類數要剛好：少一題或空檔都不能算過
+        val rows = File(file!!).readLines().filter { it.isNotBlank() }
+        val kinds = rows.mapNotNull { it.trimEnd('\r').split("\t").getOrNull(2) }.toSet().size
+        if (rows.isEmpty() || env["SWEEP_COUNT"]?.let { it.toInt() != rows.size } == true || env["SWEEP_GROUPS"]?.let { it.toInt() != kinds } == true)
+            fail("題數或分類數不對：${rows.size} 句、$kinds 類")
         for (tones in listOf(true, false)) {
-            val now = sentences("external", File(file!!), tones)
+            val now = sentences("external", File(file), tones)
             val name = "android-${if (tones) "tones" else "plain"}.tsv"
             env["SWEEP_BASE"]?.let { File(it, name) }?.takeIf { it.exists() }?.let { old ->
                 fun rank(s: String) = s.split("\t").let { (if (it[0] == "OK") 0 else 1000) + it[1].toInt() }

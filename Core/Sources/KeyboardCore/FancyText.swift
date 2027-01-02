@@ -148,7 +148,8 @@ final class ShortcutStore {
     /// 之前讀不到：再讀一次，讀到就和這段時間新加的合在一起。回傳現在能不能正常存檔
     @discardableResult
     func reloadIfLocked() -> Bool {
-        absorb() && (!file.needsSave || file.save(items, Self.names(items), ready: true))
+        GuardedFile.lock.lock(); defer { GuardedFile.lock.unlock() }
+        return absorb() && (!file.needsSave || file.save(items, Self.names(items), ready: true))
     }
 
     func add(code: String, phrase: String) {
@@ -160,6 +161,7 @@ final class ShortcutStore {
     }
 
     func remove(_ item: Item) {
+        GuardedFile.lock.lock(); defer { GuardedFile.lock.unlock() }
         _ = absorb()
         items.removeAll { $0 == item }
         save()
@@ -171,6 +173,7 @@ final class ShortcutStore {
     /// 全部備份還原：只加沒有的，回傳多了幾個
     func mergeBackup(_ data: Data) throws -> Int {
         guard let saved = try? JSONDecoder().decode([Item].self, from: data) else { throw BackupFailure.damaged }
+        GuardedFile.lock.lock(); defer { GuardedFile.lock.unlock() }
         _ = absorb()
         var next = items
         for item in saved where !item.code.isEmpty && !item.phrase.isEmpty && !next.contains(item) { next.append(item) }
@@ -190,6 +193,7 @@ final class ShortcutStore {
 
     @discardableResult
     private func save() -> Bool {
+        GuardedFile.lock.lock(); defer { GuardedFile.lock.unlock() }
         let ready = absorb()
         return file.save(items, Self.names(items), ready: ready)
     }

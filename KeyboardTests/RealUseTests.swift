@@ -127,6 +127,16 @@ final class RealUseTests: XCTestCase {
     func testReopenQuicklyWhileLoading() throws {
         var stuck: [String] = []
         CrashTrail.stuckForTest = { s in DispatchQueue.main.async { stuck.append(s) } }
+        // 卡超過 1 秒就請 Mac 看主執行緒停在哪裡（從頭盯到尾，不只在鍵盤顯示的時候）
+        let stall = MainWatch(limit: 1), count = Counter()
+        stall.onStuck = { s in
+            let n = count.next()
+            print("REAL reopen 取樣 \(n)：\(s)")
+            if n <= 6 { HostTools.askNow("sample", "stall-reopen-\(n)") }
+        }
+        stall.onBack = { print(String(format: "REAL reopen 又動了，停了 %.1f 秒", $0)) }
+        stall.start()
+        defer { stall.stop() }
         let baseAlive = KeyboardViewController.alive, baseBoards = KeyboardViewController.aliveBoards
         var worst: [Double] = []
         for (label, delay) in [("剪貼簿正常", 0.0), ("剪貼簿要 3 秒才回", 3.0), ("剪貼簿正常（再一次）", 0.0)] {
@@ -170,11 +180,46 @@ final class RealUseTests: XCTestCase {
         for e in CrashTrail.screens.events.suffix(30) { print("REAL event \(e)") }
         XCTAssertLessThan(worst[1], max(worst[0], worst[2]) + 1500, "剪貼簿慢的時候，主畫面不能跟著停")
         XCTAssertEqual(KeyboardViewController.alive, baseAlive, "沒有人用的畫面還活著")
-        XCTAssertEqual(KeyboardViewController.aliveBoards, baseBoards, "底板沒有跟著放掉")
+        // 底板：拿一個什麼都沒有的系統底板，用一樣的方式開關當對照。連空的都留著，就是系統抓著，不是我們
+        var plain: [PlainController] = []
+        for i in 0..<6 {
+            autoreleasepool {
+                let vc = PlainController()
+                vc.loadViewIfNeeded(); vc.view.frame = CGRect(x: 0, y: 600, width: 430, height: 330)
+                vc.beginAppearanceTransition(true, animated: false); window.addSubview(vc.view); vc.endAppearanceTransition()
+                pump(0.3)
+                vc.beginAppearanceTransition(false, animated: false); vc.view.removeFromSuperview(); vc.endAppearanceTransition()
+                plain.append(vc)
+            }
+            if i % 2 == 1 { pump(0.3) }
+        }
+        XCTAssertEqual(PlainBoard.alive, 6)
+        plain.removeAll()
+        pump(4)
+        let ours = KeyboardViewController.aliveBoards - baseBoards, left = KeyboardViewController.leftBoards
+        print("REAL 底板對照 空的系統底板留著=\(PlainBoard.alive)／6 我們的留著=\(ours)／18 裡面還有東西=\(left.notEmpty)")
+        if let a = left.address { HostTools.ask("leaks", "stall-board", a) }
+        XCTAssertEqual(left.notEmpty, 0, "留著的底板裡還有我們的東西")
+        if PlainBoard.alive == 0 { XCTAssertEqual(ours, 0, "系統的底板都放掉了，我們的還留著") }
     }
 
-    /// 記憶體偏高時的「自己重新開始」：任何畫面在顯示、或剛剛還在打字都不可以
+    private final class Counter {
+        private let lock = NSLock(); private var n = 0
+        func next() -> Int { lock.lock(); defer { lock.unlock() }; n += 1; return n }
+    }
+    private final class PlainBoard: UIInputView {
+        static var alive = 0
+        override init(frame: CGRect, inputViewStyle: UIInputView.Style) { Self.alive += 1; super.init(frame: frame, inputViewStyle: inputViewStyle) }
+        required init?(coder: NSCoder) { fatalError() }
+        deinit { Self.alive -= 1 }
+    }
+    private final class PlainController: UIInputViewController {
+        override func loadView() { view = PlainBoard(frame: .zero, inputViewStyle: .keyboard) }
+    }
+
+    /// 記憶體偏高時的「自己重新開始」：任何畫面在顯示、或剛剛還在打字都不可以；還有沒送出的字也不可以，都送出、存好了才可以
     func testNeverRestartsWhileAScreenIsShowing() {
+        KeyboardViewController.forgetParked()
         var wrong = 0, restarts = 0
         var screens = (0..<3).map { _ in FullKeyboard() }
         KeyboardViewController.onRestart = { if screens.contains(where: { $0.showingNow }) { wrong += 1 }; restarts += 1 }
@@ -192,8 +237,20 @@ final class RealUseTests: XCTestCase {
         XCTAssertEqual(restarts, 0, "有人在用，不能重新開始")
         hide(screens[0])
         pump(7)
+        XCTAssertGreaterThan(KeyboardViewController.parkedCount, 0)
+        XCTAssertEqual(restarts, 0, "還有沒送出的字，不能重新開始")
+        // 一個一個打開，把沒送出的刪掉，再全部收起來
+        for s in screens {
+            show(s)
+            for _ in 0..<12 where !s.typedReadings.isEmpty || !s.typedLetters.isEmpty { press(s, .backspace) }
+            hide(s); pump(0.2)
+        }
+        KeyboardViewController.forgetParked()
+        let theme = KeyboardSettings.shared.themeID
+        pump(8)
         print("REAL restart 正在用=\(wrong) 全部收起後=\(restarts)")
         XCTAssertEqual(wrong, 0)
+        XCTAssertEqual(KeyboardSettings.shared.themeID, theme)
         XCTAssertGreaterThan(restarts, 0, "全部收起來、記憶體又高，要重新開始")
         screens.removeAll()
     }
@@ -273,7 +330,7 @@ final class RealUseTests: XCTestCase {
                     case 0: press(current, .returnKey)
                     case 1: press(current, .space)
                     case 2: press(current, .text("，"))
-                    default: all(TopBarView.self, in: current.view).first?.onCandidate?(0)
+                    default: all(TopBarView.self, in: current.view).first?.pressCandidate(0)
                     }
                     keys += 1
                 }

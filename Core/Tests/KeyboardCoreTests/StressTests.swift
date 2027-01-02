@@ -377,6 +377,8 @@ extension StressTests {
             steps.append((WaitTrace.totals.queries - q, WaitTrace.now() - t, "\(what) \(n)音節 第\(key)鍵"))
         }
         func context() -> String { String(text.suffix(20)) }
+        // 有個音沒有對應的字就不送、整串留著：人會刪掉它，這裡也刪（不刪的話見下一項）
+        func clearIfStuck() { if s.missing != nil { while s.composer.isComposing, s.backspace() {} } }
         while key < 900 {
             for c in words[next(words.count)] {
                 step("打字") { text += s.type(c); s.refresh(context: context()) }
@@ -390,6 +392,7 @@ extension StressTests {
             case 6: step("標點") { text += s.commitAll(context: context()) + "，"; _ = e.associations(after: context()) }
             default: break
             }
+            clearIfStuck()
             key += 1
         }
         let q = steps.map { $0.queries }.sorted(), ms = steps.map { $0.ms }.sorted()
@@ -401,6 +404,29 @@ extension StressTests {
         // 以前暫存滿了就整個清空，詞要一筆一筆重查：這一串要查 31 萬次，最多的一下 9297 次
         XCTAssertLessThan(q.reduce(0, +), 60_000)
         XCTAssertLessThan(q[q.count - 1], 2_500)
+    }
+
+    /// 第一個音沒有對應的字、一直送不出去，後面還一直打到 200 個音：不能越來越慢，刪掉那個音就全部送得出去
+    func testVeryLongUnsentTextStaysUsable() throws {
+        let s = try session()
+        WaitTrace.on = true
+        defer { WaitTrace.on = false }
+        for c in "ㄇˇ" { _ = s.type(c) }
+        let words = ["ㄋㄧˇㄏㄠˇ", "ㄐㄧㄣㄊㄧㄢㄊㄧㄢㄑㄧˋㄏㄣˇㄏㄠˇ", "ㄗㄞˋㄌㄨˋㄕㄤˋ", "ㄒㄧㄝˋㄒㄧㄝˋㄋㄧˇ"]
+        var most = 0, slow = 0, n = 0
+        while s.composer.readings.count < 200 {
+            for c in words[n % words.count] {
+                let q = WaitTrace.totals.queries, t = WaitTrace.now()
+                XCTAssertEqual(s.type(c), "")
+                s.refresh(context: "")
+                most = max(most, WaitTrace.totals.queries - q)
+                if WaitTrace.now() - t > 300 { slow += 1 }
+            }
+            n += 1
+        }
+        print("STRESS unsent syllables=\(s.composer.readings.count) most=\(most) over300ms=\(slow)")
+        XCTAssertLessThan(most, 2_500)
+        XCTAssertLessThan(slow, 5)
     }
 
     /// 換了輸入框：前一個框選過的字不能和這裡的接成一個詞；沒換的話要接

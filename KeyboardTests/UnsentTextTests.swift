@@ -17,6 +17,7 @@ final class UnsentFieldTests: XCTestCase {
     override func tearDown() {
         window.isHidden = true; window = nil
         Boards.testDelay = 0
+        Boards.beforeReading = nil
         CrashTrail.remainingForTest = nil
         KeyboardViewController.forgetParked()
         KeyboardViewController.allowsRestart = true
@@ -61,7 +62,7 @@ final class UnsentFieldTests: XCTestCase {
         vc.host.documentIdentifier = UUID()
         vc.textDidChange(nil)
         XCTAssertEqual(vc.typedReadings, [], "新的輸入框從空的開始")
-        XCTAssertTrue(chips(vc).contains { $0.contains("沒送出") }, "\(chips(vc))")
+        XCTAssertFalse(chips(vc).contains { $0.contains("沒送出") }, "別的欄位不跳提示：\(chips(vc))")
         type(vc, "ㄇㄚ")
         XCTAssertEqual(vc.typedReadings.count, 1)
         press(vc, .backspace); press(vc, .backspace)
@@ -176,6 +177,62 @@ final class UnsentFieldTests: XCTestCase {
         }
     }
 
+    /// 問完「是什麼類型」、真的要讀內容的前一刻，才關掉紀錄、收起鍵盤、換了內容：都不能讀
+    func testClipboardIsCheckedAgainRightBeforeReading() {
+        let settings = KeyboardSettings.shared, old = settings.clipboardHistoryEnabled, count = settings.lastPasteboardChange
+        defer { settings.clipboardHistoryEnabled = old; settings.lastPasteboardChange = count }
+        for how in ["照常", "關掉", "收起來", "換了內容"] {
+            settings.clipboardHistoryEnabled = true
+            settings.lastPasteboardChange = -5
+            UIPasteboard.general.string = "測試用假資料"
+            Boards.contentReads = 0
+            let vc = RealUseTests.FullKeyboard()
+            var asked = 0
+            Boards.beforeReading = {
+                DispatchQueue.main.sync {
+                    asked += 1
+                    guard asked == 1 else { return }
+                    if how == "關掉" { settings.clipboardHistoryEnabled = false }
+                    if how == "收起來" { self.hide(vc) }
+                    if how == "換了內容" { UIPasteboard.general.string = "另一份假資料"; settings.clipboardHistoryEnabled = false }
+                }
+            }
+            show(vc)
+            pump(2)
+            XCTAssertGreaterThan(asked, 0, "\(how)：這次沒有走到讀取，等於沒測到")
+            if how == "照常" { XCTAssertGreaterThan(Boards.contentReads, 0) } else { XCTAssertEqual(Boards.contentReads, 0, how) }
+            Boards.beforeReading = nil
+            if how != "收起來" { hide(vc) }
+            pump(0.3)
+        }
+    }
+
+    /// 拼音、假名：字典還沒好就按空白、換行、切鍵盤，打的字母都要在
+    func testLettersStayWithoutADictionary() {
+        let vc = HostedKeyboard()
+        show(vc)
+        for c in "nihao" { press(vc, .pinyin(c)) }
+        press(vc, .space); press(vc, .text("，"))
+        XCTAssertEqual(vc.typedLetters, "nihao"); XCTAssertEqual(vc.host.text, "")
+        press(vc, .returnKey)   // 換行是照打的字母送出，不用字典
+        XCTAssertEqual(vc.host.text, "nihao"); XCTAssertEqual(vc.typedLetters, "")
+        hide(vc)
+    }
+
+    /// 韓文、日文很長一段：空白、標點、換行都按，一個字都不能少也不能多（這兩種不用字典）
+    func testLongKoreanAndJapanese() {
+        let vc = HostedKeyboard()
+        show(vc)
+        for _ in 0..<40 { for c in "ㅇㅏㄴㄴㅕㅇㅎㅏㅅㅔㅇㅛ" { press(vc, .jamo(c)) }; press(vc, .text(".")) }
+        XCTAssertEqual(vc.host.text, String(repeating: "안녕하세요.", count: 40))
+        vc.host.place("", cursor: 0); vc.textDidChange(nil)
+        for _ in 0..<40 { for c in "konnichiha" { press(vc, .romaji(c)) } }
+        XCTAssertEqual(vc.typedLetters, String(repeating: "konnichiha", count: 40))
+        press(vc, .returnKey)
+        XCTAssertEqual(vc.host.text, String(repeating: "こんにちは", count: 40)); XCTAssertEqual(vc.typedLetters, "")
+        hide(vc)
+    }
+
     /// 打字中記憶體一路變少再變多：打的字都要在
     func testTypingSurvivesLowMemory() {
         let vc = HostedKeyboard()
@@ -201,6 +258,9 @@ final class UnsentFieldTests: XCTestCase {
                 window.addSubview(s); s.layoutIfNeeded(); alone.append(Weak(s: s)); s.removeFromSuperview()
             }
         }
+        let oldOpen = SettingsPanelView.openSections
+        SettingsPanelView.openSections = ["大小", "選字列"]   // 滑桿在收起來的那幾段裡
+        defer { SettingsPanelView.openSections = oldOpen }
         let vc = HostedKeyboard()
         show(vc)
         for _ in 0..<20 {

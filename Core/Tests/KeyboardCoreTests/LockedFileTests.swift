@@ -372,4 +372,85 @@ final class LockedFileTests: XCTestCase {
         XCTAssertEqual(saved.count, 3); XCTAssertTrue(saved.contains(old))
         for ref in saved { XCTAssertTrue(pictures().contains(ref.file), "清單裡有、圖卻不見了") }
     }
+
+    /// 取消釘選、改分類：不能因為和別人的檔案合併就變回去
+    func testUnpinAndCategoryChangesSurviveAMerge() throws {
+        let clips = dir.appendingPathComponent("clipboard.json")
+        let a = ClipboardStore(fileURL: clips)
+        try a.addCategory("甲"); try a.addCategory("乙")
+        a.add("字"); a.add("釘"); a.add("別人改")
+        func id(_ s: ClipboardStore, _ t: String) -> UUID { s.items.first { $0.text == t }!.id }
+        a.togglePin(id(a, "釘")); try a.assign(id(a, "字"), to: "甲")
+        let b = ClipboardStore(fileURL: clips)
+        a.file.beforeWrite = { throw Full() }
+        a.togglePin(id(a, "釘"))                                  // 取消釘選，還沒存成
+        b.togglePin(id(b, "別人改")); try b.assign(id(b, "字"), to: "乙")
+        a.file.beforeWrite = nil
+        XCTAssertTrue(a.saveAgain())
+        let c = ClipboardStore(fileURL: clips)
+        XCTAssertEqual(c.items.first { $0.text == "釘" }?.pinned, false)
+        XCTAssertEqual(c.items.first { $0.text == "別人改" }?.pinned, true)
+        XCTAssertEqual(c.items.first { $0.text == "字" }?.category, "乙")
+
+        let e = EmoticonStore(directory: dir)
+        let folder = try e.addStickerFolder("貓"), ref = try XCTUnwrap(e.addSticker(pngData: Data([1]), folder: folder))
+        let f = EmoticonStore(directory: dir)
+        e.moveSticker(ref.id, to: nil); _ = f.addSticker(pngData: Data([2]))
+        XCTAssertNil(EmoticonStore(directory: dir).stickers.first { $0.file == ref.file }?.category)
+    }
+
+    /// 匯入剪貼簿時，別人剛加的分類不能被蓋掉
+    func testImportKeepsACategoryAddedElsewhere() throws {
+        let clips = dir.appendingPathComponent("clipboard.json")
+        let a = ClipboardStore(fileURL: clips), b = ClipboardStore(fileURL: clips)
+        try b.addCategory("別人的")
+        _ = try a.importEntries([], categories: ["匯入的"])
+        XCTAssertEqual(Set(ClipboardStore(fileURL: clips).categories), ["別人的", "匯入的"])
+    }
+
+    /// 兩個畫面在不同的執行緒同時一直存同一個檔案：一筆都不能少
+    func testTwoStoresSavingAtTheSameTimeLoseNothing() throws {
+        let clips = dir.appendingPathComponent("clipboard.json"), codes = dir.appendingPathComponent("shortcuts.json")
+        let done = DispatchGroup()
+        for who in ["甲", "乙", "丙"] {
+            DispatchQueue.global().async(group: done) { [dir = dir!] in
+                let a = ClipboardStore(fileURL: clips, limit: 500), b = EmoticonStore(directory: dir), c = ShortcutStore(fileURL: codes)
+                for n in 0..<30 {
+                    _ = a.add("\(who)\(n)"); _ = b.addSticker(pngData: Data("\(who)\(n)".utf8)); _ = c.add(code: "\(who)\(n)", phrase: "x")
+                }
+            }
+        }
+        XCTAssertEqual(done.wait(timeout: .now() + 120), .success)
+        XCTAssertEqual(ClipboardStore(fileURL: clips, limit: 500).items.count, 90)
+        let stickers = EmoticonStore(directory: dir).stickers
+        XCTAssertEqual(stickers.count, 90); XCTAssertEqual(Set(stickers.map { $0.file }), Set(pictures()))
+        XCTAssertEqual(ShortcutStore(fileURL: codes).items.count, 90)
+    }
+
+    /// 清單讀不到：不能說貼圖刪好了
+    func testRemovingAStickerWhileLockedIsNotReportedAsDone() throws {
+        let ref = try XCTUnwrap(EmoticonStore(directory: dir).addSticker(pngData: Data([1])))
+        let unlock = try lock("emoticons.json")
+        let store = EmoticonStore(directory: dir)
+        XCTAssertFalse(store.removeSticker(ref))
+        try unlock()
+        XCTAssertTrue(store.removeSticker(ref))
+        XCTAssertEqual(pictures(), [])
+    }
+
+    /// 匯入備份時清單寫不進去：圖要還在備份資料夾裡，再試一次一張都不少
+    func testFailedBackupImportCanBeRetried() throws {
+        let other = dir.appendingPathComponent("backup"), files = other.appendingPathComponent("stickers")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let from = EmoticonStore(directory: other)
+        for n in 1...3 { XCTAssertNotNil(from.addSticker(pngData: Data([UInt8(n)]))) }
+        let data = try Data(contentsOf: other.appendingPathComponent("emoticons.json"))
+        let store = EmoticonStore(directory: dir)
+        store.file.beforeWrite = { throw Full() }
+        XCTAssertThrowsError(try store.mergeBackup(data, files: files))
+        XCTAssertEqual(pictures(), [])
+        store.file.beforeWrite = nil
+        let result = try store.mergeBackup(data, files: files)
+        XCTAssertEqual(result.stickers, 3); XCTAssertEqual(result.missing, 0); XCTAssertEqual(pictures().count, 3)
+    }
 }

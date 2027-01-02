@@ -69,23 +69,6 @@ final class PhraseIndex {
     private static let maxIDs = 50_000
     private var newIDs = 0
 
-    /// 新的一批放滿就變成舊的一批，更舊的才丟掉；舊的被用到會搬回新的。
-    /// 不能滿了就整個清空：手上正在用的那幾千個詞會變成一筆一筆重查
-    private struct TwoBatches<Key: Hashable, Value> {
-        private(set) var new: [Key: Value] = [:], old: [Key: Value] = [:]
-
-        mutating func get(_ key: Key) -> Value? {
-            if let v = new[key] { return v }
-            guard let v = old.removeValue(forKey: key) else { return nil }
-            new[key] = v
-            return v
-        }
-        mutating func set(_ key: Key, _ value: Value) { new[key] = value }
-        mutating func turnOver() { old = new; new = [:] }
-        mutating func removeAll() { new = [:]; old = [:] }
-        var count: Int { new.count + old.count }
-    }
-
     private init(db: SQLiteDB, prefixes: Set<String>, syllables: Set<String>, hasNgrams: Bool, totals: (n: Double, v: Double),
                  people: Set<String>, proper: Set<String>) {
         self.db = db
@@ -283,4 +266,22 @@ final class PhraseIndex {
         ngramCache.set(gram, n)
         return n
     }
+}
+
+/// 新的一批放滿就變成舊的一批，更舊的才丟掉；舊的被用到會搬回新的。
+/// 不能滿了就整個清空：手上正在用的那幾千個詞會變成一筆一筆重查
+struct TwoBatches<Key: Hashable, Value> {
+    private(set) var new: [Key: Value] = [:], old: [Key: Value] = [:]
+
+    mutating func get(_ key: Key) -> Value? {
+        if let v = new[key] { return v }
+        guard let v = old.removeValue(forKey: key) else { return nil }
+        new[key] = v
+        return v
+    }
+    mutating func set(_ key: Key, _ value: Value) { new[key] = value }
+    mutating func turnOver() { old = new; new = [:] }
+    mutating func removeAll() { new = [:]; old = [:] }
+    mutating func keep(_ wanted: (Key) -> Bool) { new = new.filter { wanted($0.key) }; old = old.filter { wanted($0.key) } }
+    var count: Int { new.count + old.count }
 }

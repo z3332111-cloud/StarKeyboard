@@ -152,6 +152,8 @@ final class PinyinEngine {
     /// 選了用掉前 span 個音節的候選字後，輸入裡要拿掉幾個字元
     func consumedLength(_ input: String, span: Int) -> Int {
         let seg = segment(input)
+        // 還沒打完的尾巴（nih 的 h）要候選真的蓋到才算用掉
+        if span == seg.pieces.count, !seg.partial.isEmpty { return input.count - seg.partial.count }
         if span >= seg.pieces.count { return input.count }
         return seg.pieces.prefix(span).reduce(0) { $0 + $1.length }
     }

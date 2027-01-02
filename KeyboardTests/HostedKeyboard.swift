@@ -9,7 +9,10 @@ final class FakeTextHost: NSObject, UITextDocumentProxy {
     var lag = 0.0
     /// 系統拒絕移動游標
     var refusesToMove = false
-    var documentIdentifier = UUID()
+    /// 每次問都給不一樣的編號
+    var changesIdentifier = false
+    private var id = UUID()
+    var documentIdentifier: UUID { get { changesIdentifier ? UUID() : id } set { id = newValue } }
     /// 系統不給輸入框編號
     var hidesIdentifier = false
     override func responds(to s: Selector!) -> Bool {

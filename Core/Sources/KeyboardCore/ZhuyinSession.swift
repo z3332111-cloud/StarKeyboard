@@ -46,6 +46,8 @@ final class ZhuyinSession {
         guard span <= now.count, span <= candidateReadings.count else { return false }
         return now.prefix(span) == candidateReadings.prefix(span)
     }
+    /// 第 index 個候選用掉的是哪幾個音（查的時候的）
+    func sounds(_ index: Int) -> [String] { candidates.indices.contains(index) ? Array(candidateReadings.prefix(candidates[index].span)) : [] }
     private var picks: [(readings: [String], text: String)] = []
     /// 這次組字有沒有點過不是第一個的候選（使用者自己挑的字），以及是不是每個字都是用點的
     private var pickedOffTop = false
@@ -229,6 +231,7 @@ final class ZhuyinSession {
         if composer.isComposing, !isFresh(after: context ?? lastContext), engine != nil { refresh(context: context ?? lastContext) }
         let readings = composer.readings
         let text = committedSentence()
+        if missing == nil, !readings.isEmpty, text.isEmpty { missing = readings.joined() }   // 什麼都查不到：也留著
         guard missing == nil else { return "" }
         if !readings.isEmpty, !text.isEmpty, !PhoneticText.containsPhonetic(text) {
             learnCommitted(readings: readings, text: text)
@@ -341,8 +344,11 @@ final class ZhuyinSession {
     }
 
     func pick(_ index: Int, learn: Bool) -> String {
+        missing = nil
         guard composer.isComposing, isCurrent(index) else { return "" }
         let c = candidates[index]
+        missing = soundWithoutCharacter(c)
+        guard missing == nil else { return "" }   // 少一個音的不送，整串留著
         defer { note("選「\(c.text)」") }
         // 只有「直接送出注音」那一個候選會留下注音符號，其他一律拿掉
         let text = c.kind == .raw ? c.text : PhoneticText.commit(c.text)

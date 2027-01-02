@@ -170,11 +170,36 @@ final class PanelReleaseTests: XCTestCase {
             XCTAssertGreaterThan(vc.shownCandidates.count, 2)
             press("ㄠ")                       // 不等新的候選
             let typed = vc.typedReadings
-            bar.onCandidate?(0)
+            bar.pressCandidate(0)
             XCTAssertEqual(vc.typedReadings, typed, "打好的注音不能被舊的候選吃掉")
             pump(1.5)                          // 背景查好、換成新的候選
-            bar.onCandidate?(0)
+            bar.pressCandidate(0)
             XCTAssertTrue(vc.typedReadings.isEmpty, "新的候選可以選")
+        }
+    }
+
+    /// 字典一時打不開：打的字留著，過一下自己再試，載好就送得出去（以前失敗一次，這個畫面就一直沒有字典）
+    func testDictionaryIsTriedAgainAfterAFailure() throws {
+        KeyboardViewController.forgetSharedEnginesForTest()
+        let empty = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        KeyboardViewController.testResources = empty
+        KeyboardViewController.dictionaryRetry = 0.3
+        defer { KeyboardViewController.testResources = nil; KeyboardViewController.dictionaryRetry = 3; try? FileManager.default.removeItem(at: empty) }
+        let keyboard = HostedKeyboard()
+        try withKeyboard(keyboard) { vc in
+            let grid = try XCTUnwrap(allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first)
+            for c in "ㄋㄧˇㄏㄠˇ" { grid.onKey?(KeySpec(face: .text(""), action: .zhuyin(c))) }
+            pump(1)
+            XCTAssertFalse(vc.dictionaryReady)
+            grid.onKey?(KeySpec(face: .text(""), action: .returnKey))
+            XCTAssertEqual(keyboard.host.text, ""); XCTAssertEqual(vc.typedReadings.count, 2)
+            KeyboardViewController.testResources = try XCTUnwrap(resources())
+            for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
+            XCTAssertTrue(vc.dictionaryReady)
+            for _ in 0..<100 where !vc.candidatesAreCurrent || vc.shownCandidates.isEmpty { pump(0.05) }
+            grid.onKey?(KeySpec(face: .text(""), action: .returnKey))
+            XCTAssertEqual(keyboard.host.text, "你好"); XCTAssertEqual(vc.typedReadings, [])
         }
     }
 
@@ -280,12 +305,7 @@ final class PanelReleaseTests: XCTestCase {
                 XCTAssertEqual(vc.typedReadings.count, 2)
                 XCTAssertFalse(vc.hasLearned(word, "國家"))
                 let bar = try XCTUnwrap(allViews(vc.view).compactMap { $0 as? TopBarView }.first)
-                // 按鈕上的字和現在的候選對不上（剛換掉）：不能送成別的字
-                bar.tappedText = "不是這個"
-                bar.onCandidate?(0)
-                bar.tappedText = nil
-                XCTAssertEqual(keyboard.host.text, ""); XCTAssertEqual(vc.typedReadings.count, 2)
-                bar.onCandidate?(try XCTUnwrap(vc.shownCandidates.firstIndex(of: "國")))
+                bar.pressCandidate(try XCTUnwrap(vc.shownCandidates.firstIndex(of: "國")))
                 XCTAssertEqual(keyboard.host.text, "國")
                 vc.textDidChange(nil)
                 switch how {
@@ -306,7 +326,7 @@ final class PanelReleaseTests: XCTestCase {
                 if let press = press {
                     allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: press))
                 } else {
-                    bar.onCandidate?(try XCTUnwrap(vc.shownCandidates.firstIndex(of: "家")))
+                    bar.pressCandidate(try XCTUnwrap(vc.shownCandidates.firstIndex(of: "家")))
                 }
                 XCTAssertTrue(keyboard.host.text.contains("家"), how + keyboard.host.text)
                 XCTAssertFalse(vc.hasLearned(word, "國家"), how)
@@ -383,7 +403,7 @@ final class PanelReleaseTests: XCTestCase {
             keyboard.host.documentIdentifier = UUID()
             vc.textDidChange(nil)      // 換輸入框也不能出錯
             pump(0.3)
-            XCTAssertFalse(vc.shownCandidates.isEmpty)
+            XCTAssertEqual(vc.typedReadings, [], "沒送出的不跟過去")
         }
     }
 
@@ -391,17 +411,102 @@ final class PanelReleaseTests: XCTestCase {
     func testCandidateThatChangedUnderTheFingerIsNotSent() throws {
         let bar = TopBarView(style: KeyboardSettings.shared.style())
         bar.frame = CGRect(x: 0, y: 0, width: 390, height: 44)
-        var sent: [Int] = []
-        bar.onCandidate = { sent.append($0) }
-        bar.show(.candidates(composition: "ㄋㄧ", items: ["你", "尼"], trailing: .expand))
+        var sent: [AnyHashable?] = [], shown = ["你", "尼"]
+        bar.onCandidateDown = { shown[$0] }
+        bar.onCandidate = { sent.append($1) }
+        bar.show(.candidates(composition: "ㄋㄧ", items: shown, trailing: .expand))
         let first = try XCTUnwrap(allViews(bar).compactMap { $0 as? UIButton }.first { $0.title(for: .normal) == "你" })
         first.sendActions(for: .touchDown)
-        bar.show(.candidates(composition: "ㄋㄧㄠ", items: ["鳥", "尿"], trailing: .expand))
+        shown = ["鳥", "尿"]
+        bar.show(.candidates(composition: "ㄋㄧㄠ", items: shown, trailing: .expand))
         first.sendActions(for: .touchUpInside)
-        XCTAssertEqual(sent, [])
+        XCTAssertEqual(sent, ["你"], "交給鍵盤的是按下去那一刻的，不是放開時的")
         first.sendActions(for: .touchDown)
         first.sendActions(for: .touchUpInside)
-        XCTAssertEqual(sent, [0])
+        XCTAssertEqual(sent, ["你", "鳥"])
+    }
+
+    /// 打好注音、等候選查好
+    private func typeAndWait(_ vc: KeyboardViewController, _ keys: String) {
+        for c in keys { allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: .zhuyin(c))) }
+        for _ in 0..<100 where !vc.candidatesAreCurrent || vc.shownCandidates.isEmpty { pump(0.05) }
+    }
+
+    /// A 有沒送出的字 → 到 B 打一樣的字 → 按住 B 的候選（或按空白、換行、標點）→ 已經切回 A、系統還沒說 → 放開。
+    /// 這一下不能送到任何一欄，也不能學；下一下才送 A 的
+    func testAPressThatCrossesFieldsSendsNothing() throws {
+        KeyboardViewController.testResources = try XCTUnwrap(resources())
+        defer { KeyboardViewController.testResources = nil; KeyboardViewController.forgetParked() }
+        for (how, key, want) in [("點候選", nil, "你好"), ("空白", .space, "你好"), ("換行", .returnKey, "你好"), ("標點", .text("，"), "你好，")] as [(String, KeyAction?, String)] {
+            KeyboardViewController.forgetParked()
+            let keyboard = HostedKeyboard()
+            try withKeyboard(keyboard) { vc in
+                for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
+                let bar = try XCTUnwrap(allViews(vc.view).compactMap { $0 as? TopBarView }.first), host = keyboard.host
+                let word = ["ㄋㄧˇ", "ㄏㄠˇ"], learned = vc.hasLearned(word, "你好")
+                let a = host.documentIdentifier
+                typeAndWait(vc, "ㄋㄧˇㄏㄠˇ")
+                host.documentIdentifier = UUID(); vc.textDidChange(nil)
+                XCTAssertEqual(vc.typedReadings, [], how)
+                typeAndWait(vc, "ㄋㄧˇㄏㄠˇ")
+                XCTAssertEqual(vc.shownCandidates.first, "你好")
+                @MainActor func act(_ whileDown: () -> Void = {}) {
+                    guard let key else { bar.pressCandidate(0, whileDown: whileDown); return }
+                    whileDown()
+                    allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: key))
+                }
+                act { host.documentIdentifier = a }
+                XCTAssertEqual(host.text, "", how)
+                XCTAssertEqual(vc.typedReadings.count, 2, "A 的要完整放回來：" + how)
+                XCTAssertEqual(KeyboardViewController.parkedCount, 1, "B 的收著：" + how)
+                XCTAssertEqual(vc.hasLearned(word, "你好"), learned, how)
+                for _ in 0..<100 where !vc.candidatesAreCurrent || vc.shownCandidates.isEmpty { pump(0.05) }
+                act()
+                XCTAssertEqual(host.text, want, how)
+                XCTAssertEqual(vc.typedReadings, [], how)
+            }
+        }
+    }
+
+    /// 同一欄：按住時候選換了順序、又多一個字一樣但用掉兩個音的，放開時要送原本看到的那一個
+    func testSameWordWithADifferentLengthIsNotMixedUp() throws {
+        KeyboardViewController.testResources = try XCTUnwrap(resources())
+        defer { KeyboardViewController.testResources = nil }
+        let keyboard = HostedKeyboard()
+        try withKeyboard(keyboard) { vc in
+            for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
+            let bar = try XCTUnwrap(allViews(vc.view).compactMap { $0 as? TopBarView }.first)
+            typeAndWait(vc, "ㄋㄧˇㄏㄠˇ")
+            vc.showCandidatesForTest([("你", 1), ("你好", 2)])
+            bar.pressCandidate(0) { vc.showCandidatesForTest([("你", 2), ("你", 1)]) }
+            XCTAssertEqual(keyboard.host.text, "你")
+            XCTAssertEqual(vc.typedReadings, ["ㄏㄠˇ"], "只用掉一個音")
+            // 已經不在了：什麼都不送
+            vc.showCandidatesForTest([("好", 1)])
+            bar.pressCandidate(0) { vc.showCandidatesForTest([("號", 1)]) }
+            XCTAssertEqual(keyboard.host.text, "你"); XCTAssertEqual(vc.typedReadings, ["ㄏㄠˇ"])
+        }
+    }
+
+    /// App 每次都給不一樣的編號：選掉前面一個字，剩下的要留著（系統說的「有變」是自己剛送的字）；
+    /// 別的改變就不確定是不是同一欄，不帶過去
+    func testUnknownFieldKeepsTheRestOnlyAfterItsOwnText() throws {
+        KeyboardViewController.testResources = try XCTUnwrap(resources())
+        defer { KeyboardViewController.testResources = nil; KeyboardViewController.forgetParked() }
+        let keyboard = HostedKeyboard()
+        keyboard.host.changesIdentifier = true
+        try withKeyboard(keyboard) { vc in
+            for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
+            let bar = try XCTUnwrap(allViews(vc.view).compactMap { $0 as? TopBarView }.first)
+            typeAndWait(vc, "ㄋㄧˇㄏㄠˇ")
+            bar.pressCandidate(try XCTUnwrap(vc.shownCandidates.firstIndex(of: "你")))
+            vc.textDidChange(nil)
+            XCTAssertEqual(keyboard.host.text, "你"); XCTAssertEqual(vc.typedReadings, ["ㄏㄠˇ"])
+            keyboard.host.place("別的內容", cursor: 4); vc.textDidChange(nil)
+            XCTAssertEqual(vc.typedReadings, [])
+            vc.textDidChange(nil)
+            XCTAssertEqual(vc.typedReadings, [], "不確定就不放回來"); XCTAssertEqual(keyboard.host.text, "別的內容")
+        }
     }
 
     /// 按著刪除時面板不見了（關掉、切走 App）：要停，不能繼續刪
@@ -538,17 +643,19 @@ final class PanelReleaseTests: XCTestCase {
     func testLongPressOnACandidateThatChangedDoesNothing() throws {
         let bar = TopBarView(style: KeyboardSettings.shared.style())
         bar.frame = CGRect(x: 0, y: 0, width: 390, height: 44)
-        var removed: [String] = []
+        var removed: [AnyHashable?] = [], shown = ["天氣", "天"]
+        bar.onCandidateDown = { shown[$0] }
         bar.onCandidateLongPress = { removed.append($1) }
-        bar.show(.candidates(composition: "ㄊㄧㄢㄑㄧ", items: ["天氣", "天"], trailing: .expand))
+        bar.show(.candidates(composition: "ㄊㄧㄢㄑㄧ", items: shown, trailing: .expand))
         let b = try XCTUnwrap(allViews(bar).compactMap { $0 as? UIButton }.first { $0.title(for: .normal) == "天氣" })
         bar.holdStarted(on: b)
-        bar.show(.candidates(composition: "ㄊㄧㄢㄑㄧㄥ", items: ["天情", "天"], trailing: .expand))
+        shown = ["天情", "天"]
+        bar.show(.candidates(composition: "ㄊㄧㄢㄑㄧㄥ", items: shown, trailing: .expand))
         bar.longPressed(b)
-        XCTAssertEqual(removed, [])
+        XCTAssertEqual(removed, ["天氣"], "交給鍵盤的是按下去那一刻的，已經不在就不會移除")
         bar.holdStarted(on: b)
         bar.longPressed(b)
-        XCTAssertEqual(removed, ["天情"])
+        XCTAssertEqual(removed, ["天氣", "天情"])
     }
 
     /// 過期的手寫辨識不要跑

@@ -107,7 +107,7 @@ final class KeyboardStressTests: XCTestCase {
                 if vc.candidatesAreCurrent { withCandidates += 1 }
                 waits.append((now() - asked) * 1000)
                 switch next(8) {
-                case 0, 1, 2: timed("選字") { all(TopBarView.self, in: vc.view).first?.onCandidate?(0) }
+                case 0, 1, 2: timed("選字") { all(TopBarView.self, in: vc.view).first?.pressCandidate(0) }
                 case 3: timed("換行送出") { press(.returnKey) }
                 case 4: for _ in 0..<6 { timed("刪除") { press(.backspace) }; keys += 1 }
                 case 5: timed("空白") { press(.space) }

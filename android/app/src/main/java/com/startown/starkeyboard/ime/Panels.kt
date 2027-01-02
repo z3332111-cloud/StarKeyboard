@@ -499,6 +499,7 @@ class SettingsPanel(
     private val onCopyTypingLog: () -> Unit,
     private val onLiveSize: () -> Unit = {},
     private val onRestoreBlocked: () -> Unit = {},
+    private val onRestoreDraft: () -> Unit = {},
     private val onDownloadTheme: (String) -> Unit = {},
     private val onShowLearning: () -> Unit = {},
     onBack: () -> Unit,
@@ -1062,6 +1063,7 @@ class SettingsPanel(
         button("📒 看看記住了哪些字") { onShowLearning() }
         button("清除選字學習紀錄") { onResetLearning() }
         button("↩️ 找回移除的詞") { onRestoreBlocked() }
+        button("↩️ 放回沒送出的字") { onRestoreDraft() }
         note("打字時長按不要的詞就能移除，之後不會再出現；按「找回移除的詞」可以全部找回來。")
         if (settings.latestBuild > BuildInfo.current(context)) {
             note("🎉 有新版：打開「糯糯鍵盤」App 下載安裝，直接蓋過去就好")

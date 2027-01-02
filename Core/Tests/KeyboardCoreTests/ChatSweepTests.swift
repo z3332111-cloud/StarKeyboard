@@ -20,6 +20,13 @@ final class ChatSweepTests: XCTestCase {
     func testExternalFile() throws {
         let env = ProcessInfo.processInfo.environment
         guard let file = env["SWEEP_FILE"] else { throw XCTSkip("沒有指定外部句子檔") }
+        // 題數、分類數要剛好：少一題或空檔都不能算過
+        let rows = try String(contentsOfFile: file, encoding: .utf8).split(whereSeparator: \.isNewline).map { $0.split(separator: "\t").map(String.init) }
+        let kinds = Set(rows.compactMap { $0.count > 2 ? $0[2] : nil }).count
+        if rows.isEmpty || env["SWEEP_COUNT"].map({ Int($0) != rows.count }) == true || env["SWEEP_GROUPS"].map({ Int($0) != kinds }) == true {
+            XCTFail("題數或分類數不對：\(rows.count) 句、\(kinds) 類")
+            return
+        }
         for tones in [true, false] { try sweep("external", tones: tones, file: URL(fileURLWithPath: file)) }
     }
 
