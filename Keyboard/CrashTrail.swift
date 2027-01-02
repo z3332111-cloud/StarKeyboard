@@ -28,7 +28,12 @@ enum CrashTrail {
     }
 
     /// 程式已經不用、但還沒還給系統的記憶體：現在就還
-    static func giveBackFreed() { malloc_zone_pressure_relief(nil, 0) }
+    static func giveBackFreed() {
+        malloc_zone_pressure_relief(nil, 0)
+        if let left = afterCleanForTest { remainingForTest = left }
+    }
+    /// 測試用：假裝清完剩這麼多
+    static var afterCleanForTest: Double?
 
     /// 記憶體用在哪：程式資料（正在用／向系統拿了多少）、圖片畫面、被壓縮的。看得出是哪一種一直變多
     static func breakdown() -> String {

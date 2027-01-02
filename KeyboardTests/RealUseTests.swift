@@ -248,7 +248,7 @@ final class RealUseTests: XCTestCase {
         XCTAssertTrue(first.dictionaryReady); XCTAssertTrue(first.holdsPhoto, "平常要看得到照片")
         XCTAssertGreaterThan(SpaceArt.megabytes, 1); XCTAssertGreaterThan(FoxLetterWatercolor.megabytes, 1)
         var old = first
-        for left in [17.0, 24, 39, 55] {
+        for left in [17.0, 24, 39] {
             let full = CrashTrail.footprintMB()
             CrashTrail.remainingForTest = left
             hide(old)
@@ -280,12 +280,10 @@ final class RealUseTests: XCTestCase {
             print("REAL 快滿時打開 \(note) 原本=\(Int(full)) 省記憶體的樣子=\(Int(after)) " + CrashTrail.breakdown())
             XCTAssertLessThan(after, full + 3, "\(note) 沒有降下來")
             press(vc, .backspace); press(vc, .backspace)
-            if left < KeyboardViewController.enoughForLook {
-                pump(4)
-                XCTAssertTrue(KeyboardViewController.lowLoad, "\(note) 還不夠，不能換回來")
-                nothingBig("還不夠")
-                CrashTrail.remainingForTest = 110
-            }
+            pump(4)
+            XCTAssertTrue(KeyboardViewController.lowLoad, "\(note) 還不夠，不能換回來")
+            nothingBig("還不夠")
+            CrashTrail.remainingForTest = 110
             for _ in 0..<24 where !vc.holdsPhoto { pump(0.5) }
             XCTAssertFalse(KeyboardViewController.lowLoad, note)
             XCTAssertTrue(vc.holdsPhoto, "\(note) 夠了要把照片放回來")
@@ -300,6 +298,31 @@ final class RealUseTests: XCTestCase {
         for line in CrashTrail.lastStages.suffix(40) { print("REAL 每一步 \(line)") }
         XCTAssertTrue(CrashTrail.lastStages.contains { $0.contains("背景清完") })
         XCTAssertTrue(CrashTrail.lastStages.contains { $0.contains("系統分類") && $0.contains("資料") }, "明細要有系統分類")
+    }
+
+    /// 還有 55MB、或清一下就夠：一打開就是原本的樣子，不能先變簡單再慢慢換回來（回報過：先是超大的系統字，再來按鍵圖，最後背景）
+    func testOpeningWithEnoughRoomKeepsTheLook() {
+        let first = FullKeyboard()
+        show(first)
+        for _ in 0..<60 where !first.dictionaryReady { pump(0.5) }
+        for _ in 0..<20 where !first.holdsPhoto { pump(0.5) }
+        var old = first
+        defer { CrashTrail.remainingForTest = nil; CrashTrail.afterCleanForTest = nil; hide(old); pump(1) }
+        for (left, after) in [(55.0, 55.0), (17, 60)] {
+            hide(old)
+            CrashTrail.remainingForTest = left
+            CrashTrail.afterCleanForTest = after
+            let start = CACurrentMediaTime()
+            let vc = FullKeyboard()
+            show(vc)
+            let note = "剩 \(Int(left))MB、清完 \(Int(after))MB"
+            XCTAssertFalse(KeyboardViewController.lowLoad, note)
+            for _ in 0..<40 where !vc.holdsPhoto { pump(0.1) }
+            XCTAssertTrue(vc.holdsPhoto, "\(note) 照片要回來")
+            XCTAssertGreaterThan(SpaceArt.megabytes, 1, note)
+            print("REAL 打開到背景出現 \(note) \(Int((CACurrentMediaTime() - start) * 1000))ms")
+            old = vc
+        }
     }
 
     /// 收起後被暫停，「重新開始」的檢查拖到下次打開才輪到：不能在打開的那一刻結束程式

@@ -624,6 +624,7 @@ struct KeyboardStyle {
                                     accent: theme.accent, accentText: theme.accentText, shadow: theme.shadow, decoration: "", isDark: theme.isDark)
         }
         s.fontID = KeyFont.system.rawValue
+        s.fontScale = min(1, fontScale)   // 放大是配合自己的字體調的，系統字照放會超大
         s.keyEffect = KeyEffect.none.rawValue
         s.motion = KeyMotion.none.rawValue
         s.finish = .flat

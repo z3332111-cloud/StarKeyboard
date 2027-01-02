@@ -240,14 +240,17 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     /// 建立畫面、讀任何大東西之前先看還剩多少。以前是邊清邊照常載入，清完之前就可能被系統關掉
     private func checkRoomFirst() {
-        guard CrashTrail.remainingBelow(Self.lowRemainingMB) else { Self.lowLoad = false; return }
+        guard CrashTrail.remainingBelow(Self.enoughForLook) else { Self.lowLoad = false; return }
         guard !Self.lowLoad else { return }   // 載入時剛看過
-        Self.lowLoad = true
         dropPhoto()
         for s in Self.screens.allObjects where s !== self && s.isViewLoaded && !s.viewIsShowing { s.releaseHidden() }
         Self.releaseShared()
         KeyFonts.trim()
         URLCache.shared.removeAllCachedResponses()
+        // 先清再決定：清完就夠的話直接用原本的樣子，不要先變簡單再慢慢換回來
+        CrashTrail.giveBackFreed()
+        guard CrashTrail.remainingBelow(Self.enoughForLook) else { CrashTrail.stage("清一下就夠了"); return }
+        Self.lowLoad = true
         CrashTrail.stage("快滿了，先用省記憶體的樣子")
         cleanThenMeasure()
     }
@@ -259,6 +262,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             Self.lowCleaned = true
             CrashTrail.stage("背景清完")
             Self.noteMemoryDetail("一打開就偏高，清完")
+            // 夠了就馬上換回來，不等每秒看一次的那一輪
+            Self.screens.allObjects.first { $0.viewIsShowing }?.restoreLook()
         }
     }
 
@@ -276,8 +281,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         rebuildKeys()
         refreshTopBar()
         CrashTrail.stage("換回原本的樣子後")
-        // 照片、字表、聲音下一秒再看一次才放
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+        // 照片、字表、聲音等這一輪畫好、再量一次才放
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             guard let self, self.viewIsShowing, !Self.lowLoad, !CrashTrail.remainingBelow(Self.enoughForPhoto) else { return }
             self.loadGlideWords()
             self.prepareKeySound()
