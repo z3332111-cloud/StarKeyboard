@@ -1436,17 +1436,22 @@ final class UserPhraseModel {
 
     /// 讀學習檔。只有「檔案不存在」可以從空的開始；讀不到就鎖住寫入；壞檔先另外留著再看備份
     private func load(from url: URL) -> LoadState {
-        let fm = FileManager.default
         let backup = Self.backupURL(for: url)
-        guard fm.fileExists(atPath: url.path) else {
-            // 主檔不見但備份還在：用備份
-            if let data = try? Data(contentsOf: backup), let snap = Self.decode(data) {
+        let data: Data
+        switch SafeFile.read(url) {
+        case .data(let d): data = d
+        case .unreadable: return .unavailable
+        case .missing:
+            // 主檔不見但備份還在：用備份。備份一時讀不到就等，不能從空的開始（之後備份會被蓋掉）
+            switch SafeFile.read(backup) {
+            case .unreadable: return .unavailable
+            case .missing: return .fresh
+            case .data(let d):
+                guard let snap = Self.decode(d) else { return .fresh }
                 apply(snap)
                 return .restored
             }
-            return .fresh
         }
-        guard let data = try? Data(contentsOf: url) else { return .unavailable }
         if let snap = Self.decode(data) {
             apply(snap)
             // 讀得到的這份就是「上一份好的」：留一份備份（不覆寫成空的）
@@ -1455,10 +1460,9 @@ final class UserPhraseModel {
             }
             return .loaded
         }
-        // 解不開：壞檔改名留著（不刪），再試備份
-        let stamp = Int(Date().timeIntervalSince1970)
-        let damaged = url.deletingPathExtension().appendingPathExtension("damaged-\(stamp).json")
-        try? fm.moveItem(at: url, to: damaged)
+        // 解不開：壞檔改名留著（不刪），再試備份。移不走就先不准寫
+        guard SafeFile.setAside(url) else { return .unavailable }
+        if case .unreadable = SafeFile.read(backup) { return .unavailable }
         if let data = try? Data(contentsOf: backup), let snap = Self.decode(data) {
             apply(snap)
             note("學習紀錄檔壞掉了，已經用備份救回來（壞的那份另外留著）")

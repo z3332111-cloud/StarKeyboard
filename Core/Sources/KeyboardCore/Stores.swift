@@ -15,11 +15,34 @@ enum JSONFile {
     }
 }
 
+/// 讀自己存的檔案，分清楚「真的沒有」和「現在讀不到」。分不清楚時一律當成讀不到，才不會拿空的去蓋掉原本的
+enum SafeFile {
+    enum Contents { case missing, unreadable, data(Data) }
+
+    static func read(_ url: URL) -> Contents {
+        if let data = try? Data(contentsOf: url) { return .data(data) }
+        // 只有系統明確說「沒有這個檔案」才算沒有（fileExists 查不到權限時也會說沒有）
+        let missing: Bool = url.withUnsafeFileSystemRepresentation { path in
+            guard let path = path else { return false }
+            var info = stat()
+            return lstat(path, &info) != 0 && errno == ENOENT
+        }
+        return missing ? .missing : .unreadable
+    }
+
+    /// 壞掉的檔案改名留著（不刪）。移不走回傳 false：這時候不能在原本的位置寫新的
+    static func setAside(_ url: URL) -> Bool {
+        let name = "damaged-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).json"
+        let kept = url.deletingPathExtension().appendingPathExtension(name)
+        return (try? FileManager.default.moveItem(at: url, to: kept)) != nil
+    }
+}
+
 /// 存檔的門：手機鎖定時，受保護的檔案「在，但是讀不到」。
 /// 這時候不能把它當成沒有資料，不然下一次存檔就把原本的蓋掉了。讀不到就先不准寫，讀到、合併好才放行。
 final class GuardedFile {
     let url: URL?
-    /// 檔案在，但是讀不到
+    /// 檔案讀不到（或壞掉的那份移不走）：先不准寫
     private(set) var isLocked = false
 
     /// 測試用：模擬存不進去（空間滿了、剛好又鎖起來）
@@ -30,11 +53,14 @@ final class GuardedFile {
     /// 讀內容。沒有檔案、讀不到、壞掉都回傳 nil；壞掉的那份改名留著，不刪
     func read(_ canRead: (Data) -> Bool) -> Data? {
         isLocked = false
-        guard let url = url, FileManager.default.fileExists(atPath: url.path) else { return nil }
-        guard let data = try? Data(contentsOf: url) else { isLocked = true; return nil }
-        if canRead(data) { return data }
-        let stamp = Int(Date().timeIntervalSince1970)
-        try? FileManager.default.moveItem(at: url, to: url.deletingPathExtension().appendingPathExtension("damaged-\(stamp).json"))
+        guard let url = url else { return nil }
+        switch SafeFile.read(url) {
+        case .missing: break
+        case .unreadable: isLocked = true
+        case .data(let data):
+            if canRead(data) { return data }
+            isLocked = !SafeFile.setAside(url)
+        }
         return nil
     }
 
@@ -506,12 +532,16 @@ final class EmoticonStore {
         if let dir = stickerDirectory {
             let fm = FileManager.default
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            // 解鎖後合併自己的清單：圖檔一時看不到也要留著，不然會只剩圖、清單卻沒有了
+            let own = files.standardizedFileURL.path == dir.standardizedFileURL.path
             let have = Set(next.stickers.map { $0.file })
             for var ref in saved.stickers where !have.contains(ref.file) && !ref.file.contains("/") && BackupArchive.isSafe(ref.file) {
                 let from = files.appendingPathComponent(ref.file)
                 let to = dir.appendingPathComponent(ref.file)
-                guard fm.fileExists(atPath: from.path) else { missing += 1; continue }
-                if !fm.fileExists(atPath: to.path) { try fm.moveItem(at: from, to: to) }
+                if !own {
+                    guard fm.fileExists(atPath: from.path) else { missing += 1; continue }
+                    if !fm.fileExists(atPath: to.path) { try fm.moveItem(at: from, to: to) }
+                }
                 if next.stickers.contains(where: { $0.id == ref.id }) { ref.id = UUID() }
                 if let c = ref.category, !(next.stickerFolders ?? []).contains(c) { ref.category = nil }
                 next.stickers.append(ref)

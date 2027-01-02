@@ -121,4 +121,84 @@ final class LockedFileTests: XCTestCase {
         let kept = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.contains("damaged") }
         XCTAssertEqual(kept.count, 1, "壞掉的那份要留著")
     }
+
+    // MARK: 晏澈複查的三點
+
+    /// 名字已經很長，加上「damaged-…」就超過上限：壞檔改名一定會失敗
+    private var longName: String { String(repeating: "a", count: 225) + ".json" }
+
+    func testDamagedFileThatCannotBeMovedIsNeverOverwritten() throws {
+        let url = dir.appendingPathComponent(longName)
+        let bad = Data("壞掉了，但也許還救得回來".utf8)
+        try bad.write(to: url)
+        let clip = ClipboardStore(fileURL: url)
+        clip.add("新的")
+        XCTAssertEqual(try Data(contentsOf: url), bad, "移不走就不能蓋掉")
+        XCTAssertEqual(clip.items.map { $0.text }, ["新的"], "新的先留在記憶體")
+        let short = ShortcutStore(fileURL: url)
+        short.add(code: "早", phrase: "早安")
+        XCTAssertEqual(try Data(contentsOf: url), bad)
+        let model = UserPhraseModel(fileURL: url)
+        model.record(reading: "ㄗㄠˇ", phrase: "早")
+        XCTAssertEqual(try Data(contentsOf: url), bad, "選字記憶也一樣")
+        XCTAssertEqual(model.loadState, .unavailable)
+    }
+
+    func testTwoDamagedFilesInTheSameSecondAreBothKept() throws {
+        let url = dir.appendingPathComponent("shortcuts.json")
+        for text in ["壞一", "壞二", "壞三"] {
+            try Data(text.utf8).write(to: url)
+            ShortcutStore(fileURL: url).add(code: "早", phrase: "早安")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.contains("damaged") }.count, 3)
+        XCTAssertEqual(ShortcutStore(fileURL: url).items.count, 1)
+    }
+
+    /// 連「檔案在不在」都查不到（不是確定不存在）：不能當成新的開始
+    func testUnknownWhetherTheFileExistsCountsAsLocked() throws {
+        let fm = FileManager.default
+        let home = dir.appendingPathComponent("home"), away = dir.appendingPathComponent("away")
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        let clips = home.appendingPathComponent("clipboard.json"), learned = home.appendingPathComponent("learned.json")
+        ClipboardStore(fileURL: clips).add("原本的")
+        UserPhraseModel(fileURL: learned).record(reading: "ㄗㄠˇ", phrase: "早")
+        try fm.moveItem(at: home, to: away)
+        try fm.createSymbolicLink(at: home, withDestinationURL: home)   // 指向自己的捷徑：查不下去
+        XCTAssertFalse(fm.fileExists(atPath: clips.path))
+        let clip = ClipboardStore(fileURL: clips), model = UserPhraseModel(fileURL: learned)
+        XCTAssertTrue(clip.file.isLocked)
+        XCTAssertEqual(model.loadState, .unavailable)
+        clip.add("新的")
+        try fm.removeItem(at: home)
+        try fm.moveItem(at: away, to: home)
+        clip.add("更新的")
+        XCTAssertEqual(Set(ClipboardStore(fileURL: clips).items.map { $0.text }), ["原本的", "新的", "更新的"])
+    }
+
+    /// 選字記憶：主檔不見、備份在但讀不到時，不能從空的開始（之後備份會被蓋掉）
+    func testLearnedBackupThatCannotBeReadIsWaitedFor() throws {
+        let url = dir.appendingPathComponent("learned.json"), bak = UserPhraseModel.backupURL(for: url)
+        UserPhraseModel(fileURL: url).record(reading: "ㄗㄠˇ", phrase: "早")
+        try FileManager.default.moveItem(at: url, to: bak)
+        let unlock = try lock(bak.lastPathComponent)
+        let model = UserPhraseModel(fileURL: url)
+        XCTAssertEqual(model.loadState, .unavailable)
+        try unlock()
+        XCTAssertTrue(model.retryLoadIfNeeded())
+        XCTAssertEqual(model.loadState, .restored)
+    }
+
+    /// 解鎖合併的是自己的清單：圖檔一時看不到，清單也要留著
+    func testStickerListKeepsEntriesWhoseFileIsNotVisibleYet() throws {
+        let first = EmoticonStore(directory: dir)
+        let a = try XCTUnwrap(first.addSticker(pngData: Data([1]))), b = try XCTUnwrap(first.addSticker(pngData: Data([2])))
+        let unlock = try lock("emoticons.json")
+        let store = EmoticonStore(directory: dir)
+        let picture = try XCTUnwrap(first.stickerURL(a)), hidden = dir.appendingPathComponent("hidden.png")
+        try FileManager.default.moveItem(at: picture, to: hidden)
+        try unlock()
+        store.pushRecent("😀", kind: "emoji")
+        try FileManager.default.moveItem(at: hidden, to: picture)
+        XCTAssertEqual(Set(EmoticonStore(directory: dir).stickers.map { $0.id }), [a.id, b.id])
+    }
 }
