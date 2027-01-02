@@ -383,6 +383,31 @@ final class RealUseTests: XCTestCase {
         XCTAssertGreaterThan(restarts, 0, "收起來不到 1 秒也要清")
     }
 
+    /// 找原因用：記憶體只剩 20MB 時打 ㄋㄧˇ 送出，曾經送出「你好」。每一步都印出注音、候選、輸入框的字
+    func testTraceOneSyllableWhenLow() {
+        KeyboardViewController.forgetParked()
+        CrashTrail.remainingForTest = 20
+        defer { CrashTrail.remainingForTest = nil; KeyboardViewController.forgetParked() }
+        let a = FullKeyboard(), b = FullKeyboard()
+        func say(_ step: String, _ vc: FullKeyboard) {
+            print("REAL 一個音 \(step) 注音=\(vc.typedReadings) 候選=\(vc.shownCandidates.prefix(5)) 是最新的=\(vc.candidatesAreCurrent) 輸入框=「\(vc.host.text)」 收著=\(KeyboardViewController.parkedCount)")
+        }
+        show(a)
+        for _ in 0..<60 where !a.dictionaryReady { pump(0.5) }
+        print("REAL 一個音 打之前記得的字 \(a.learnedForTest.prefix(1500))")
+        pump(3.5); say("第一個畫面", a)
+        hide(a); show(b); pump(4); say("換到第二個畫面", b)
+        for round in 1...4 {
+            b.host.place("", cursor: 0)
+            for c in "ㄋㄧˇ" { press(b, .zhuyin(c)); say("第\(round)輪 按 \(c)", b) }
+            pump(0.5); say("第\(round)輪 等半秒", b)
+            press(b, .returnKey); say("第\(round)輪 剛送出", b)
+            pump(0.5); say("第\(round)輪 送出後半秒", b)
+            XCTAssertEqual(b.host.text, "你", "第 \(round) 輪")
+        }
+        hide(b); pump(0.5)
+    }
+
     /// 收起約半秒又打開、換輸入框時還有沒送出的字、存檔還在進行：不能在畫面出現時結束，字都要在
     func testReopeningAroundTheRestart() {
         KeyboardViewController.forgetParked()

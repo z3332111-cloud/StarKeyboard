@@ -20,6 +20,10 @@ on:
         description: 快速診斷裡「連續用很久」要跑幾分鐘（最多 150）
         type: string
         default: "60"
+      only:
+        description: 快速診斷只跑這幾組（JSON 陣列，一組一台機器）；空白就是全部
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -169,10 +173,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order:
-          - UnsentFieldTests RealUseTests/testReopenQuicklyWhileLoading FirstKeysTests/testNormal RealUseTests/testOpeningWithAlmostNoRoom RealUseTests/testOpeningWithEnoughRoomKeepsTheLook RealUseTests/testAShortHideRestartsWhenStillLow RealUseTests/testReopeningAroundTheRestart RealUseTests/testALateCheckDoesNotRestart RealUseTests/testNeverRestartsWhileAScreenIsShowing RealUseTests/testOpenCloseAndPanels
-          - WalkerTypingTests/testMemoryGrowthIsNotTheKeyboard FirstKeysTests/testSettingsPanelAlone FirstKeysTests/testNormal RealUseTests/testReopenQuicklyWhileLoading RealUseTests/testOpenCloseAndPanels:font RealUseTests/testOpenCloseAndPanels:photo
-          - RealUseTests/testRealUseForALongTime
+        # 一組一台機器
+        order: ${{ fromJSON(inputs.only != '' && inputs.only || '["UnsentFieldTests RealUseTests/testReopenQuicklyWhileLoading FirstKeysTests/testNormal RealUseTests/testOpeningWithAlmostNoRoom RealUseTests/testOpeningWithEnoughRoomKeepsTheLook RealUseTests/testAShortHideRestartsWhenStillLow RealUseTests/testReopeningAroundTheRestart RealUseTests/testALateCheckDoesNotRestart RealUseTests/testNeverRestartsWhileAScreenIsShowing RealUseTests/testOpenCloseAndPanels", "WalkerTypingTests/testMemoryGrowthIsNotTheKeyboard FirstKeysTests/testSettingsPanelAlone FirstKeysTests/testNormal RealUseTests/testReopenQuicklyWhileLoading RealUseTests/testOpenCloseAndPanels:font RealUseTests/testOpenCloseAndPanels:photo", "RealUseTests/testRealUseForALongTime"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: 選用 Xcode 26
