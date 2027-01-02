@@ -26,7 +26,8 @@ permissions:
 
 # 連續推好幾次時，只留最新的那次打包（避免舊的版本後完成、變成「最新版」）；main 和 develop 各排各的
 concurrency:
-  group: build-${{ github.ref_name }}
+  # 快速診斷和完整測試分開排，互不取消
+  group: build-${{ github.ref_name }}${{ inputs.quick && '-quick' || '' }}
   cancel-in-progress: true
 
 # 原始碼倉庫是私人的：Mac 的打包時間每分鐘算 10 分鐘，每月只有 2000 分鐘，所以分兩種：
@@ -218,7 +219,7 @@ jobs:
             echo "RESULT $item exit=$code"; [ $code = 0 ] || bad=1
             for f in /tmp/nuonuo-trace/stall-*.txt; do
               [ -f "$f" ] || continue
-              echo "--- 卡住時停在哪裡 $(basename "$f")"; { grep -A70 "main-thread" "$f" || head -40 "$f"; } | cut -c1-190 | head -75; mv "$f" "$f.${t//\//-}"
+              echo "--- 卡住時停在哪裡 $(basename "$f")"; python3 tools/stall_stack.py "$f"; mv "$f" "$f.${t//\//-}"
             done
           done
           exit $bad
