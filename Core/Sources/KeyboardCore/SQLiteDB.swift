@@ -63,10 +63,19 @@ final class SQLiteDB {
         if WaitTrace.on { WaitTrace.add { $0.queries += 1 } }
         let first = step(sql, args, row: row)
         if first.done { return true }
-        // 已經給出去幾筆的不能重查（會重複）。寫入的、只在記憶體裡的也不重開
-        guard readOnly, reopen(), first.rows == 0 else { return false }
-        return step(sql, args, row: row).done
+        // 重開也沒用的話（檔案真的壞了），1 秒內不再試：一個鍵要查很多次，每次都重開會卡住打字
+        let now = ProcessInfo.processInfo.systemUptime
+        guard readOnly, now >= nextReopen else { return false }
+        reopens += 1
+        nextReopen = now + 1
+        // 已經給出去幾筆的不能重查（會重複）
+        guard reopen(), first.rows == 0, step(sql, args, row: row).done else { return false }
+        nextReopen = 0
+        return true
     }
+    private var nextReopen: TimeInterval = 0
+    /// 重新打開過幾次（測試用）
+    private(set) var reopens = 0
 
     private func step(_ sql: String, _ args: [Value], row: ((OpaquePointer) -> Void)?) -> (done: Bool, rows: Int) {
         // 沒有這張表（舊字典）：重開也不會有，算查完了

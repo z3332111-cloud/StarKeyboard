@@ -36,4 +36,32 @@ final class LostDictionaryTests: XCTestCase {
         XCTAssertEqual(send("ㄋㄧˇ"), "你", "不能只剩學過的「你好」")
         XCTAssertEqual(send("ㄋㄧˇㄏㄠˇ"), "你好")
     }
+
+    /// 檔案真的壞了、重開也沒用：不能每查一次就重開一次，打字會卡住；檔案好了要自己恢復
+    func testDoesNotKeepReopeningABrokenFile() throws {
+        let fm = FileManager.default, dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("words.sqlite")
+        do {
+            let db = try XCTUnwrap(SQLiteDB(path: file.path, readOnly: false))
+            ZhuyinEngine.createSchema(in: db)
+            ZhuyinEngine.insert(into: db, reading: "ㄋㄧˇ", phrase: "你", score: -2)
+        }
+        let good = try Data(contentsOf: file)
+        let db = try XCTUnwrap(SQLiteDB(path: file.path))
+        func count() -> Int { var n = 0; return db.run("SELECT phrase FROM phrases") { _ in n += 1 } ? n : -1 }
+        func overwrite(_ data: Data) throws { let h = try FileHandle(forWritingTo: file); h.write(data); h.closeFile() }
+        XCTAssertEqual(count(), 1)
+        XCTAssertEqual(db.reopens, 0, "平常不會重開")
+        try overwrite(Data(repeating: 0x5A, count: good.count))
+        let began = ProcessInfo.processInfo.systemUptime
+        for _ in 0..<2000 { XCTAssertEqual(count(), -1) }
+        let took = ProcessInfo.processInfo.systemUptime - began
+        XCTAssertLessThanOrEqual(db.reopens, 2 + Int(took), "壞掉時一秒最多重開一次")
+        XCTAssertLessThan(took, 2)
+        try overwrite(good)
+        Thread.sleep(forTimeInterval: 1.1)
+        XCTAssertEqual(count(), 1, "檔案好了要恢復")
+    }
 }
