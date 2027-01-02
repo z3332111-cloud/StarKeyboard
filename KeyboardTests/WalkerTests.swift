@@ -269,6 +269,18 @@ final class WalkerTypingTests: XCTestCase {
         XCTAssertLessThanOrEqual(p(on.ms) - p(off.ms), 5)
     }
 
+    func testLaneHidesWhenTooNarrow() throws {
+        let vc = try open(true)
+        defer { close(vc) }
+        let l = try lane(vc), top = try bar(vc), barHeight = top.frame.height
+        XCTAssertEqual(l.frame.height, 32)
+        vc.view.frame.size.width = 200
+        vc.view.setNeedsLayout(); vc.view.layoutIfNeeded()
+        XCTAssertEqual(l.frame.height, 0)
+        XCTAssertEqual(top.frame.minY, 0)
+        XCTAssertEqual(top.frame.height, barHeight, "選字列高度不變")
+    }
+
     func testLaneLetsTouchesThroughAndGoesAwayWhenMemoryIsLow() throws {
         let vc = try open(true)
         defer { close(vc) }

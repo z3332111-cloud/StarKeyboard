@@ -217,7 +217,9 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     private var catUpdateQueued = false
     /// 走道高度：橫放時螢幕矮、搜尋和改名字時上面有別的東西，就先不放
     private var catLaneHeight: CGFloat {
-        settings.walker?.kind.isReady == true && !isLandscape && folderBoxHeight == 0 && sizeBar == nil ? WalkerArt.size.height : 0
+        let width = viewIfLoaded?.bounds.width ?? 0
+        let wide = width == 0 || width >= 240   // 還沒排版時是 0；太窄就整條收起來，不要擠
+        return settings.walker?.kind.isReady == true && wide && !isLandscape && folderBoxHeight == 0 && sizeBar == nil ? WalkerArt.size.height : 0
     }
     private let contentView = UIView()
     private var grid: KeyboardGridView!
