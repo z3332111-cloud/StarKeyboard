@@ -23,7 +23,7 @@ final class KeyboardStressTests: XCTestCase {
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)
         return Double(t.tv_sec) * 1000 + Double(t.tv_nsec) / 1_000_000
     }
-    private struct Slow { let ms, cpu: Double; let what: String }
+    private struct Slow { let ms: Double; let text: String }
 
     private func percentiles(_ times: [Double]) -> String {
         let s = times.sorted()
@@ -60,61 +60,91 @@ final class KeyboardStressTests: XCTestCase {
         for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }   // 等字典載好
         XCTAssertTrue(vc.dictionaryReady, "正式字典沒有載入")
         XCTAssertGreaterThan(CrashTrail.footprintMB(), 1, "量不到記憶體，這次不能算數")
-        var seed: UInt64 = 20270102
-        func next(_ n: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int((seed >> 33) % UInt64(n)) }
         func press(_ action: KeyAction) { autoreleasepool { all(KeyboardGridView.self, in: vc.view).first?.onKey?(KeySpec(face: .text(""), action: action)) } }
         let words = ["ㄋㄧˇㄏㄠˇ", "ㄨㄛㄇㄣㄑㄩㄔㄈㄢ", "ㄐㄧㄣㄊㄧㄢㄊㄧㄢㄑㄧㄏㄣㄏㄠ", "ㄗㄞˋㄌㄨˋㄕㄤˋ", "ㄅㄨㄧㄠㄊㄞㄨㄢㄕㄨㄟ", "ㄒㄧㄝˋㄒㄧㄝˋㄋㄧˇ", "ㄉㄢˋㄍㄠ", "ㄇㄍㄒ", "ㄎㄜˇㄧˇㄇㄚ˙"]
 
-        // 一、連續打字。每個鍵之間只讓出一點點時間，比真人快很多
+        // 一、連續打字。每個鍵之間只讓出一點點時間，比真人快很多。
+        // 輪流用「沒接上真正輸入框的畫面」和「接上假輸入框的畫面」，同一組按鍵、都從空的暫存開始：
+        // 只有前者卡，就是測試環境造成的；兩個都卡，就是鍵盤自己的問題。最後再跑一次前者，排除先後順序的影響
         let start = CrashTrail.footprintMB()
-        var peak = start, curve: [Double] = [start], times: [Double] = [], waits: [Double] = []
-        var keys = 0, shown = 0, rounds = 0, withCandidates = 0
-        let began = now()
-        var slow: [Slow] = [], byAction: [String: [Double]] = [:]
-        func timed(_ what: String, _ f: () -> Void) {
-            let length = vc.typedReadings.count, t = now(), c = cpu()
-            f()
-            let ms = (now() - t) * 1000
-            times.append(ms)
-            byAction[what, default: []].append(ms)
-            slow.append(Slow(ms: ms, cpu: cpu() - c, what: "\(what) 第\(keys)鍵 \(length)音節 開始後\(Int(t - began))秒"))
-            if slow.count > 200 { slow = Array(slow.sorted { $0.ms > $1.ms }.prefix(8)) }
-        }
-        while keys < 20000, now() - began < 150 {
-            for c in words[next(words.count)] {
-                timed("打字") { press(.zhuyin(c)) }
+        var peak = start, curve: [Double] = [start]
+        var keys = 0, rounds = 0, withCandidates = 0
+        WaitTrace.on = true
+        defer { WaitTrace.on = false }
+        func typing(_ vc: KeyboardViewController, _ label: String, seconds: Double) {
+            var seed: UInt64 = 20270102
+            func next(_ n: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int((seed >> 33) % UInt64(n)) }
+            func press(_ action: KeyAction) { autoreleasepool { all(KeyboardGridView.self, in: vc.view).first?.onKey?(KeySpec(face: .text(""), action: action)) } }
+            var times: [Double] = [], waits: [Double] = [], slow: [Slow] = [], byAction: [String: [Double]] = [:]
+            vc.forgetQueries()
+            let began = now(), firstKey = keys
+            func timed(_ what: String, _ f: () -> Void) {
+                let length = vc.typedReadings.count, t = now(), c = cpu(), w = WaitTrace.totals
+                f()
+                let ms = (now() - t) * 1000, d = WaitTrace.totals - w
+                times.append(ms)
+                byAction[what, default: []].append(ms)
+                slow.append(Slow(ms: ms, text: String(format: "%.0fms＝自己算 %.0f、等佇列 %.0f、佇列裡算 %.0f、等鎖 %.0f，查字典 %d 次；", ms, cpu() - c, d.queueWait, d.queueWork, d.lockWait, d.queries)
+                    + "\(what) \(length)音節 第\(keys - firstKey)鍵 第\(Int(t - began))秒"))
+                if slow.count > 200 { slow = Array(slow.sorted { $0.ms > $1.ms }.prefix(6)) }
+            }
+            while now() - began < seconds {
+                for c in words[next(words.count)] {
+                    timed("打字") { press(.zhuyin(c)) }
+                    keys += 1
+                    pump(0.002)
+                }
+                // 候選字在背景算：最多等 2 秒，照最後打的注音查好了才算
+                rounds += 1
+                let asked = now()
+                while !vc.candidatesAreCurrent, now() - asked < 2 { pump(0.01) }
+                if vc.candidatesAreCurrent { withCandidates += 1 }
+                waits.append((now() - asked) * 1000)
+                switch next(8) {
+                case 0, 1, 2: timed("選字") { all(TopBarView.self, in: vc.view).first?.onCandidate?(0) }
+                case 3: timed("換行送出") { press(.returnKey) }
+                case 4: for _ in 0..<6 { timed("刪除") { press(.backspace) }; keys += 1 }
+                case 5: timed("空白") { press(.space) }
+                case 6: timed("標點") { press(.text("，")) }
+                default: break   // 接著打，組字區越來越長
+                }
                 keys += 1
-                pump(0.002)
+                if keys / 500 >= curve.count { curve.append(CrashTrail.footprintMB()) }
+                peak = max(peak, CrashTrail.footprintMB())
             }
-            // 候選字在背景算：最多等 2 秒，真的有出來才算
-            rounds += 1
-            let asked = now()
-            while vc.candidateCount == 0, now() - asked < 2 { pump(0.01) }
-            if vc.candidateCount > 0 { withCandidates += 1; waits.append((now() - asked) * 1000) }
-            switch next(8) {
-            case 0, 1, 2:
-                shown += 1
-                timed("選字") { all(TopBarView.self, in: vc.view).first?.onCandidate?(0) }
-            case 3: timed("換行送出") { press(.returnKey) }
-            case 4: for _ in 0..<6 { timed("刪除") { press(.backspace) }; keys += 1 }
-            case 5: timed("空白") { press(.space) }
-            case 6: timed("標點") { press(.text("，")) }
-            default: break   // 接著打，組字區越來越長
-            }
-            keys += 1
-            if keys / 2000 >= curve.count { curve.append(CrashTrail.footprintMB()) }
-            peak = max(peak, CrashTrail.footprintMB())
+            func over(_ ms: Double) -> Int { times.filter { $0 > ms }.count }
+            print("STRESS typing \(label) keys=\(keys - firstKey) seconds=\(Int(now() - began)) main " + percentiles(times) + " 超過100/500/1000ms=\(over(100))/\(over(500))/\(over(1000))")
+            print("STRESS typing \(label) candidate_wait " + percentiles(waits))
+            for (what, list) in byAction.sorted(by: { $0.key < $1.key }) { print("STRESS action \(label) \(what) n=\(list.count) " + percentiles(list)) }
+            for (n, x) in slow.sorted(by: { $0.ms > $1.ms }).prefix(6).enumerated() { print("STRESS slowest \(label) \(n + 1)：" + x.text) }
+            press(.returnKey)
         }
+        typing(vc, "A沒接輸入框", seconds: 60)
+        let hosted = HostedKeyboard()
+        autoreleasepool {
+            hosted.loadViewIfNeeded()
+            hosted.view.frame = CGRect(x: 0, y: 100, width: 390, height: 320)
+            hosted.beginAppearanceTransition(true, animated: false)
+            window.addSubview(hosted.view)
+            hosted.endAppearanceTransition()
+            hosted.view.layoutIfNeeded()
+        }
+        for _ in 0..<60 where !hosted.dictionaryReady { pump(0.5) }
+        typing(hosted, "B假輸入框", seconds: 60)
+        XCTAssertFalse(hosted.host.text.isEmpty, "真的有字送進輸入框")
+        autoreleasepool {
+            hosted.beginAppearanceTransition(false, animated: false)
+            hosted.view.removeFromSuperview()
+            hosted.endAppearanceTransition()
+        }
+        typing(vc, "A再一次", seconds: 30)
+        WaitTrace.on = false
         pump(1)
         let typed = CrashTrail.footprintMB()
-        print("STRESS typing keys=\(keys) picks=\(shown) seconds=\(Int(now() - began)) main " + percentiles(times))
-        for (what, list) in byAction.sorted(by: { $0.key < $1.key }) { print("STRESS action \(what) n=\(list.count) " + percentiles(list)) }
-        for x in slow.sorted(by: { $0.ms > $1.ms }).prefix(8) { print(String(format: "STRESS slowest %.0fms（自己在算 %.0fms）", x.ms, x.cpu) + x.what) }
         print("STRESS typing memory start=\(Int(start)) peak=\(Int(peak)) end=\(Int(typed)) curve=\(curve.map { Int($0) }) " + CrashTrail.breakdown())
-        print("STRESS typing rounds=\(rounds) with_candidates=\(withCandidates) candidate_wait " + percentiles(waits))
-        XCTAssertGreaterThan(keys, 2000)
+        print("STRESS typing rounds=\(rounds) with_candidates=\(withCandidates) total_keys=\(keys)")
+        XCTAssertGreaterThan(keys, 2000)   // 三段加起來也是 150 秒
         XCTAssertGreaterThan(Double(withCandidates), Double(rounds) * 0.9, "按鍵沒有真的打出候選字")
-        press(.returnKey)
 
         // 二、狂切面板（表情、貼圖、顏文字、符號、剪貼簿、設定…）
         let panels: [ToolbarItem] = [.emoji, .kaomoji, .symbols, .stickers, .clipboard, .settings]
@@ -274,11 +304,12 @@ final class KeyboardStressTests: XCTestCase {
             XCTAssertEqual(glide, 0, "收起來的畫面不能還拿著滑行字表")
             XCTAssertEqual(photo, 0, "收起來的畫面不能還拿著照片")
             autoreleasepool { screens.removeAll() }
-            // 系統有時晚一點才放：最多等 10 秒，記下等了多久；等完還在就是真的漏了
+            pump(2)
+            XCTAssertEqual(KeyboardViewController.alive, alive, "沒有人用的畫面還活著")
+            // 沒過的話再等最多 10 秒，看是晚放還是真的漏（只是記下來，標準還是上面的 2 秒）
             let released = now()
             while KeyboardViewController.alive > alive, now() - released < 10 { pump(0.1) }
             print(String(format: "STRESS screens %d released=%.1f alive=%d waited=%.1fs", round, CrashTrail.footprintMB(), KeyboardViewController.alive - alive, now() - released))
-            XCTAssertEqual(KeyboardViewController.alive, alive, "沒有人用的畫面還活著")
         }
     }
 }

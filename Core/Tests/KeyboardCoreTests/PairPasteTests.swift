@@ -56,6 +56,24 @@ final class PairPasteTests: XCTestCase {
         XCTAssertEqual(back("「", "」", typedAfter: "今天晚上他跟我說", "今天晚上他跟我說「」", later: 300, document: UUID()), 0)
     }
 
+    /// 移完游標再確認：真的在那組符號裡面才貼
+    func testChecksAgainAfterMovingTheCursor() {
+        let p = PairPaste(open: "「", close: "」", document: doc, before: "他說", after: "。好")
+        func inside(_ before: String?, _ after: String?, selected: String? = nil, document: UUID? = nil) -> Bool {
+            p.isInside(document: document ?? doc, before: before, after: after, selected: selected)
+        }
+        XCTAssertTrue(inside("他說「", "」。好"))
+        XCTAssertFalse(inside("他說「」", "。好"), "系統還沒更新，或根本沒移動")
+        XCTAssertFalse(inside("他說「", "」。好", document: UUID()))
+        XCTAssertFalse(inside("他說「", "」。好", selected: "字"))
+        XCTAssertFalse(inside(nil, "」。好"))
+        XCTAssertFalse(inside("他說「", nil))
+        XCTAssertFalse(inside("別的「", "」。好"))
+        XCTAssertFalse(inside("他說「", "」，別的"))
+        let end = PairPaste(open: "||```", close: "```||", document: doc, before: "", after: "")
+        XCTAssertTrue(end.isInside(document: doc, before: "||```", after: "```||", selected: ""))
+    }
+
     func testOldPairIsForgotten() {
         XCTAssertEqual(back("「", "」", "「」", later: 601), 0)
     }

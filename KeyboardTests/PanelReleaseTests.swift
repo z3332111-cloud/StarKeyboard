@@ -155,9 +155,55 @@ final class PanelReleaseTests: XCTestCase {
             let typed = vc.typedReadings
             bar.onCandidate?(0)
             XCTAssertEqual(vc.typedReadings, typed, "打好的注音不能被舊的候選吃掉")
-            XCTAssertFalse(vc.shownCandidates.isEmpty, "要換成新的候選讓人重選")
+            pump(1.5)                          // 背景查好、換成新的候選
             bar.onCandidate?(0)
-            XCTAssertTrue(vc.typedReadings.isEmpty)
+            XCTAssertTrue(vc.typedReadings.isEmpty, "新的候選可以選")
+        }
+    }
+
+    /// 剛打完字馬上按標點：送出去的要是照新的注音選的字
+    func testPunctuationRightAfterAKeySendsWhatWasTyped() throws {
+        KeyboardViewController.testResources = try XCTUnwrap(resources())
+        defer { KeyboardViewController.testResources = nil }
+        let keyboard = HostedKeyboard()
+        try withKeyboard(keyboard) { vc in
+            for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
+            func press(_ a: KeyAction) { allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: a)) }
+            press(.zhuyin("ㄋ")); press(.zhuyin("ㄧ"))
+            for _ in 0..<100 where !vc.candidatesAreCurrent { pump(0.05) }
+            let old = try XCTUnwrap(vc.shownCandidates.first)
+            press(.zhuyin("ㄠ"))
+            press(.text("，"))
+            XCTAssertTrue(keyboard.host.text.hasSuffix("，"), keyboard.host.text)
+            XCTAssertEqual(keyboard.host.text.count, 2)
+            XCTAssertFalse(keyboard.host.text.hasPrefix(old), "送出了上一拍的「\(old)」")
+        }
+    }
+
+    /// 「貼上」鍵：游標滑到剛打的符號外面，要確認移回裡面了才貼；確認不了就不貼
+    func testPasteGoesInsideTheMarksOnlyWhenConfirmed() throws {
+        let board = UIPasteboard.general, saved = board.string
+        defer { board.string = saved }
+        board.string = "內容"
+        for (lag, refuses, want) in [(0.0, false, "他說「內容」"), (0.08, false, "他說「內容」"), (0.0, true, "他說「」")] {
+            let keyboard = HostedKeyboard()
+            try withKeyboard(keyboard) { vc in
+                let host = keyboard.host
+                host.place("他說", cursor: 2)
+                allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: .text("「」")))
+                XCTAssertEqual(host.text, "他說「」")
+                host.place("他說「」", cursor: 4)      // 手指點到符號外面
+                host.lag = lag
+                host.refusesToMove = refuses
+                allViews(vc.view).compactMap { $0 as? TopBarView }.first?.onPaste?()
+                pump(0.6)
+                XCTAssertEqual(host.text, want, "lag=\(lag) refuses=\(refuses)")
+                if refuses {   // 再按一次：照游標的位置貼
+                    allViews(vc.view).compactMap { $0 as? TopBarView }.first?.onPaste?()
+                    pump(0.3)
+                    XCTAssertEqual(host.text, "他說「」內容")
+                }
+            }
         }
     }
 
@@ -199,52 +245,130 @@ final class PanelReleaseTests: XCTestCase {
         XCTAssertEqual(deletes, n)
     }
 
-    /// 500 張貼圖：只解開看得到的。和以前一次全部解開比
+    /// 第 n 張貼圖的顏色（每張都不一樣，顯示錯圖就看得出來）
+    private func stickerColor(_ n: Int) -> [Int] { [(n % 8) * 32 + 16, (n / 8 % 8) * 32 + 16, (n / 64 % 8) * 32 + 16] }
+    private func stickerPNG(_ n: Int) -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 256, height: 256), format: format).pngData { c in
+            let rgb = stickerColor(n).map { CGFloat($0) / 255 }
+            UIColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1).setFill()
+            c.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
+        }
+    }
+    private func middleColor(_ image: UIImage) -> [Int] {
+        var px = [UInt8](repeating: 0, count: 4)
+        guard let cg = image.cgImage, let ctx = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+        ctx.draw(cg, in: CGRect(x: -cg.width / 2, y: -cg.height / 2, width: cg.width, height: cg.height))
+        return px.prefix(3).map(Int.init)
+    }
+
+    /// 500 張都不一樣的貼圖：只解開看得到的；快速滑動、馬上滑回來、換分類、刪掉之後，每一格都要有圖而且是對的那張
     func testFiveHundredStickersOnlyDecodeWhatIsShown() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = EmoticonStore(directory: dir)
-        let png = UIGraphicsImageRenderer(size: CGSize(width: 512, height: 512), format: { let f = UIGraphicsImageRendererFormat(); f.scale = 1; return f }()).pngData { c in
-            for i in 0..<8 { UIColor(hue: CGFloat(i) / 8, saturation: 0.7, brightness: 0.9, alpha: 1).setFill(); c.fill(CGRect(x: i * 64, y: 0, width: 64, height: 512)) }
-        }
-        for _ in 0..<500 { _ = store.addSticker(pngData: png) }
-        XCTAssertEqual(store.stickers.count, 500)
+        let folder = try store.addStickerFolder("一半")
+        var number: [UUID: Int] = [:]
+        for n in 0..<500 { autoreleasepool { if let r = store.addSticker(pngData: stickerPNG(n), folder: n % 2 == 0 ? folder : nil) { number[r.id] = n } } }
+        XCTAssertEqual(number.count, 500)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
         window.isHidden = false
         defer { window.isHidden = true }
         pump(0.3)
-        let start = CrashTrail.footprintMB()
-        let t = ProcessInfo.processInfo.systemUptime
+        let start = CrashTrail.footprintMB(), t = ProcessInfo.processInfo.systemUptime
         let panel = EmojiPanelView(kind: .stickers, store: store, style: KeyboardSettings.shared.style())
         panel.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
         window.addSubview(panel)
         panel.layoutIfNeeded()
         let open = (ProcessInfo.processInfo.systemUptime - t) * 1000
-        func shown() -> [ChipCell] { allViews(panel).compactMap { $0 as? ChipCell }.filter { $0.hasImage } }
-        for _ in 0..<60 where shown().count < 10 { pump(0.05) }
-        XCTAssertGreaterThan(shown().count, 9, "看得到的貼圖要有圖")
-        let opened = CrashTrail.footprintMB()
-        // 一路滑到底再滑回來
         let list = try XCTUnwrap(allViews(panel).compactMap { $0 as? UICollectionView }.first)
-        var peak = opened
-        for down in [true, false] {
-            let steps = 60
-            for i in 0...steps {
-                let y = max(0, list.contentSize.height - list.bounds.height) * CGFloat(down ? i : steps - i) / CGFloat(steps)
-                list.setContentOffset(CGPoint(x: 0, y: y), animated: false)
-                pump(0.03)
-                peak = max(peak, CrashTrail.footprintMB())
+        var checked = 0, wrong = 0, slowest = 0.0
+        /// 等畫面停下來：每一格都要有圖（最多等 5 秒），而且顏色是那一張的
+        func check(_ what: String) {
+            let from = ProcessInfo.processInfo.systemUptime
+            panel.layoutIfNeeded()
+            while panel.visibleStickers.contains(where: { $0.cell.shownImage == nil }), ProcessInfo.processInfo.systemUptime - from < 5 { pump(0.02) }
+            slowest = max(slowest, ProcessInfo.processInfo.systemUptime - from)
+            XCTAssertGreaterThan(panel.visibleStickers.count, 5, what)
+            for (id, cell) in panel.visibleStickers {
+                checked += 1
+                guard let image = cell.shownImage, let n = number[id] else { wrong += 1; XCTFail("\(what)：有一格是空白的"); continue }
+                if zip(middleColor(image), stickerColor(n)).contains(where: { abs($0 - $1) > 8 }) { wrong += 1; XCTFail("\(what)：第 \(n) 張顯示成別張") }
             }
         }
-        for _ in 0..<60 where shown().count < 10 { pump(0.05) }
-        XCTAssertGreaterThan(shown().count, 9, "滑回來也要有圖")
+        check("剛打開")
+        let opened = CrashTrail.footprintMB()
+        var peak = opened
+        func scroll(to part: CGFloat) { list.setContentOffset(CGPoint(x: 0, y: max(0, list.contentSize.height - list.bounds.height) * part), animated: false) }
+        for down in [true, false] {
+            for i in 0...60 {
+                scroll(to: CGFloat(down ? i : 60 - i) / 60)
+                pump(0.02)
+                peak = max(peak, CrashTrail.footprintMB())
+            }
+            check(down ? "滑到底" : "滑回來")
+        }
+        for i in 0..<10 { scroll(to: i % 2 == 0 ? 1 : 0); pump(0.005) }   // 還沒讀完就馬上滑走又滑回來
+        check("上下快速跳")
+        // 換分類再換回來、刪掉一張
+        let bar = try XCTUnwrap(allViews(panel).compactMap { $0 as? PanelBottomBar }.first)
+        for tab in [1, 0, 1, 0] { bar.onTab?(tab); pump(0.005) }
+        check("換分類")
+        let gone = try XCTUnwrap(panel.visibleStickers.first)
+        store.removeSticker(try XCTUnwrap(store.stickers.first { $0.id == gone.id }))
+        panel.reload()
+        check("刪掉一張")
+        XCTAssertFalse(panel.visibleStickers.contains { $0.id == gone.id })
         let scrolled = CrashTrail.footprintMB()
         panel.removeFromSuperview()
         // 對照：以前的寫法，500 張小圖同時留著
-        let all = autoreleasepool { store.stickers.compactMap { store.stickerURL($0) }.compactMap { UIImage.downsampled(url: $0, maxSide: 180) } }
-        let allBytes = all.compactMap { $0.cgImage }.reduce(0) { $0 + $1.bytesPerRow * $1.height }
-        print(String(format: "PANEL stickers500 start=%.1f open=%.1f scrolled=%.1f peak=%.1f open_time=%.0fms old_way_images=%.1fMB (%d)", start, opened, scrolled, peak, open, Double(allBytes) / 1_048_576, all.count))
+        let bytes = autoreleasepool { store.stickers.compactMap { store.stickerURL($0) }.compactMap { UIImage.downsampled(url: $0, maxSide: 180)?.cgImage }.reduce(0) { $0 + $1.bytesPerRow * $1.height } }
+        print(String(format: "PANEL stickers500 start=%.1f open=%.1f after=%.1f peak=%.1f open_time=%.0fms checked=%d wrong=%d longest_wait=%.2fs old_way_images=%.1fMB",
+                     start, opened, scrolled, peak, open, checked, wrong, slowest, Double(bytes) / 1_048_576))
         XCTAssertLessThan(peak - start, 40)
+    }
+
+    /// 主鍵盤的長按刪除：被面板蓋住、收起來時要停
+    func testHoldingDeleteOnTheKeyboardStopsWhenCovered() throws {
+        try withKeyboard { vc in
+            let grid = try XCTUnwrap(allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first)
+            let old = grid.onKey
+            defer { grid.onKey = old }
+            var fired = 0
+            grid.onKey = { _ in fired += 1 }
+            let key = try XCTUnwrap(allViews(grid).compactMap { $0 as? KeyButton }.first)
+            for cover in [{ self.toggle(.emoji, vc) }, { grid.removeFromSuperview() }] {
+                grid.startRepeat(key)
+                let before = fired
+                pump(0.8)
+                XCTAssertGreaterThan(fired, before)
+                cover()
+                XCTAssertFalse(grid.isRepeating)
+                let n = fired
+                pump(0.4)
+                XCTAssertEqual(fired, n, "蓋住之後還在刪")
+                if vc.panelIsOpen { toggle(.emoji, vc) }
+            }
+        }
+    }
+
+    /// 長按候選移除詞：按住的時候候選換了，不能移除換上來的那個
+    func testLongPressOnACandidateThatChangedDoesNothing() throws {
+        let bar = TopBarView(style: KeyboardSettings.shared.style())
+        bar.frame = CGRect(x: 0, y: 0, width: 390, height: 44)
+        var removed: [String] = []
+        bar.onCandidateLongPress = { removed.append($1) }
+        bar.show(.candidates(composition: "ㄊㄧㄢㄑㄧ", items: ["天氣", "天"], trailing: .expand))
+        let b = try XCTUnwrap(allViews(bar).compactMap { $0 as? UIButton }.first { $0.title(for: .normal) == "天氣" })
+        bar.holdStarted(on: b)
+        bar.show(.candidates(composition: "ㄊㄧㄢㄑㄧㄥ", items: ["天情", "天"], trailing: .expand))
+        bar.longPressed(b)
+        XCTAssertEqual(removed, [])
+        bar.holdStarted(on: b)
+        bar.longPressed(b)
+        XCTAssertEqual(removed, ["天情"])
     }
 
     /// 過期的手寫辨識不要跑

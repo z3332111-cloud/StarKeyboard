@@ -36,4 +36,12 @@ struct PairPaste: Equatable {
               String(after.prefix(Self.window)) == suffix else { return 0 }
         return close.utf16.count
     }
+
+    /// 移完游標之後再確認一次：真的在那組空符號裡面（同一個輸入框、沒有選取、左右剛好是這組符號、再往外的字也對）
+    func isInside(document now: UUID, before: String?, after: String?, selected: String?) -> Bool {
+        guard now == document, (selected ?? "").isEmpty, let before, let after,
+              before.hasSuffix(open), after.hasPrefix(close) else { return false }
+        return String(before.dropLast(open.count).suffix(Self.window)) == prefix
+            && String(after.dropFirst(close.count).prefix(Self.window)) == suffix
+    }
 }

@@ -25,9 +25,12 @@ final class ZhuyinSession {
     private(set) var cursor: Int?
     /// 候選字。換的時候記下是照哪些注音查的：又打了新的鍵之後，舊的候選不能套到新的注音上
     var candidates: [Candidate] = [] {
-        didSet { candidateReadings = composer.readings }
+        didSet { candidateReadings = composer.readings; candidateKeys = composer.keys }
     }
     private var candidateReadings: [String] = []
+    private var candidateKeys: [Character] = []
+    /// 候選是照現在打的注音查的（查完之後沒有再打字或刪字）
+    var isFresh: Bool { candidateKeys == composer.keys }
     var engine: ZhuyinEngine?
 
     /// 第 index 個候選現在還能不能選：它用掉的那幾個音，從查的時候到現在都沒有變
@@ -81,24 +84,33 @@ final class ZhuyinSession {
     struct Lookup {
         let composer: ZhuyinComposer
         let candidates: [Candidate]
+        /// 查的時候打了哪些鍵、游標在哪、前文是什麼
+        var asked: [Character] = []
+        var cursor: Int?
+        var context = ""
     }
 
     /// 查候選字：先看黏在一起的字要不要拆，再查。不動到這個組字區，所以可以在背景算，
     /// 算完再用 apply 放上去（鍵盤打字時和測試走的是同一套規則）
     static func lookup(_ composer: ZhuyinComposer, cursor: Int?, engine: ZhuyinEngine, context: String) -> Lookup {
-        guard !composer.readings.isEmpty else { return Lookup(composer: composer, candidates: []) }
+        guard !composer.readings.isEmpty else { return Lookup(composer: composer, candidates: [], asked: composer.keys, cursor: cursor, context: context) }
         let c = cursor == nil ? resolveGlued(composer, engine: engine, context: context) : composer
         return Lookup(composer: c, candidates: engine.candidates(for: c.readings, before: context).compactMap { candidate in
             let text = PhoneticText.commit(candidate.text)
             guard !text.isEmpty else { return nil }
             return Candidate(text: text, span: candidate.span, kind: candidate.kind, reading: candidate.reading)
-        })
+        }, asked: composer.keys, cursor: cursor, context: context)
     }
 
-    /// 只能放「照現在的組字區查到的」結果；查的期間又打了字就不要放
-    func apply(_ found: Lookup) {
+    /// 只放「照現在的組字區查到的」結果。查的期間又打了字、刪了字、移動了游標就不放（回傳 false），
+    /// 不然過期的拆音會改掉正在打的注音
+    @discardableResult
+    func apply(_ found: Lookup) -> Bool {
+        guard found.asked == composer.keys, found.cursor == cursor else { return false }
         if found.composer.keys != composer.keys { composer = found.composer }
+        lastContext = found.context
         candidates = found.candidates
+        return true
     }
 
     /// 拆開兩個字要多好才拆（log10 分數；大約要通順 10 倍以上）。
@@ -182,6 +194,7 @@ final class ZhuyinSession {
             return .stay
         }
         if composer.isComposing {
+            if !isFresh, engine != nil { refresh(context: lastContext) }
             let unfinished = composer.syllables.contains { $0.open }
             let top = candidates.first
             let covers = top.map {
@@ -197,7 +210,10 @@ final class ZhuyinSession {
     func enter() -> String { commitAll() }
 
     /// 換鍵盤、或必須先把組字區清掉時。整句送出也記進學習。
-    func commitAll() -> String {
+    /// context：游標前面的字。最後一個鍵打完還沒查過候選時，會照它重查一次再送：
+    /// 不能送上一拍的字（打 ㄋㄧ 看到「你」，馬上補 ㄠ 再按標點，要送「鳥」不是「你」）
+    func commitAll(context: String? = nil) -> String {
+        if composer.isComposing, !isFresh, engine != nil { refresh(context: context ?? lastContext) }
         let readings = composer.readings
         let text = committedSentence()
         if !readings.isEmpty, !text.isEmpty, !PhoneticText.containsPhonetic(text) {

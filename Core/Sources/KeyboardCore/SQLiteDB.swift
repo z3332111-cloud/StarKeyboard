@@ -14,7 +14,7 @@ final class SQLiteDB {
     private var db: OpaquePointer?
     private var statements: [String: OpaquePointer] = [:]
     /// 同一個連線不能兩個執行緒同時用（選字在背景、繁簡轉換在畫面上）：一次只讓一個查
-    private let lock = NSRecursiveLock()
+    private let lock = TracedLock()
 
     init?(path: String, readOnly: Bool = true) {
         let flags = readOnly ? SQLITE_OPEN_READONLY : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
@@ -45,6 +45,7 @@ final class SQLiteDB {
     func run(_ sql: String, _ args: [Value] = [], row: ((OpaquePointer) -> Void)? = nil) {
         lock.lock()
         defer { lock.unlock() }
+        if WaitTrace.on { WaitTrace.add { $0.queries += 1 } }
         guard let stmt = prepare(sql) else { return }
         defer {
             sqlite3_reset(stmt)

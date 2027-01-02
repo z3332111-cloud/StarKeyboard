@@ -14,7 +14,7 @@ private final class KeyboardInputView: UIInputView, UIInputViewAudioFeedback {
     }
 }
 
-final class KeyboardViewController: UIInputViewController {
+class KeyboardViewController: UIInputViewController {   // 不是 final：測試要換成假的輸入框
     private enum Metrics {
         static let barHeight: CGFloat = 64
     }
@@ -240,6 +240,9 @@ final class KeyboardViewController: UIInputViewController {
     var panelIsOpen: Bool { panelView != nil }
     var openPanelView: UIView? { panelView }
     var typedReadings: [String] { composer.readings }
+    /// 畫面上的候選是照最後打的注音查的（不是上一拍的）
+    var candidatesAreCurrent: Bool { !candidates.isEmpty && zhuyin.isFresh }
+    func forgetQueries() { engine?.trimCaches() }
     func showClipboardTransfer() { clipboardTransfer.show() }
     var shownCandidates: [String] { candidates.map { $0.text } }
     /// 所有還活著的鍵盤畫面（不會讓它們多活）。當掉紀錄看過 iOS 留著 6 個、158MB：
@@ -1100,6 +1103,8 @@ final class KeyboardViewController: UIInputViewController {
             if self.mode == .zhuyin, self.pinyinBuffer.isEmpty, self.kanaBuffer.isEmpty, self.composer.isComposing {
                 self.zhuyin.moveCursor(steps)
                 self.refreshTopBar()
+                // 還在查的是游標移動前的：作廢重查
+                self.scheduleCandidateRefresh()
                 return
             }
             guard !self.isComposing else { return }
@@ -1134,7 +1139,7 @@ final class KeyboardViewController: UIInputViewController {
             self?.feedback()
             self?.selectCandidate(at: i, learn: true)
         }
-        topBar.onCandidateLongPress = { [weak self] i in self?.removeCandidate(at: i) }
+        topBar.onCandidateLongPress = { [weak self] i, text in self?.removeCandidate(at: i, text: text) }
         topBar.candidateFontSize = CGFloat(CandidateBarMetrics.fontSize(barHeight: settings.candidateBarHeight))
         topBar.onHeightDrag = { [weak self] dy in
             guard let self = self else { return }
@@ -1342,7 +1347,7 @@ final class KeyboardViewController: UIInputViewController {
         guard mode == .english, editorText == nil, settings.autocorrect else { return false }
         let word = currentWord
         guard let fix = autocorrection(for: word) else { return false }
-        for _ in word { textDocumentProxy.deleteBackward() }
+        for _ in word { deleteDirectly() }
         insertDirectly(fix)
         lastAutocorrect = (word, fix)
         return true
@@ -1351,7 +1356,7 @@ final class KeyboardViewController: UIInputViewController {
     private func revertAutocorrect(_ ac: (original: String, corrected: String)) -> Bool {
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         guard let last = before.last, !last.isLetter, before.dropLast().hasSuffix(ac.corrected) else { return false }
-        for _ in 0...ac.corrected.count { textDocumentProxy.deleteBackward() }
+        for _ in 0...ac.corrected.count { deleteDirectly() }
         insertDirectly(last == " " ? ac.original : ac.original + String(last))
         UITextChecker.learnWord(ac.original)
         clearSuggestions()
@@ -1425,7 +1430,7 @@ final class KeyboardViewController: UIInputViewController {
         guard !isComposing, editorText == nil else { backspace(); return }
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         guard !before.isEmpty else { backspace(); return }
-        for _ in 0..<DeleteChunk.length(before) { textDocumentProxy.deleteBackward() }
+        for _ in 0..<DeleteChunk.length(before) { deleteDirectly() }
     }
 
     private func backspace() {
@@ -1602,6 +1607,12 @@ final class KeyboardViewController: UIInputViewController {
         Self.lastPair = nil
     }
 
+    /// 刪文章的字都走這裡：刪過字，剛打的那組空符號就不算數了
+    private func deleteDirectly() {
+        textDocumentProxy.deleteBackward()
+        Self.lastPair = nil
+    }
+
     private func output(_ s: String) {
         guard !s.isEmpty else { return }
         if editorText != nil && editorResult == nil {
@@ -1633,7 +1644,7 @@ final class KeyboardViewController: UIInputViewController {
             refreshTopBar()
             return
         }
-        textDocumentProxy.deleteBackward()
+        deleteDirectly()
         updateCatSoon()
     }
 
@@ -1678,6 +1689,19 @@ final class KeyboardViewController: UIInputViewController {
     private let candidateTicket = CandidateTicket()
 
     /// 換新一拍：舊的背景計算全部作廢
+    /// 在選字佇列上做完才回來（排在已經開始的查詢後面）
+    private func onCandidateQueue<T>(_ body: () -> T) -> T {
+        guard WaitTrace.on else { return candidateQueue.sync(execute: body) }
+        let asked = WaitTrace.now()
+        return candidateQueue.sync {
+            let begun = WaitTrace.now()
+            let out = body()
+            let done = WaitTrace.now()
+            WaitTrace.add { $0.queueWait += begun - asked; $0.queueWork += done - begun }
+            return out
+        }
+    }
+
     private func nextCandidateGeneration() -> Int {
         candidateGeneration = candidateTicket.issue()
         return candidateGeneration
@@ -1719,7 +1743,7 @@ final class KeyboardViewController: UIInputViewController {
             // 已經有更新的一拍：這筆不用算了（快速打字時不會排一長串，按送出也不用等）
             guard ticket.isCurrent(generation) else { return }
             let found = engine.map { ZhuyinSession.lookup(composer, cursor: cursor, engine: $0, context: context) }
-                ?? ZhuyinSession.Lookup(composer: composer, candidates: [])   // 字典還沒載好：還是可以直接送注音
+                ?? ZhuyinSession.Lookup(composer: composer, candidates: [], asked: composer.keys, cursor: cursor, context: context)   // 字典還沒載好：還是可以直接送注音
             DispatchQueue.main.async {
                 // 號碼一樣：查的期間沒有再打字，結果才能放上去
                 guard let self = self, generation == self.candidateGeneration else { return }
@@ -1734,7 +1758,10 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         if !composer.readings.isEmpty {
-            zhuyin.apply(found)
+            guard zhuyin.apply(found) else {   // 查的期間組字區變了：照現在的重查
+                scheduleCandidateRefresh()
+                return
+            }
             candidates = withRawZhuyin(withShortcuts(zhuyin.candidates).filter { !PhoneticText.containsPhonetic($0.text) && !$0.text.isEmpty })
         } else {
             candidates = []
@@ -1755,7 +1782,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         let composer = self.composer, cursor = zhuyin.cursor
         let context = settings.associations ? (editorText ?? textDocumentProxy.documentContextBeforeInput ?? "") : ""
-        let found = candidateQueue.sync { ZhuyinSession.lookup(composer, cursor: cursor, engine: engine, context: context) }
+        let found = onCandidateQueue { ZhuyinSession.lookup(composer, cursor: cursor, engine: engine, context: context) }
         guard generation == candidateGeneration else { return }
         applyZhuyinCandidates(found)
     }
@@ -1833,14 +1860,15 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     /// 長按候選字：這個詞不要了，之後不再出現（⚙ 可以找回來）
-    private func removeCandidate(at i: Int) {
+    /// text：手指按住的那個詞。按住的時候候選換了，就不能移除換上來的那個
+    private func removeCandidate(at i: Int, text: String) {
         guard composer.isComposing, pinyinBuffer.isEmpty, kanaBuffer.isEmpty, editorResult == nil,
-              i < candidates.count, let engine = engine else { return }
+              i < candidates.count, candidates[i].text == text, let engine = engine else { return }
         let c = candidates[i]
         guard c.kind == .phrase else { return }
         guard c.text.count >= 2 else { toast("單字不能移除，只能移除詞"); return }
         _ = nextCandidateGeneration()
-        candidateQueue.sync {}
+        onCandidateQueue {}
         engine.block(phrase: c.text)
         feedback()
         toast("已移除「\(c.text)」，之後不會再出現\n要找回來：⚙ › 其他 ›「找回移除的詞」")
@@ -1922,11 +1950,12 @@ final class KeyboardViewController: UIInputViewController {
             // 剛打了新的鍵、畫面上還是上一拍的候選：這個字用的注音已經變了就不送，換成新的候選讓人重選
             guard zhuyin.isCurrent(i) else {
                 CrashTrail.mark("點到過期的候選，沒送出")
-                updateCandidatesNow()
+                toast("選字更新中，再點一次")
+                scheduleCandidateRefresh()
                 return
             }
             _ = nextCandidateGeneration()
-            candidateQueue.sync {}
+            onCandidateQueue {}
             let text = zhuyin.pick(i, learn: learn)
             if !text.isEmpty { output(text) }
             candidates = zhuyin.candidates
@@ -1951,7 +1980,7 @@ final class KeyboardViewController: UIInputViewController {
             // 滑行輸入認錯了：換成點的那個字
             let choice = suggestions[i]
             if let last = lastGlide, choice != last, textDocumentProxy.documentContextBeforeInput?.hasSuffix(last) == true {
-                for _ in last { textDocumentProxy.deleteBackward() }
+                for _ in last { deleteDirectly() }
                 insertDirectly(choice)
                 lastGlide = choice
             }
@@ -1961,7 +1990,7 @@ final class KeyboardViewController: UIInputViewController {
             let word = currentWord
             let choice = suggestions[i]
             if choice != word {
-                for _ in word { textDocumentProxy.deleteBackward() }
+                for _ in word { deleteDirectly() }
                 insertDirectly(choice)
             }
             insertDirectly(" ")
@@ -2043,8 +2072,8 @@ final class KeyboardViewController: UIInputViewController {
             kanaBuffer = ""
         } else {
             _ = nextCandidateGeneration()
-            candidateQueue.sync {}
-            text = zhuyin.commitAll()
+            onCandidateQueue {}
+            text = zhuyin.commitAll(context: settings.associations ? (editorText ?? textDocumentProxy.documentContextBeforeInput ?? "") : "")
             candidates = []
         }
         candidates = []
@@ -2503,11 +2532,39 @@ final class KeyboardViewController: UIInputViewController {
             // 剛打的空符號，游標滑到外面了：退回裡面再貼。只移游標、不刪字，最壞也只是貼在外面
             let back = pair.stepsBack(document: proxy.documentIdentifier, before: proxy.documentContextBeforeInput ?? "",
                                       after: proxy.documentContextAfterInput ?? "", selected: proxy.selectedText)
-            if back > 0 { proxy.adjustTextPosition(byCharacterOffset: -back) }
+            if back > 0 {
+                proxy.adjustTextPosition(byCharacterOffset: -back)
+                pasteInside(pair, s, tries: 8)
+                return
+            }
         }
+        finishPaste(s)
+    }
+
+    private func finishPaste(_ s: String) {
         output(s)
         UserDefaults.standard.set(Date(), forKey: "pasteSeenAt")
         refreshTopBar()
+    }
+
+    /// 游標已經往符號裡面移了一次：系統晚一點才會回報新的位置，確認真的在裡面才貼（最多等約 0.25 秒）。
+    /// 一直確認不了就不貼也不再移，請人再按一次；那時就照游標的位置貼
+    private func pasteInside(_ pair: PairPaste, _ s: String, tries: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+            guard let self = self, self.viewIsShowing else { return }
+            let proxy = self.textDocumentProxy
+            let untouched = self.editorText == nil && Self.lastPair == pair   // 等的時候沒有再打字
+            if untouched, pair.isInside(document: proxy.documentIdentifier, before: proxy.documentContextBeforeInput,
+                             after: proxy.documentContextAfterInput, selected: proxy.selectedText) {
+                self.finishPaste(s)
+            } else if untouched, tries > 1, proxy.documentIdentifier == pair.document {
+                self.pasteInside(pair, s, tries: tries - 1)
+            } else {
+                Self.lastPair = nil
+                CrashTrail.mark("貼上：確認不了游標位置")
+                self.toast("不確定游標的位置，還沒貼\n再按一次就貼在游標這裡")
+            }
+        }
     }
 
     private func captureClipboard() {
@@ -2700,7 +2757,7 @@ final class KeyboardViewController: UIInputViewController {
         if !after.isEmpty { textDocumentProxy.adjustTextPosition(byCharacterOffset: after.count) }
         var guardCount = 0
         while let before = textDocumentProxy.documentContextBeforeInput, !before.isEmpty, guardCount < 5000 {
-            for _ in 0..<before.count { textDocumentProxy.deleteBackward() }
+            for _ in 0..<before.count { deleteDirectly() }
             guardCount += before.count
         }
         insertDirectly(text)

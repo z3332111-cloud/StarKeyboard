@@ -353,6 +353,8 @@ final class EmojiPanelView: UIView {
         grid.scrollToTop()
     }
 
+    var visibleStickers: [(id: UUID, cell: ChipCell)] { grid.visibleImages }
+
     /// 記憶體不夠時：放掉沒在畫面上的貼圖小圖（滑到再讀），面板不關
     func trimImages() {
         images.removeAllObjects()

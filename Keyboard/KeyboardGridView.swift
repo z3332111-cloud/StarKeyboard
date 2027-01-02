@@ -1409,13 +1409,14 @@ final class KeyboardGridView: UIView {
     }
 
     /// 長按刪除：先一個字一個字刪，按超過大約 1 秒（12 個字）就改成一次刪一段（像 iPhone 原本的鍵盤）
-    private func startRepeat(_ key: KeyButton) {
+    func startRepeat(_ key: KeyButton) {
         stopRepeat()
-        repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
-            guard let self = self else { return }
+        repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self, weak key] _ in
+            guard let self = self, self.canRepeat else { return }
             var ticks = 0
-            self.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
-                guard let self = self else { return }
+            self.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self, weak key] timer in
+                // 鍵盤被面板蓋住、收起來、或按鍵換掉了：不會收到「放開」，自己停
+                guard let self = self, let key = key, key.superview != nil, self.canRepeat else { timer.invalidate(); return }
                 ticks += 1
                 if ticks <= 12 {
                     self.fire(key)
@@ -1426,6 +1427,13 @@ final class KeyboardGridView: UIView {
                 }
             }
         }
+    }
+
+    private var canRepeat: Bool { window != nil && !isHidden }
+    var isRepeating: Bool { repeatTimer?.isValid == true }
+
+    override var isHidden: Bool {
+        didSet { if isHidden { stopRepeat() } }
     }
 
     private func stopRepeat() {

@@ -276,4 +276,68 @@ extension StressTests {
         XCTAssertEqual(s.pick(0, learn: true), first)
         XCTAssertEqual(s.composer.readings.count, 1)
     }
+
+    private func session(learned: [(String, String)] = []) throws -> ZhuyinSession {
+        guard let path = Self.dictionary(), let db = SQLiteDB(path: path) else { throw XCTSkip("沒有 zhuyin.sqlite") }
+        let model = UserPhraseModel(fileURL: nil), s = ZhuyinSession()
+        for (r, p) in learned { model.record(reading: r, phrase: p, chosen: true) }
+        let e = ZhuyinEngine(db: db, userModel: model)
+        s.engine = e
+        s.composer.validPrefixes = e.syllablePrefixes()
+        s.composer.validSyllables = e.completeSyllables()
+        return s
+    }
+
+    private func learned(_ s: ZhuyinSession) throws -> NSDictionary {
+        let data = try XCTUnwrap(s.engine).backupLearning().data
+        return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? NSDictionary)
+    }
+
+    /// 最後一個鍵打完還沒查候選就送出（標點、貼上、換語言）：要送照新的注音選的字，學到的也要一樣
+    func testSendingRightAfterAKeyUsesWhatWasTyped() throws {
+        for (shown, more) in [("ㄋㄧ", "ㄠ"), ("ㄋㄧ", "ˋ"), ("ㄅㄨㄧㄠㄊㄞㄨㄢㄕㄨ", "ㄟˇ"), ("ㄉㄢˋㄍ", "ㄠ"), ("ㄓㄣㄉㄜㄕㄨ", "ㄎㄜ")] {
+            let quick = try session(), slow = try session()
+            for c in shown { _ = quick.type(c); _ = slow.type(c) }
+            quick.refresh(context: "")
+            let old = quick.candidates.first?.text
+            for c in more { _ = quick.type(c); _ = slow.type(c) }
+            slow.refresh(context: "")
+            let want = slow.commitAll(), got = quick.commitAll(context: "")
+            XCTAssertEqual(got, want, "\(shown)＋\(more)")
+            if more == "ㄠ", shown == "ㄋㄧ" { XCTAssertNotEqual(got, old) }
+            XCTAssertEqual(try learned(quick), try learned(slow), "學到的要一樣")
+        }
+    }
+
+    /// 背景查詢還沒回來就又打字、刪字、移動游標：過期的結果不能改到正在打的注音；最後的候選、送出、學到的都和同步查一樣
+    func testLateLookupNeverTouchesNewerTyping() throws {
+        let live = try session(), plain = try session(), e = try XCTUnwrap(live.engine)
+        func look(_ context: String = "") -> ZhuyinSession.Lookup { ZhuyinSession.lookup(live.composer, cursor: live.cursor, engine: e, context: context) }
+        func both(_ f: (ZhuyinSession) -> Void) { f(live); f(plain) }
+        var rejected = 0
+        let edits: [(String, (ZhuyinSession) -> Void)] = [
+            ("再打", { _ = $0.type("ㄋ") }), ("刪掉", { _ = $0.backspace() }), ("游標進去", { _ = $0.moveCursor(-3) }),
+            ("中間插", { _ = $0.type("ˋ") }), ("中間刪", { _ = $0.backspace() }), ("游標回來", { _ = $0.moveCursor(99) }),
+        ]
+        both { s in for c in "ㄓㄣㄉㄜㄕㄨㄎㄜㄋㄞㄏㄜ" { _ = s.type(c) } }
+        for (what, edit) in edits {
+            let late = look()                // 查的時候是舊的
+            both(edit)
+            let keys = live.composer.keys, cursor = live.cursor
+            XCTAssertFalse(live.apply(late), what)
+            XCTAssertEqual(live.composer.keys, keys, what)
+            XCTAssertEqual(live.cursor, cursor, what)
+            rejected += 1
+            XCTAssertTrue(live.apply(look("他說")), what)
+            plain.refresh(context: "他說")
+            XCTAssertEqual(live.composer.keys, plain.composer.keys, what)
+            XCTAssertEqual(live.candidates, plain.candidates, what)
+        }
+        XCTAssertEqual(rejected, edits.count)
+        XCTAssertEqual(live.pick(1, learn: true), plain.pick(1, learn: true))
+        XCTAssertTrue(live.apply(look("他說")))
+        plain.refresh(context: "他說")
+        XCTAssertEqual(live.commitAll(), plain.commitAll())
+        XCTAssertEqual(try learned(live), try learned(plain))
+    }
 }

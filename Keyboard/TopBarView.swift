@@ -54,7 +54,7 @@ final class TopBarView: UIView {
     var onToolbar: ((ToolbarItem) -> Void)?
     var onCandidate: ((Int) -> Void)?
     /// 長按候選字：移除不要的詞
-    var onCandidateLongPress: ((Int) -> Void)?
+    var onCandidateLongPress: ((Int, String) -> Void)?
     /// 選字列變高時字也變大。
     var candidateFontSize: CGFloat = 24
     var onHeightDrag: ((CGFloat) -> Void)?
@@ -246,6 +246,7 @@ final class TopBarView: UIView {
     }
 
     private var pressedCandidate: String?
+    fileprivate var heldCandidate: String?
 
     private func rebuildCandidates(_ items: [String]) {
         let changed = candidateButtons.map { $0.title(for: .normal) ?? "" } != items
@@ -266,8 +267,10 @@ final class TopBarView: UIView {
                 guard pressed == nil || pressed == b?.title(for: .normal) else { return }
                 self.onCandidate?(i)
             }, for: .touchUpInside)
+            b.addAction(UIAction { [weak self] _ in self?.pressedCandidate = nil }, for: [.touchCancel, .touchUpOutside])
             let hold = UILongPressGestureRecognizer(target: self, action: #selector(candidateHeld(_:)))
             hold.minimumPressDuration = 0.6
+            hold.delegate = self
             b.addGestureRecognizer(hold)
             candidateScroll.addSubview(b)
             candidateButtons.append(b)
@@ -671,6 +674,24 @@ final class ChipGridView: UIView, UICollectionViewDataSource, UICollectionViewDe
         return cell
     }
 
+    /// 滑走的格子放掉圖；滑回來、系統直接拿舊格子出來用時再讀一次
+    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        if !collectionView.visibleCells.contains(cell) { (cell as? ChipCell)?.releaseImage() }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        (cell as? ChipCell)?.loadIfNeeded()
+    }
+
+    /// 測試用：看得到的格子，和它應該是哪一張圖
+    var visibleImages: [(id: UUID, cell: ChipCell)] {
+        collectionView.indexPathsForVisibleItems.compactMap { ip in
+            guard case .image(let id)? = items.indices.contains(ip.item) ? items[ip.item] : nil,
+                  let cell = collectionView.cellForItem(at: ip) as? ChipCell else { return nil }
+            return (id, cell)
+        }
+    }
+
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: false)
         let i = indexPath.item
@@ -707,15 +728,44 @@ final class ChipCell: UICollectionViewCell {
     private let label = UILabel()
     private let imageView = UIImageView()
     private let badge = UILabel()
-    private var shown: UUID?
+    /// 這格應該放哪一張圖
+    private var wanted: UUID?
+    private var loadImage: ((UUID, @escaping (UIImage?) -> Void) -> DispatchWorkItem?)?
     private var loading: DispatchWorkItem?
-    var hasImage: Bool { imageView.image != nil }
+    /// 第幾次要圖：舊的那次晚回來就不理它（同一張圖滑走又滑回來也分得出來）
+    private var request = 0
+    private var waiting = false
+    var shownImage: UIImage? { imageView.image }
 
-    private func dropImage() {
+    func loadIfNeeded() {
+        guard let id = wanted, imageView.image == nil, !waiting, let loadImage = loadImage else { return }
+        request += 1
+        waiting = true
+        let mine = request
+        let work = loadImage(id) { [weak self] img in
+            guard let self = self, self.request == mine else { return }
+            self.waiting = false
+            self.loading = nil
+            self.imageView.image = img
+            self.label.isHidden = img != nil
+            if img == nil { self.label.text = "⚠️" }   // 讀不到的圖：看得出來是什麼狀況，不要一片空白
+        }
+        if waiting { loading = work }
+    }
+
+    /// 放掉圖（還知道自己該放哪一張，要用時再讀）
+    func releaseImage() {
+        request += 1
         loading?.cancel()
         loading = nil
-        shown = nil
+        waiting = false
         imageView.image = nil
+    }
+
+    private func dropImage() {
+        releaseImage()
+        wanted = nil
+        loadImage = nil
     }
 
     override func prepareForReuse() {
@@ -760,12 +810,9 @@ final class ChipCell: UICollectionViewCell {
         case .image(let id):
             label.isHidden = true
             imageView.isHidden = false
-            shown = id
-            loading = loadImage?(id) { [weak self] img in
-                guard let self = self, self.shown == id else { return }
-                self.loading = nil
-                self.imageView.image = img
-            }
+            wanted = id
+            self.loadImage = loadImage
+            loadIfNeeded()
             contentView.backgroundColor = t.key.withAlphaComponent(style.keyAlpha * 0.6)
         case .add:
             label.text = "＋"
@@ -788,9 +835,23 @@ final class ChipCell: UICollectionViewCell {
     }
 }
 
-extension TopBarView {
-    @objc fileprivate func candidateHeld(_ g: UILongPressGestureRecognizer) {
-        guard g.state == .began, let b = g.view else { return }
-        onCandidateLongPress?(b.tag)
+extension TopBarView: UIGestureRecognizerDelegate {
+    /// 手指剛碰到：記住按住的是哪個詞
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        heldCandidate = (g.view as? UIButton)?.title(for: .normal)
+        return true
     }
+
+    @objc fileprivate func candidateHeld(_ g: UILongPressGestureRecognizer) {
+        guard g.state == .began, let b = g.view as? UIButton else { return }
+        longPressed(b)
+    }
+
+    /// 按滿時間了。按住的期間候選換了就不算，不然會移除到別的詞
+    func longPressed(_ b: UIButton) {
+        guard let text = heldCandidate, text == b.title(for: .normal) else { return }
+        onCandidateLongPress?(b.tag, text)
+    }
+
+    func holdStarted(on b: UIButton) { heldCandidate = b.title(for: .normal) }
 }

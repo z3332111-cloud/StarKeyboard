@@ -90,7 +90,7 @@ final class ZhuyinEngine {
     static let loneSplitRange: Double = 1.5
     let userModel: UserPhraseModel
     /// 選字可能在背景跑，和主執行緒的學習、送出共用同一把鎖。
-    private let queryLock = NSRecursiveLock()
+    private let queryLock = TracedLock()
 
     init(db: SQLiteDB, userModel: UserPhraseModel, column: String = "reading", sharedIndex: PhraseIndex? = nil) {
         // 建索引只發生在鍵盤打開時（或測試建立引擎時），不發生在每個按鍵。
