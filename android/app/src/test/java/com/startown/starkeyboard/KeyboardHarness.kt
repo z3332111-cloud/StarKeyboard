@@ -1,0 +1,208 @@
+package com.startown.starkeyboard
+
+import android.inputmethodservice.InputMethodService
+import android.database.sqlite.SQLiteDatabase
+import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.widget.TextView
+import com.startown.starkeyboard.core.*
+import com.startown.starkeyboard.ime.*
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.File
+
+/** 在電腦上把整個鍵盤跑起來：按鍵、點候選、換輸入框都走真的程式，只有輸入框是假的 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = android.app.Application::class)
+abstract class KeyboardHarness {
+    protected val app get() = RuntimeEnvironment.getApplication()
+    protected lateinit var ime: StarKeyboardService
+    protected lateinit var view: View
+    protected var field = Field()
+
+    /** 假的輸入框 */
+    protected inner class Field : BaseInputConnection(View(RuntimeEnvironment.getApplication()), true) {
+        /** App 不收字了（輸入框關掉、換頁） */
+        var gone = false
+        override fun commitText(text: CharSequence?, pos: Int) = if (gone) false else super.commitText(text, pos)
+        /** 輸入框裡全部的字，包括還在組的 */
+        val text: String get() = editable?.toString() ?: ""
+        /** 已經送出的字 */
+        val sent: String get() {
+            val e = editable ?: return ""
+            val a = getComposingSpanStart(e)
+            val b = getComposingSpanEnd(e)
+            return if (a < 0 || b < a) e.toString() else e.toString().removeRange(a, b)
+        }
+        val cursor: Int get() = editable?.let { android.text.Selection.getSelectionEnd(it) } ?: 0
+    }
+
+    @Before fun setUp() {
+        SavedFile.restartForTests()
+        makeDictionary(File(app.filesDir, "zhuyin.sqlite"))
+        File(app.filesDir, "zhuyin.version").writeText(BuildInfo.current(app).toString())   // 當作已經複製好了
+        ime = Robolectric.buildService(StarKeyboardService::class.java).create().get()
+        attach(Field())
+        view = ime.onCreateInputView()
+        // 放進真的視窗裡，點擊才會照手機上的順序發生
+        window = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        window.get().setContentView(view)
+        val w = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
+        view.measure(w, View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.AT_MOST)); view.layout(0, 0, 1080, view.measuredHeight)
+        until("字典載好", 60) { get<ZhuyinEngine?>("engine") != null }
+        ime.onStartInputView(EditorInfo(), false)
+        idle()
+    }
+
+    private lateinit var window: org.robolectric.android.controller.ActivityController<android.app.Activity>
+    @After fun tearDown() { ime.onDestroy(); window.pause().stop().destroy(); idle() }
+
+    // 工具
+
+    /** 放哪一份字典 */
+    protected open fun makeDictionary(f: File) {
+        f.delete()
+        SQLiteDatabase.openOrCreateDatabase(f, null).use { db ->
+            db.execSQL("CREATE TABLE phrases(reading TEXT, phrase TEXT, score REAL, abbr TEXT, plain TEXT)")
+            db.execSQL("CREATE TABLE ngrams(gram TEXT PRIMARY KEY, n INTEGER)")
+            db.execSQL("CREATE TABLE meta(key TEXT, value TEXT)")
+            db.execSQL("CREATE TABLE pinyin(py TEXT, bpmf TEXT)")
+            db.execSQL("CREATE TABLE t2s(trad TEXT, simp TEXT)")
+            for ((r, p, s) in listOf(Triple("ㄋㄧˇ", "你", -2.0), Triple("ㄋㄧˇ", "妳", -3.0), Triple("ㄏㄠˇ", "好", -2.0), Triple("ㄋㄧㄠˇ", "鳥", -3.0),
+                Triple("ㄋㄧˇ-ㄏㄠˇ", "你好", -2.5), Triple("ㄇㄚ˙", "嗎", -2.0), Triple("ㄇㄚ", "媽", -3.0), Triple("ㄇㄠ", "貓", -3.0), Triple("ㄏㄠˋ", "號", -3.0))) {
+                val abbr = r.split("-").joinToString("") { it.take(1) }
+                val plain = r.filter { it !in "ˊˇˋ˙" }
+                db.execSQL("INSERT INTO phrases VALUES(?,?,?,?,?)", arrayOf<Any>(r, p, s, abbr, plain))
+            }
+            for ((a, b) in listOf("ni" to "ㄋㄧ", "hao" to "ㄏㄠ", "niao" to "ㄋㄧㄠ", "ma" to "ㄇㄚ")) db.execSQL("INSERT INTO pinyin VALUES(?,?)", arrayOf(a, b))
+        }
+    }
+
+    protected fun idle() = shadowOf(Looper.getMainLooper()).idle()
+    protected fun until(what: String, seconds: Int = 15, ok: () -> Boolean) {
+        val end = System.currentTimeMillis() + seconds * 1000L
+        while (true) { idle(); if (ok()) return; if (System.currentTimeMillis() > end) fail("等不到：$what"); Thread.sleep(2) }
+    }
+    @Suppress("UNCHECKED_CAST")
+    protected fun <T> get(name: String): T = StarKeyboardService::class.java.getDeclaredField(name).let { it.isAccessible = true; it.get(ime) as T }
+    protected fun call(name: String, vararg args: Any?) = StarKeyboardService::class.java.declaredMethods.first { it.name == name && it.parameterCount == args.size }.let { it.isAccessible = true; it.invoke(ime, *args) }
+    protected fun attach(f: Field) {
+        field = f
+        for (name in listOf("mInputConnection", "mStartedInputConnection"))
+            runCatching { InputMethodService::class.java.getDeclaredField(name).let { it.isAccessible = true; it.set(ime, if (name == "mInputConnection") f else null) } }
+        assertSame(f, ime.currentInputConnection)
+    }
+    protected val queue get() = get<EngineQueue>("queue")
+    protected fun settle() { repeat(3) { queue.ask(10000) {}; idle() } }
+    protected fun key(c: Char) { call("typeZhuyin", c) }
+    protected fun type(s: String) { for (c in s) { key(c); clock(150) }; settle() }
+    protected fun clock(ms: Long) = SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + ms)
+    protected fun space() { call("space"); settle() }
+    protected val topBar get() = get<TopBar>("topBar")
+    protected fun texts(v: View): List<TextView> = if (v is ViewGroup) (0 until v.childCount).flatMap { texts(v.getChildAt(it)) } else listOfNotNull(v as? TextView)
+    protected fun layout() { view.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.AT_MOST)); view.layout(0, 0, 1080, view.measuredHeight) }
+    protected fun chip(text: String): TextView { layout(); val all = texts(topBar); return all.firstOrNull { it.text.toString() == text && it.hasOnClickListeners() } ?: throw AssertionError("選字列沒有「$text」：" + all.map { it.text } + " " + field.text) }
+    protected var downAt = 0L
+    protected fun touch(action: Int, x: Float, y: Float) {
+        if (action == MotionEvent.ACTION_DOWN) downAt = SystemClock.uptimeMillis()
+        val e = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, x, y, 0); topBar.dispatchTouchEvent(e); e.recycle()
+    }
+    protected fun middle(v: View): Pair<Float, Float> { var x = v.width / 2f; var y = v.height / 2f; var p: View = v; while (p !== topBar) { x += p.left; y += p.top; p = p.parent as View }; return x to y }
+    protected fun tap(text: String) { val (x, y) = middle(chip(text)); touch(MotionEvent.ACTION_DOWN, x, y); touch(MotionEvent.ACTION_UP, x, y); idle(); settle() }
+    /** 讓背景卡住，模擬手機很慢 */
+    protected fun <T> slow(body: () -> T): T {
+        val hold = java.util.concurrent.CountDownLatch(1)
+        queue.job { hold.await() }
+        try { return body() } finally { hold.countDown() }
+    }
+
+    protected val composer get() = get<ZhuyinComposer>("composer")
+    protected fun codePoints(s: String) = s.codePointCount(0, s.length)
+
+    /**
+     * 亂打很多鍵，每一步都檢查：
+     * 1. 沒有漏字：點選、送出時，「送出的字數＋還在組的音」不能變；打字時已送出的字不能變。
+     *    只有查不到任何字的音（刪到一半剩下的「ㄇˇ」）會照規矩拿掉，不送注音
+     * 2. 沒有把注音送出去
+     * 3. 換輸入框後，舊的那個不再變，新的從空白開始
+     */
+    protected fun stress(seed: Long, keys: Int, syllables: () -> String, longest: Int = 20): List<Double> {
+        val r = java.util.Random(seed)
+        val ms = ArrayList<Double>()
+        var old: Pair<Field, String>? = null
+        var left = ""
+        var limit = longest
+        val log = ArrayDeque<String>()
+        for (n in 0 until keys) {
+            val sent = field.sent
+            val typed = composer.readings.toList()
+            val sounds = typed.size
+            val roll = r.nextInt(60)
+            val f = field
+            f.gone = roll != 59 && r.nextInt(25) == 0   // 有時候 App 剛好不收字
+            val items = if (roll in 3..5 && sounds > 0) { layout(); texts(topBar).filter { it.hasOnClickListeners() && it.text.any { c -> c.code > 0x3200 } && it.text.none { c -> Bopomofo.kind(c) != null } } } else emptyList()
+            val tapped = if (items.isEmpty()) null else items[r.nextInt(minOf(items.size, 10))]
+            val what = when {
+                roll < 3 && sounds > 0 -> "刪除"
+                tapped != null -> "點「${tapped.text}」"
+                roll == 6 && sounds > 0 || sounds >= limit -> "送出"
+                roll == 59 -> "換輸入框"
+                else -> { if (left.isEmpty()) left = syllables(); "打${left[0]}" }
+            }
+            log.addLast(what); if (log.size > 12) log.removeFirst()
+            val t = System.nanoTime()
+            when {
+                what == "刪除" -> call("backspace")
+                tapped != null -> tapped.performClick()
+                what == "送出" -> { call("commitAll", false); limit = 4 + r.nextInt(longest) }
+                what == "換輸入框" -> { ime.onFinishInputView(false); old = field to field.text; attach(Field()); ime.onStartInputView(EditorInfo(), false); left = "" }
+                else -> { key(left[0]); left = left.drop(1) }
+            }
+            ms.add((System.nanoTime() - t) / 1e6)
+            f.gone = false
+            clock(60)
+            if (r.nextInt(3) == 0) idle()
+            val why = "第 $n 步 $log，原本「$sent」＋$sounds 音，現在「${f.sent}」＋${composer.readings.size} 音"
+            if (what == "換輸入框") {
+                assertEquals("新的輸入框要是空的：$why", "", field.text)
+            } else {
+                assertTrue("已經送出的字被改了：$why", f.sent.startsWith(sent))
+                val added = codePoints(f.sent) - codePoints(sent)
+                if (tapped != null || what == "送出") {
+                    val missing = sounds - composer.readings.size - added
+                    val sentRaw = f.sent.drop(sent.length).any { Bopomofo.kind(it) != null }
+                    if (missing != 0 || sentRaw) {
+                        val none = queue.ask(10000) { typed.count { get<ZhuyinEngine>("engine").fuzzyPhrases(listOf(it)).none { p -> p.text.isNotEmpty() && ZhuyinEngine.commit(p.text) == p.text } } }!!
+                        // 整串都沒有字（只打了一個 ㄠ）：照打的送出，不會變成什麼都沒有
+                        if (sentRaw) { assertEquals("有字的音卻送出了注音：$why", sounds, none); attach(Field()); left = ""; continue }
+                        assertTrue("漏字或多字：$why，查不到字的音 $none 個：$typed", missing in 0..none)
+                        dropped += missing
+                    }
+                }
+                else assertEquals("還沒要送就送出去了：$why", 0, added)
+            }
+            assertTrue("送出了注音：$why", f.sent.none { Bopomofo.kind(it) != null })
+            old?.let { (o, text) -> assertEquals("上一個輸入框又被改了：$why", text, o.text) }
+            if (f.sent.length > 1500) { idle(); call("resetComposition"); attach(Field()); left = "" }
+        }
+        settle()
+        return ms.sorted()
+    }
+
+    private var dropped = 0
+    protected fun report(name: String, ms: List<Double>) = println("ANDROID $name keys=${ms.size} p50=%.2f p95=%.2f p99=%.2f max=%.1f 查不到字而拿掉的音=$dropped waits=%s".format(ms[ms.size / 2], ms[ms.size * 95 / 100], ms[ms.size * 99 / 100], ms.last(),
+        queue.waited().sorted().let { w -> if (w.isEmpty()) "0" else "%d 次 p95=%.1f max=%.1f".format(w.size, w[w.size * 95 / 100], w.last()) }))
+}

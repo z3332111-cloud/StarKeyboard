@@ -2,7 +2,8 @@ package com.startown.starkeyboard.core
 
 import java.io.File
 
-data class Candidate(val text: String, val span: Int, val kind: Kind) {
+/** guessed：照打的音查不到，是猜按錯鍵才有的 */
+data class Candidate(val text: String, val span: Int, val kind: Kind, val guessed: Boolean = false) {
     /** RAW：使用者要直接送出注音本身（ㄓㄜㄧㄤㄇ） */
     enum class Kind { SENTENCE, PHRASE, LITERAL, RAW }
 }
@@ -528,7 +529,7 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
         val ordered = if (allTyped)
             exact.filter { it.typed } + shorter.filter { it.typed } + exact.filter { !it.typed } + shorter.filter { !it.typed }
         else exact + shorter
-        for (item in ordered) if (listed.add(item.text)) out.add(Candidate(item.text, item.span, Candidate.Kind.PHRASE))
+        for (item in ordered) if (listed.add(item.text)) out.add(Candidate(item.text, item.span, Candidate.Kind.PHRASE, guessed = !item.typed))
         if (out.none { it.span == 1 && it.kind == Candidate.Kind.PHRASE }) {
             val literal = commit(display(readings[0]))
             if (literal.isNotEmpty()) out.add(Candidate(literal, 1, Candidate.Kind.LITERAL))

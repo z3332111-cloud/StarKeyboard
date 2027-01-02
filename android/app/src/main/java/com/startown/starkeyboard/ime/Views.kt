@@ -343,13 +343,13 @@ class TopBar(context: Context, style: KeyboardStyle) : FrameLayout(context) {
                 val scroll = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false }
                 val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
                 // 字加粗；第一個（按空白會送出的）放在主題色的膠囊裡，一眼就看得到
+                val bold = android.graphics.Typeface.create(KeyFonts.get(context, style.fontId) ?: android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
                 for ((i, s) in c.items.take(40).withIndex()) {
                     val first = i == 0
                     row.addView(Tap(context, s, candidateFontSp, if (first) style.candidatePillText else t.keyText, true) { onCandidate?.invoke(i, c.token) }.apply {
                         setPadding(dpi(11f), 0, dpi(11f), 0)
                         setOnLongClickListener { onCandidateLongPress?.invoke(i, c.token); true }
-                        val base = KeyFonts.get(context, style.fontId) ?: android.graphics.Typeface.DEFAULT
-                        typeface = android.graphics.Typeface.create(base, android.graphics.Typeface.BOLD)
+                        typeface = bold
                         if (first) {
                             // 第一個候選字（按空白會送出的）加底線
                             if (style.candidateUnderline) paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
