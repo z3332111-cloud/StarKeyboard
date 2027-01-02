@@ -234,6 +234,21 @@ final class LockedFileTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: backup), try Data(contentsOf: url))
     }
 
+    /// 同一個讀音可以有很多個詞：要比詞數，不能只比讀音數
+    func testFullerBackupWithTheSameReadingsIsKept() throws {
+        let url = dir.appendingPathComponent("learned.json"), backup = UserPhraseModel.backupURL(for: url)
+        let full = dir.appendingPathComponent("full.json")
+        let m = UserPhraseModel(fileURL: full)
+        for p in ["是", "事", "試", "式", "市"] { m.record(reading: "ㄕˋ", phrase: p) }
+        let many = try Data(contentsOf: full)
+        UserPhraseModel(fileURL: url).record(reading: "ㄕˋ", phrase: "是")
+        try? FileManager.default.removeItem(at: backup)
+        try many.write(to: backup)
+        _ = UserPhraseModel(fileURL: url)
+        let kept = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.contains("damaged") }
+        XCTAssertEqual(try kept.map { try Data(contentsOf: $0) }, [many])
+    }
+
     /// 主檔好、舊備份一時讀不到：鍵盤照常學，但不動那份備份
     func testUnreadableBackupIsNotReplaced() throws {
         let url = dir.appendingPathComponent("learned.json"), backup = UserPhraseModel.backupURL(for: url)

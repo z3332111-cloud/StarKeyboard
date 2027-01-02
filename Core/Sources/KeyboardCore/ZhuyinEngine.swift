@@ -439,6 +439,8 @@ final class ZhuyinEngine {
 
     static func isEndingParticle(_ text: String, after tail: String, reading: String) -> Bool {
         guard endingParticles.contains(text), let last = tail.last, !numerals.contains(last) else { return false }
+        // 把門拉、往外拉、向外拉：前面是這些字時，後面多半是動詞
+        if text == "啦", tail.contains(where: { "把往向".contains($0) }) { return false }
         // 只打了聲母（ㄅ）：還看不出是不是語氣詞
         return reading.contains { Bopomofo.kind(of: $0).map { $0 != .initial && $0 != .tone } ?? false }
     }
@@ -1550,11 +1552,16 @@ final class UserPhraseModel {
         case .data(let old):
             if old == data { return }
             let before = Self.decode(old)
-            if before.map({ $0.counts.count > snap.counts.count * 2 }) ?? true {
+            if before.map({ Self.words(in: $0) > Self.words(in: snap) * 2 }) ?? true {
                 guard SafeFile.setAside(backup) else { return }
             }
         }
         try? Self.writeProtected(data, to: backup)
+    }
+
+    /// 裡面有幾個不同的詞（同一個讀音可以有很多個詞，不能只數讀音）
+    private static func words(in snap: Snapshot) -> Int {
+        snap.counts.values.reduce(into: Set<String>()) { $0.formUnion($1.keys) }.count
     }
 
     private static func writeProtected(_ data: Data, to url: URL) throws {

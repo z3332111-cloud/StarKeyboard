@@ -23,8 +23,20 @@ final class ZhuyinSession {
     }
     /// 游標在注音中間時是第幾個鍵的前面；nil = 在最後面（平常的打法）
     private(set) var cursor: Int?
-    var candidates: [Candidate] = []
+    /// 候選字。換的時候記下是照哪些注音查的：又打了新的鍵之後，舊的候選不能套到新的注音上
+    var candidates: [Candidate] = [] {
+        didSet { candidateReadings = composer.readings }
+    }
+    private var candidateReadings: [String] = []
     var engine: ZhuyinEngine?
+
+    /// 第 index 個候選現在還能不能選：它用掉的那幾個音，從查的時候到現在都沒有變
+    func isCurrent(_ index: Int) -> Bool {
+        guard candidates.indices.contains(index) else { return false }
+        let span = candidates[index].span, now = composer.readings
+        guard span <= now.count, span <= candidateReadings.count else { return false }
+        return now.prefix(span) == candidateReadings.prefix(span)
+    }
     private var picks: [(readings: [String], text: String)] = []
     /// 這次組字有沒有點過不是第一個的候選（使用者自己挑的字），以及是不是每個字都是用點的
     private var pickedOffTop = false
@@ -63,12 +75,30 @@ final class ZhuyinSession {
             candidates = []
             return
         }
-        resolveGlued(engine, context: context)
-        candidates = engine.candidates(for: composer.readings, before: context).compactMap { candidate in
+        apply(Self.lookup(composer, cursor: cursor, engine: engine, context: context))
+    }
+
+    struct Lookup {
+        let composer: ZhuyinComposer
+        let candidates: [Candidate]
+    }
+
+    /// 查候選字：先看黏在一起的字要不要拆，再查。不動到這個組字區，所以可以在背景算，
+    /// 算完再用 apply 放上去（鍵盤打字時和測試走的是同一套規則）
+    static func lookup(_ composer: ZhuyinComposer, cursor: Int?, engine: ZhuyinEngine, context: String) -> Lookup {
+        guard !composer.readings.isEmpty else { return Lookup(composer: composer, candidates: []) }
+        let c = cursor == nil ? resolveGlued(composer, engine: engine, context: context) : composer
+        return Lookup(composer: c, candidates: engine.candidates(for: c.readings, before: context).compactMap { candidate in
             let text = PhoneticText.commit(candidate.text)
             guard !text.isEmpty else { return nil }
             return Candidate(text: text, span: candidate.span, kind: candidate.kind, reading: candidate.reading)
-        }
+        })
+    }
+
+    /// 只能放「照現在的組字區查到的」結果；查的期間又打了字就不要放
+    func apply(_ found: Lookup) {
+        if found.composer.keys != composer.keys { composer = found.composer }
+        candidates = found.candidates
     }
 
     /// 拆開兩個字要多好才拆（log10 分數；大約要通順 10 倍以上）。
@@ -82,10 +112,10 @@ final class ZhuyinSession {
     /// 沒打聲調時，「是」＋「無」的注音會黏成一個字 ㄕㄨ（書）。每次更新候選前，
     /// 照「使用者真的按的鍵」重新看：哪些黏在一起的字拆開之後整句明顯比較通順，就拆開
     /// （「真的是無可奈何」「井底之蛙」「是啊」）；不通順就照原本的（「看書」）。
-    private func resolveGlued(_ engine: ZhuyinEngine, context: String) {
-        guard cursor == nil else { return }
+    private static func resolveGlued(_ original: ZhuyinComposer, engine: ZhuyinEngine, context: String) -> ZhuyinComposer {
+        var composer = original
         let hasBreaks = composer.keys.contains(ZhuyinComposer.openBreak)
-        guard hasBreaks || !composer.gluedIndices.isEmpty else { return }
+        guard hasBreaks || !composer.gluedIndices.isEmpty else { return composer }
         var base = composer
         base.replay(composer.keys.filter { $0 != ZhuyinComposer.openBreak })
         // 每個字都打了聲調（或按了空白）的人，「吃完」會打成 ㄔ＋空白＋ㄨㄢˊ；沒按空白的 ㄔㄨㄢˊ 就是「傳」，不用猜
@@ -105,6 +135,7 @@ final class ZhuyinSession {
         }
         let target = base.keys(splitting: chosen)
         if target != composer.keys { composer.replay(target) }
+        return composer
     }
 
     /// 注音鍵。回傳這次要送進文章的字（通常是空的；緩衝區太長時是前面那段中文）。
@@ -248,7 +279,7 @@ final class ZhuyinSession {
     }
 
     func pick(_ index: Int, learn: Bool) -> String {
-        guard composer.isComposing, index >= 0, index < candidates.count else { return "" }
+        guard composer.isComposing, isCurrent(index) else { return "" }
         let c = candidates[index]
         defer { note("選「\(c.text)」") }
         // 只有「直接送出注音」那一個候選會留下注音符號，其他一律拿掉

@@ -53,7 +53,14 @@ final class EmojiPanelView: UIView {
     private var tabs: [(title: String, content: TabContent)] = []
     private var refs: [ItemRef] = []
     private var current = 0
-    private var imageCache: [UUID: UIImage] = [:]
+    /// 貼圖的小圖：只留最近看到的（約 60 張），其他的滑到再讀
+    private let images: NSCache<NSUUID, UIImage> = {
+        let c = NSCache<NSUUID, UIImage>()
+        c.totalCostLimit = 8 * 1024 * 1024
+        return c
+    }()
+    private static let imageQueue = DispatchQueue(label: "star.stickers", qos: .userInitiated)
+    private var stickerURLs: [UUID: URL] = [:]
     private let addMenu = UIView()
     private let addStack = UIStackView()
     /// 臨時的選單（貼圖分類、把貼圖移到哪個分類）
@@ -104,6 +111,7 @@ final class EmojiPanelView: UIView {
             }
         }
         grid.onDelete = { [weak self] i in self?.delete(i) }
+        grid.loadImage = { [weak self] id, done in self?.loadImage(id, done: done) }
         grid.onLongPress = { [weak self] i in
             guard let self = self else { return }
             // 長按貼圖：這次要貼小、中、大（不改平常的設定），或是進入整理
@@ -229,7 +237,7 @@ final class EmojiPanelView: UIView {
         options.append(("🗑 刪除這張貼圖", { [weak self] in
             guard let self = self else { return }
             self.store.removeSticker(ref)
-            self.imageCache[ref.id] = nil
+            self.images.removeObject(forKey: ref.id as NSUUID)
             self.reloadKeepingEdit()
         }))
         options.append(("取消", nil))
@@ -323,14 +331,16 @@ final class EmojiPanelView: UIView {
         }
         var items: [ChipGridView.Item] = []
         var kept: [ItemRef] = []
+        stickerURLs = [:]
         for ref in refs {
             switch ref {
             case .text(let s), .custom(let s):
                 items.append(.text(s))
                 kept.append(ref)
             case .sticker(let r):
-                if let img = image(for: r) {
-                    items.append(.image(img))
+                if let url = store.stickerURL(r), FileManager.default.fileExists(atPath: url.path) {
+                    stickerURLs[r.id] = url
+                    items.append(.image(r.id))
                     kept.append(ref)
                 }
             case .add:
@@ -345,16 +355,25 @@ final class EmojiPanelView: UIView {
 
     /// 記憶體不夠時：放掉沒在畫面上的貼圖小圖（滑到再讀），面板不關
     func trimImages() {
-        imageCache.removeAll()
+        images.removeAllObjects()
     }
 
-    private func image(for ref: StickerRef) -> UIImage? {
-        if let img = imageCache[ref.id] { return img }
-        // 貼圖只顯示成小格子：讀成小圖，太多張時先清掉（整張 512 的貼圖一張就 1MB）
-        guard let url = store.stickerURL(ref), let img = UIImage.downsampled(url: url, maxSide: 180) else { return nil }
-        if imageCache.count >= 80 { imageCache.removeAll() }
-        imageCache[ref.id] = img
-        return img
+    /// 在背景把貼圖讀成小圖（整張 512 的貼圖一張就 1MB）。一張一張讀，格子滑走了還沒輪到的就取消
+    private func loadImage(_ id: UUID, done: @escaping (UIImage?) -> Void) -> DispatchWorkItem? {
+        if let img = images.object(forKey: id as NSUUID) { done(img); return nil }
+        guard let url = stickerURLs[id] else { done(nil); return nil }
+        let work = DispatchWorkItem { [weak self] in
+            guard self != nil else { return }   // 面板已經關了
+            let img = autoreleasepool { UIImage.downsampled(url: url, maxSide: 180) }
+            DispatchQueue.main.async {
+                if let img = img, let cg = img.cgImage {
+                    self?.images.setObject(img, forKey: id as NSUUID, cost: cg.bytesPerRow * cg.height)
+                }
+                done(img)
+            }
+        }
+        Self.imageQueue.async(execute: work)
+        return work
     }
 
     private func tapped(_ i: Int) {

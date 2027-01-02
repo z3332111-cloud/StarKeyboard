@@ -23,7 +23,7 @@ final class ChatSweepTests: XCTestCase {
         let engine = ZhuyinEngine(db: db, userModel: UserPhraseModel(fileURL: nil))
         let prefixes = engine.syllablePrefixes(), syllables = engine.completeSyllables()
         for pace in paces {
-            var right = 0, chars = 0, rightChars = 0, top3 = 0, top10 = 0
+            var right = 0, chars = 0, wrongChars = 0, top1 = 0, top3 = 0, top10 = 0
             var report: [String] = []
             for line in lines {
                 let sentence = line[0]
@@ -46,19 +46,36 @@ final class ChatSweepTests: XCTestCase {
                 engine.resetLearning()
                 let ok = got == sentence
                 if ok { right += 1 }
-                if ok || shown.prefix(3).contains(sentence) { top3 += 1 }
-                if ok || shown.contains(sentence) { top10 += 1 }
+                // 選字列上真的看得到整句才算；和按送出的結果（exact）分開，不互相灌水
+                if shown.first == sentence { top1 += 1 }
+                if shown.prefix(3).contains(sentence) { top3 += 1 }
+                if shown.contains(sentence) { top10 += 1 }
                 chars += sentence.count
-                rightChars += zip(got, sentence).filter { $0 == $1 }.count
+                wrongChars += Self.distance(Array(got), Array(sentence))
                 report.append("\(ok ? "OK" : "BAD")\t" + (name == "chat_check" ? "\(report.count)" : "\(sentence)\t\(got)\t\(steps.joined(separator: " | "))"))
             }
             let n = Double(lines.count)
-            print(String(format: "SWEEP %@ tones=%@ pace=%.0fms sentences=%d exact=%.3f chars=%.3f top3=%.3f top10=%.3f", name, tones ? "yes" : "no", pace, lines.count,
-                         Double(right) / n, Double(rightChars) / Double(chars), Double(top3) / n, Double(top10) / n))
+            print(String(format: "SWEEP %@ tones=%@ pace=%.0fms sentences=%d commit_exact=%.3f commit_chars=%.3f bar_top1=%.3f bar_top3=%.3f bar_top10=%.3f", name, tones ? "yes" : "no", pace, lines.count,
+                         Double(right) / n, 1 - Double(wrongChars) / Double(chars), Double(top1) / n, Double(top3) / n, Double(top10) / n))
             if let out = ProcessInfo.processInfo.environment["SWEEP_OUT"] {
                 try report.joined(separator: "\n").write(toFile: out + "/\(name)-\(tones ? "tones" : "plain")-\(Int(pace)).tsv", atomically: true, encoding: .utf8)
             }
         }
+    }
+
+    /// 要改幾個字才會一樣：中間漏一個字只算錯一個，不會讓後面全部算錯
+    private static func distance(_ a: [Character], _ b: [Character]) -> Int {
+        var row = Array(0...b.count)
+        for (i, x) in a.enumerated() {
+            var diagonal = row[0]
+            row[0] = i + 1
+            for (j, y) in b.enumerated() {
+                let up = row[j + 1]
+                row[j + 1] = min(x == y ? diagonal : diagonal + 1, up + 1, row[j] + 1)
+                diagonal = up
+            }
+        }
+        return row[b.count]
     }
 
     private static func dictionary() -> String? {

@@ -192,4 +192,88 @@ extension StressTests {
             XCTAssertGreaterThan(n, 1)
         }
     }
+
+    /// 改中間的注音、改聲調、移除詞、選後面的候選、重複的字、1 到 180 個音節：
+    /// 每一步的候選（字、用幾個音、種類、讀音）都要和重新算的一樣
+    func testReusedSegmentationMatchesAfterEveryKindOfEdit() throws {
+        guard let path = Self.dictionary(), let a = SQLiteDB(path: path), let b = SQLiteDB(path: path) else { throw XCTSkip("沒有 zhuyin.sqlite") }
+        func session(_ db: SQLiteDB) -> ZhuyinSession {
+            let e = ZhuyinEngine(db: db, userModel: UserPhraseModel(fileURL: nil)), s = ZhuyinSession()
+            s.engine = e
+            s.composer.validPrefixes = e.syllablePrefixes()
+            s.composer.validSyllables = e.completeSyllables()
+            return s
+        }
+        let warm = session(a), cold = session(b)
+        var now = 0.0, steps = 0
+        warm.clock = { now }
+        cold.clock = { now }
+        func check(_ what: String, context: String = "") {
+            warm.refresh(context: context)
+            cold.engine?.trimCaches()
+            cold.refresh(context: context)
+            XCTAssertEqual(warm.composer.readings, cold.composer.readings, what)
+            XCTAssertEqual(warm.candidates, cold.candidates, what)
+            steps += 1
+        }
+        func both(_ f: (ZhuyinSession) -> Void) { now += 0.15; f(warm); f(cold) }
+        func type(_ keys: String) { for c in keys { both { _ = $0.type(c) } } }
+        type("ㄐㄧㄣㄊㄧㄢㄊㄧㄢㄑㄧˋㄏㄣˇㄏㄠˇ"); check("打完")
+        // 第一個、中間、最後一個音：移過去刪掉再補別的，再移回最後面
+        for back in [14, 9, 2] {
+            both { _ = $0.moveCursor(-back) }; check("移到中間 \(back)")
+            both { _ = $0.backspace() }; check("刪 \(back)")
+            type("ㄢ"); check("插 \(back)")
+            both { _ = $0.moveCursor(99) }; check("移回去 \(back)")
+        }
+        both { _ = $0.backspace() }; check("刪聲調")
+        type("ˋ"); check("換聲調")
+        check("換前文", context: "他跟我說")
+        // 選不是第一個的候選、移除一個詞，馬上再打同樣的
+        for round in 0..<3 {
+            let i = min(2, warm.candidates.count - 1)
+            both { _ = $0.pick(i, learn: true) }
+            check("選後面的 \(round)")
+        }
+        both { _ = $0.commitAll() }
+        both { $0.engine?.block(phrase: "天氣") }
+        type("ㄊㄧㄢㄑㄧˋ"); check("移除之後")
+        both { $0.engine?.unblock(phrase: "天氣") }; check("找回之後")
+        both { _ = $0.commitAll() }
+        type("ㄏㄚㄏㄚㄏㄚㄏㄚㄉㄨㄟˋㄉㄨㄟˋㄉㄨㄟˋ"); check("重複的字")
+        both { _ = $0.commitAll() }
+        // 一路打到很長：在 1、2、50、180 個音節前後逐鍵比
+        for n in 1...180 {
+            type(["ㄨㄛˇ", "ㄇㄣ˙", "ㄑㄩˋ", "ㄔ", "ㄈㄢˋ"][n % 5])
+            if n <= 2 || (49...51).contains(n) || n >= 179 { check("\(n) 個音節") } else if n % 10 == 0 { warm.refresh(context: ""); cold.refresh(context: "") }
+        }
+        XCTAssertGreaterThan(steps, 25)
+    }
+
+    /// 畫面上還是上一拍的候選，手指就點下去：不能套到新打的注音上
+    func testStaleCandidateIsNotAppliedToNewKeys() throws {
+        guard let path = Self.dictionary(), let db = SQLiteDB(path: path) else { throw XCTSkip("沒有 zhuyin.sqlite") }
+        let e = ZhuyinEngine(db: db, userModel: UserPhraseModel(fileURL: nil)), s = ZhuyinSession()
+        s.engine = e
+        s.composer.validPrefixes = e.syllablePrefixes()
+        s.composer.validSyllables = e.completeSyllables()
+        func type(_ keys: String) { for c in keys { _ = s.type(c) } }
+        // ㄋㄧ 的「你」，點的時候已經變成 ㄋㄧㄠ：不送，也不能吃掉打好的注音
+        type("ㄋㄧ"); s.refresh(context: "")
+        XCTAssertTrue(s.isCurrent(0))
+        type("ㄠ")
+        let typed = s.composer.readings
+        XCTAssertFalse(s.isCurrent(0))
+        XCTAssertEqual(s.pick(0, learn: true), "")
+        XCTAssertEqual(s.composer.readings, typed)
+        s.refresh(context: "")
+        XCTAssertNotEqual(s.pick(0, learn: true), "", "重新查過就可以選")
+        _ = s.commitAll()
+        // 前面那個音已經打完：後面多打一個，點的還是同一個字
+        type("ㄋㄧˇ"); s.refresh(context: "")
+        let first = s.candidates[0].text
+        type("ㄏ")
+        XCTAssertEqual(s.pick(0, learn: true), first)
+        XCTAssertEqual(s.composer.readings.count, 1)
+    }
 }

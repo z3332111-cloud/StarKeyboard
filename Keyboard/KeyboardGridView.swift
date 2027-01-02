@@ -1021,6 +1021,7 @@ final class KeyboardGridView: UIView {
     // 按鍵物件會重用，所以換版面時手指還按著也不會出錯
     /// 鍵盤收起來時：把畫好的按鍵整個拿掉（每顆鍵的圖層、字、圖案都佔記憶體），下次出現再重新排
     func releaseKeys() {
+        stopRepeat()
         closePopup(commit: false)
         keys.forEach { $0.removeFromSuperview() }
         keys.removeAll()
@@ -1249,6 +1250,7 @@ final class KeyboardGridView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil { stopRepeat() }   // 按著刪除時鍵盤收起來：不會收到「放開」
         // 外層如果是可以滑的畫面，預設會把點擊延遲大約 300ms。鍵盤不能等。
         var ancestor: UIView? = superview
         while let view = ancestor {

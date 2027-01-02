@@ -113,7 +113,7 @@ jobs:
           name: generated-resources
 
       - name: 核心邏輯測試（注音組字、選字、剪貼簿）
-        run: swift test --package-path Core
+        run: swift test --package-path Core --skip 'StressTests|ChatSweepTests'
 
       - name: 狐狸主題向量與預覽資料檢查
         run: |
@@ -123,6 +123,32 @@ jobs:
           node tools/build_fox_letter_prototype.js --check
           node tools/build_fox_letter_theme.js --check
 
+
+  # 長時間的測試（連續打字、長句、整批句子）分開跑：不和上面的準確度測試搶電腦，量到的速度才準。
+  # 用最佳化的版本編譯，和手機上跑的一樣
+  long-tests:
+    needs: prepare
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 選用 Xcode 26（原生 Liquid Glass 需要 iOS 26 SDK）
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          xcodebuild -version
+
+      - name: 拿準備好的字典、字體、字表
+        uses: actions/download-artifact@v4
+        with:
+          name: generated-resources
+
+      - name: 整批句子的選字
+        run: swift test -c release -Xswiftc -enable-testing --package-path Core --filter ChatSweepTests
+
+      - name: 連續打字和長句
+        run: swift test -c release -Xswiftc -enable-testing --package-path Core --filter StressTests
 
   theme-tests:
     needs: prepare
@@ -231,7 +257,7 @@ jobs:
 
   release:
     # 手動打包時，測試和編譯都過了才發佈
-    needs: [core-tests, theme-tests, build]
+    needs: [core-tests, long-tests, theme-tests, build]
     if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
     runs-on: ubuntu-latest
     timeout-minutes: 15

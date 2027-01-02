@@ -245,6 +245,8 @@ final class TopBarView: UIView {
         setNeedsLayout()
     }
 
+    private var pressedCandidate: String?
+
     private func rebuildCandidates(_ items: [String]) {
         let changed = candidateButtons.map { $0.title(for: .normal) ?? "" } != items
         while candidateButtons.count > items.count {
@@ -255,7 +257,15 @@ final class TopBarView: UIView {
             // system 按鈕換標題會有轉場；候選字改用 custom，直接顯示新文字。
             let b = UIButton(type: .custom)
             b.tag = i
-            b.addAction(UIAction { [weak self] _ in self?.onCandidate?(i) }, for: .touchUpInside)
+            b.addAction(UIAction { [weak self, weak b] _ in self?.pressedCandidate = b?.title(for: .normal) }, for: .touchDown)
+            b.addAction(UIAction { [weak self, weak b] _ in
+                guard let self = self else { return }
+                let pressed = self.pressedCandidate
+                self.pressedCandidate = nil
+                // 按下去之後、放開之前候選換了：送出去的會不是看到的那個字，這次不算
+                guard pressed == nil || pressed == b?.title(for: .normal) else { return }
+                self.onCandidate?(i)
+            }, for: .touchUpInside)
             let hold = UILongPressGestureRecognizer(target: self, action: #selector(candidateHeld(_:)))
             hold.minimumPressDuration = 0.6
             b.addGestureRecognizer(hold)
@@ -565,11 +575,20 @@ final class PanelBottomBar: UIView {
         onBackspace?()
         repeatTimer?.invalidate()
         repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
-            self?.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
-                self?.onBackspace?()
+            self?.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] timer in
+                guard let self = self, self.window != nil else { timer.invalidate(); return }
+                self.onBackspace?()
             }
         }
     }
+
+    /// 按著刪除時面板被關掉、或切走 App：不會收到「放開」，要自己停，不然會一直刪
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stopDeleting() }
+    }
+
+    var isDeleting: Bool { repeatTimer != nil }
 
     private func stopDeleting() {
         repeatTimer?.invalidate()
@@ -581,7 +600,7 @@ final class PanelBottomBar: UIView {
 final class ChipGridView: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     enum Item {
         case text(String)
-        case image(UIImage)
+        case image(UUID)   // 圖要顯示時才向 loadImage 拿，不先全部解開
         case add
     }
 
@@ -597,6 +616,8 @@ final class ChipGridView: UIView, UICollectionViewDataSource, UICollectionViewDe
         didSet { collectionView.reloadData() }
     }
     var canDelete: (Int) -> Bool = { _ in false }
+    /// 拿一張小圖；回傳的工作在格子滑走時會取消
+    var loadImage: ((UUID, @escaping (UIImage?) -> Void) -> DispatchWorkItem?)?
     var onSelect: ((Int) -> Void)?
     var onDelete: ((Int) -> Void)?
     var onLongPress: ((Int) -> Void)?
@@ -646,7 +667,7 @@ final class ChipGridView: UIView, UICollectionViewDataSource, UICollectionViewDe
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "chip", for: indexPath) as! ChipCell
         let i = indexPath.item
-        cell.configure(items[i], cellStyle: cellStyle, style: style, showDelete: isEditingItems && canDelete(i))
+        cell.configure(items[i], cellStyle: cellStyle, style: style, showDelete: isEditingItems && canDelete(i), loadImage: loadImage)
         return cell
     }
 
@@ -686,6 +707,21 @@ final class ChipCell: UICollectionViewCell {
     private let label = UILabel()
     private let imageView = UIImageView()
     private let badge = UILabel()
+    private var shown: UUID?
+    private var loading: DispatchWorkItem?
+    var hasImage: Bool { imageView.image != nil }
+
+    private func dropImage() {
+        loading?.cancel()
+        loading = nil
+        shown = nil
+        imageView.image = nil
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        dropImage()
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -709,7 +745,9 @@ final class ChipCell: UICollectionViewCell {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(_ item: ChipGridView.Item, cellStyle: ChipGridView.CellStyle, style: KeyboardStyle, showDelete: Bool) {
+    func configure(_ item: ChipGridView.Item, cellStyle: ChipGridView.CellStyle, style: KeyboardStyle, showDelete: Bool,
+                   loadImage: ((UUID, @escaping (UIImage?) -> Void) -> DispatchWorkItem?)?) {
+        dropImage()
         let t = style.theme
         label.textColor = t.keyText
         label.isHidden = false
@@ -719,10 +757,15 @@ final class ChipCell: UICollectionViewCell {
             label.text = s
             label.font = cellStyle == .square ? .systemFont(ofSize: 28) : Self.chipFont
             contentView.backgroundColor = cellStyle == .square ? .clear : t.key.withAlphaComponent(style.keyAlpha * 0.9)
-        case .image(let img):
+        case .image(let id):
             label.isHidden = true
             imageView.isHidden = false
-            imageView.image = img
+            shown = id
+            loading = loadImage?(id) { [weak self] img in
+                guard let self = self, self.shown == id else { return }
+                self.loading = nil
+                self.imageView.image = img
+            }
             contentView.backgroundColor = t.key.withAlphaComponent(style.keyAlpha * 0.6)
         case .add:
             label.text = "＋"

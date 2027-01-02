@@ -49,10 +49,11 @@ final class PairPasteTests: XCTestCase {
         XCTAssertEqual(back("「", "」", typedBefore: "後面", "「」", "被別的 App 改掉"), 0)
     }
 
-    /// 切去別的 App 複製再回來：同一個輸入框一定可以；系統換了編號時，前後的字夠多而且都一樣才算
+    /// 切去別的 App 複製再回來：同一個輸入框才可以。兩份文件內容可能一模一樣（同一個範本），
+    /// 編號不同就算前後的字全部一樣也照游標的位置貼
     func testComingBackFromAnotherApp() {
         XCTAssertEqual(back("「", "」", "「」", later: 300), 1)
-        XCTAssertEqual(back("「", "」", typedAfter: "今天晚上他跟我說", "今天晚上他跟我說「」", later: 300, document: UUID()), 1)
+        XCTAssertEqual(back("「", "」", typedAfter: "今天晚上他跟我說", "今天晚上他跟我說「」", later: 300, document: UUID()), 0)
     }
 
     func testOldPairIsForgotten() {

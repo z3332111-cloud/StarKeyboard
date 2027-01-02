@@ -23,7 +23,7 @@ final class HandwritingView: UIView {
     private var lastResults: [String] = []
     private var lastStrokeEnd = Date.distantPast
     private var timer: Timer?
-    private var token = 0
+    private let ticket = CandidateTicket()
 
     init(style: KeyboardStyle) {
         self.style = style
@@ -65,9 +65,20 @@ final class HandwritingView: UIView {
     func clear() {
         strokes.removeAll()
         lastResults = []
-        token += 1
-        timer?.invalidate()
+        stopRecognizing()
         redraw()
+    }
+
+    /// 排著隊還沒辨識的不要了
+    private func stopRecognizing() {
+        timer?.invalidate()
+        timer = nil
+        _ = ticket.issue()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stopRecognizing() }
     }
 
     // MARK: 寫字
@@ -122,10 +133,9 @@ final class HandwritingView: UIView {
     }
 
     private func recognize() {
-        token += 1
-        let current = token
-        HandwritingRecognizer.recognize(strokes: strokes) { [weak self] results, problem in
-            guard let self = self, self.token == current else { return }
+        let ticket = self.ticket, current = ticket.issue()
+        HandwritingRecognizer.recognize(strokes: strokes, isCurrent: { ticket.isCurrent(current) }) { [weak self] results, problem in
+            guard let self = self, ticket.isCurrent(current) else { return }
             self.lastResults = results
             self.onResult?(results)
             if results.isEmpty {
@@ -140,14 +150,18 @@ enum HandwritingRecognizer {
     private static let attempts: [[String]] = [["zh-Hant", "en-US"], ["zh-Hant"], ["zh-Hans", "en-US"]]
 
     /// 回傳候選字，和最後一次出錯的原因（沒出錯是 nil）
-    static func recognize(strokes: [[CGPoint]], completion: @escaping ([String], String?) -> Void) {
+    /// 一次只辨識一個，輪到時已經過期（又多寫了一筆、清掉了、收起來了）就跳過
+    private static let queue = DispatchQueue(label: "star.handwriting", qos: .userInitiated)
+
+    static func recognize(strokes: [[CGPoint]], isCurrent: @escaping () -> Bool, completion: @escaping ([String], String?) -> Void) {
         guard let image = render(strokes) else {
             completion([], nil)
             return
         }
-        DispatchQueue.global(qos: .userInitiated).async {
+        queue.async {
             var problem: String?
             for languages in attempts {
+                guard isCurrent() else { return }
                 let request = VNRecognizeTextRequest()
                 request.recognitionLevel = .accurate
                 request.usesLanguageCorrection = false
