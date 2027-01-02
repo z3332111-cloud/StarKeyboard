@@ -90,6 +90,8 @@ class SQLitePhraseSource private constructor(private val db: SQLiteDatabase, pri
         }
     }
 
+    /** 接下來的準備出錯的話，檔案要關好 */
+    inline fun <T> closedOnError(body: () -> T): T = try { body() } catch (e: Throwable) { close(); throw e }
     fun close() { opened.decrementAndGet(); db.close() }
     init { opened.incrementAndGet() }
 

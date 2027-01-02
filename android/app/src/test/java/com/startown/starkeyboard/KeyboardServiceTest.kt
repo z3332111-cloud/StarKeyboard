@@ -471,11 +471,26 @@ class KeyboardServiceTest : KeyboardHarness() {
     }
 
     @Test fun holdingDeleteDoesNotEatTheTextBefore() {
-        field.commitText("早安你們", 1); type("ㄋㄧˇ")
-        field.gone = true
-        repeat(3) { call("backspace") }; settle()
-        repeat(5) { call("deleteWordBackward") }
-        assertEquals("早安你們", field.sent)
+        for (partly in listOf(false, true)) {   // 全部不收、只不收組字（刪除照收）
+            attach(Field()); ime.onStartInputView(box(7), false)
+            field.commitText("早安你們", 1); type("ㄋㄧˇ")
+            if (partly) field.refusesComposing = true else field.gone = true
+            repeat(3) { call("backspace") }; settle()
+            repeat(5) { call("deleteWordBackward") }
+            assertEquals("早安你們", field.sent)
+            // 收起來、同一個輸入框再打開
+            ime.onFinishInputView(false); ime.onFinishInput(); ime.onStartInput(box(7), false); ime.onStartInputView(box(7), false)
+            assertEquals("早安你們", field.sent)
+        }
+    }
+
+    /** 拼音字典還沒好、注音好了：說的是拼音 */
+    @Test fun pinyinSaysItsOwnDictionaryIsMissing() {
+        StarKeyboardService::class.java.getDeclaredField("pinyinEngine").let { it.isAccessible = true; it.set(ime, null) }
+        StarKeyboardService::class.java.getDeclaredField("pinyinBuffer").let { it.isAccessible = true; it.set(ime, "ni") }
+        assertFalse(call("commitAll", false) as Boolean)
+        assertTrue("字典還在載入" in get<TextView>("toastView").text)
+        assertEquals("ni", get<String>("pinyinBuffer"))
     }
 
     /** App 自己先把組字定下來（失去焦點時很常見）：離開時不能再寫一份 */

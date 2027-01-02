@@ -39,7 +39,9 @@ abstract class KeyboardHarness {
         var gone = false
         /** 再收幾次就不收了 */
         var accepts = Int.MAX_VALUE
-        override fun setComposingText(text: CharSequence?, pos: Int) = if (gone) false else super.setComposingText(text, pos)
+        /** 只不收組字、其他都收 */
+        var refusesComposing = false
+        override fun setComposingText(text: CharSequence?, pos: Int) = if (gone || refusesComposing) false else super.setComposingText(text, pos)
         override fun commitText(text: CharSequence?, pos: Int) = if (gone || accepts-- <= 0) false else super.commitText(text, pos)
         override fun getExtractedText(request: android.view.inputmethod.ExtractedTextRequest?, flags: Int) = android.view.inputmethod.ExtractedText().also {
             it.text = text; it.selectionStart = android.text.Selection.getSelectionStart(editable); it.selectionEnd = cursor

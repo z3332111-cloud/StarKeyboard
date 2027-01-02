@@ -271,9 +271,10 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         }
         load(engine == null) {
             val source = SQLitePhraseSource.open(this)
-            val syllables = source.syllables().toSet()
-            val prefixes = Bopomofo.prefixes(syllables.toList()).takeIf { it.isNotEmpty() }
-            val learned = UserPhraseModel(File(filesDir, "learned.txt"))
+            val (syllables, prefixes, learned) = source.closedOnError {
+                val all = source.syllables().toSet()
+                Triple(all, Bopomofo.prefixes(all.toList()).takeIf { it.isNotEmpty() }, UserPhraseModel(File(filesDir, "learned.txt")))
+            }
             handOver(source) {
                 if (destroyed) { source.close(); return@handOver }   // 還在載字典，鍵盤就被系統收掉了
                 zhuyinSource = source
@@ -285,8 +286,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         }
         load(pinyinEngine == null) {
             val plain = SQLitePhraseSource.open(this, "plain")
-            val table = plain.pinyinTable()
-            val learned = UserPhraseModel(File(filesDir, "learned-pinyin.txt"))
+            val (table, learned) = plain.closedOnError { plain.pinyinTable() to UserPhraseModel(File(filesDir, "learned-pinyin.txt")) }
             handOver(plain) {
                 if (destroyed) { plain.close(); return@handOver }
                 pinyinSource = plain
@@ -413,7 +413,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         rebuildKeys()
         updateAutoShift()
         refreshTopBar()
-        here = info ?: here
+        here = info   // 系統沒說是哪一欄，就當作不知道（不留底、不問）
         leftover = false
         offerDraft(here)
         offerPaste()
@@ -437,12 +437,12 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         super.onStartInput(info, restarting)
         if (isComposing && !restarting) resetComposition()
         here = info
-        leftover = false
+        // leftover 留到 onStartInputView 重設完才清：同一欄再打開時，中間結束組字會把刪掉的字變成真的
     }
 
     private var here: EditorInfo? = null
     /** 輸入框不收、還沒送出的字：只記在記憶體裡五分鐘。欄位編號可能重複，不確定是不是同一格，所以問過才放 */
-    private class Draft(val app: String, val mode: InputMode, val keys: List<Char>, val pinyin: String, val kana: String, val label: String, val at: Long)
+    private class Draft(val app: String, val mode: InputMode, val keys: List<Char>, val pinyin: String, val kana: String, val at: Long)
     /** 新的在最後面，最多五段 */
     private val drafts = ArrayDeque<Draft>()
     private fun dropOldDrafts() { val now = android.os.SystemClock.uptimeMillis(); drafts.removeAll { now - it.at > 300_000 } }
@@ -488,7 +488,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         val app = info?.packageName
         if (keep && app != null && !isPrivate(info)) {
             dropOldDrafts()
-            drafts.addLast(Draft(app, mode, composer.keys.toList(), pinyinBuffer, kanaBuffer, text, android.os.SystemClock.uptimeMillis()))
+            drafts.addLast(Draft(app, mode, composer.keys.toList(), pinyinBuffer, kanaBuffer, android.os.SystemClock.uptimeMillis()))
             if (drafts.size > 5) drafts.removeFirst()
         }
         return null
@@ -498,8 +498,6 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     private fun offerDraft(info: EditorInfo?) {
         dropOldDrafts()
         val app = info?.packageName
-        // 其實已經在輸入框裡了（App 收了，只是沒回答）
-        drafts.removeAll { it.app == app && currentInputConnection?.getTextBeforeCursor(it.label.length, 0)?.toString() == it.label }
         if (isPrivate(info) || isComposing || editorText != null || drafts.none { it.app == app && it.mode in settings.enabledModes }) return
         suggestions = listOf("↩︎ 放回剛剛沒送出的字")
         suggestionSource = SuggestionSource.DRAFT
@@ -1637,7 +1635,8 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     }
 
     private fun notYet(): Boolean {
-        toast(if (engine == null && dictionaryFailed) (if (dictionaryBroken) "字典檔壞了，你打的還留著。直接再安裝一次新版就會好（不用先移除）" else "字典打不開，你打的還留著。清出一點空間，再重新打開鍵盤") else if (engine == null) "字典還在載入，等一下再按一次" else if (shown.failed) "查字典出錯了，你打的還留著，再按一次試試" else "還在找字，再按一次")
+        val missing = if (pinyinBuffer.isNotEmpty()) pinyinEngine == null else engine == null
+        toast(if (missing && dictionaryFailed) (if (dictionaryBroken) "字典檔壞了，你打的還留著。直接再安裝一次新版就會好（不用先移除）" else "字典打不開，你打的還留著。清出一點空間，再重新打開鍵盤") else if (missing) "字典還在載入，等一下再按一次" else if (shown.failed) "查字典出錯了，你打的還留著，再按一次試試" else "還在找字，再按一次")
         return false
     }
 
