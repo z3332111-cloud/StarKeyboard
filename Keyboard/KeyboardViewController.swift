@@ -271,7 +271,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     private func restoreLook() {
         guard Self.lowLoad, Self.lowCleaned, viewIsShowing else { return }
         guard CrashTrail.remainingMB() >= Self.enoughForLook else {
-            if !Self.lowTold { Self.lowTold = true; toast("記憶體快滿了，先用簡單的樣子，打字不受影響") }
+            if !Self.lowTold { Self.lowTold = true; toast("記憶體快滿了，先用簡單的樣子。收起鍵盤再打開就會恢復") }
             return
         }
         guard !isComposing, panelView == nil, CACurrentMediaTime() - lastKeyTime > 1.5 else { return }
@@ -1172,8 +1172,9 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         }
         CrashTrail.mark("收起後放掉照片和按鍵（畫面 \(Self.alive) 個，本來 \(Int(before))MB；\(CrashTrail.breakdown())）")
         // 5 秒後看一次，20 秒後再看一次（剛收起來時 iOS 有時還在收尾）。
-        // 已經很高（剩不到 40MB）：1 秒後就看，下一次打開很可能撐不住
-        for delay in (Self.memoryIsUrgent ? [1.0, 2.5] : []) + [5.0, 20.0] {
+        // 已經偏高：1 秒後就看，下一次打開很可能撐不住。剛才清完還是不夠、一直用簡單的樣子：半秒就看，
+        // 錄影看過收起來不到 1 秒又打開，來不及重新開始，就一直是簡單的樣子
+        for delay in (Self.lowLoad ? [0.5] : []) + (high ? [1.0, 2.5] : []) + [5.0, 20.0] {
             let due = Date().addingTimeInterval(delay)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 self?.restartIfHeavy(due: due)
@@ -1287,7 +1288,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         if CACurrentMediaTime() - Self.lastLoad < 3 { reason = "剛打開新畫面" }
         // 打字才是最確定「還在用」的證據，不管畫面自己怎麼說
         // （畫面說收起了，之後卻還有按鍵：其實還在用）。快滿的時候不能等 5 秒，系統常常不給那麼久
-        let quiet = Self.memoryIsUrgent ? 0.8 : 5.0
+        let quiet = Self.lowLoad ? 0.4 : Self.memoryIsUrgent ? 0.8 : 5.0
         if Self.screens.allObjects.contains(where: { $0.lastKeyTime > $0.hiddenAt || CACurrentMediaTime() - $0.lastKeyTime < quiet }) { reason = "剛剛還在打字" }
         for s in Self.screens.allObjects {
             if s.viewIsShowing { reason = "有畫面正在顯示" }

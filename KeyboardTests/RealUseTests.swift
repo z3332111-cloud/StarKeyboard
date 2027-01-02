@@ -331,9 +331,11 @@ final class RealUseTests: XCTestCase {
             for _ in 0..<60 { pump(0.05); peak = max(peak, CrashTrail.footprintMB()) }
             XCTAssertGreaterThan(SpaceArt.megabytes, 1, note)
             XCTAssertEqual(vc.host.text, "你好", note)
-            let rise = peak - before
-            print("REAL 原本的樣子打開 \(note) 背景出現=\(shown)ms 打開前=\(Int(before)) 最高=\(Int(peak)) 多用=\(Int(rise)) 換算最少剩=\(Int(after - rise))")
-            XCTAssertGreaterThan(after - rise, 25, "\(note) 全部讀完剩太少，不能放寬")
+            // 模擬器的記憶體數字不含畫面上的圖，真機會算：加進來
+            let layers = layerMB([vc])
+            let rise = peak - before + layers
+            print("REAL 原本的樣子打開 \(note) 背景出現=\(shown)ms 打開前=\(Int(before)) 最高=\(Int(peak)) 畫面的圖=\(Int(layers)) 合計多用=\(Int(rise)) 換算最少剩=\(Int(after - rise))")
+            XCTAssertGreaterThan(after - rise, 20, "\(note) 全部讀完剩太少，不能放寬")
             old = vc
         }
     }
@@ -357,6 +359,28 @@ final class RealUseTests: XCTestCase {
         KeyboardViewController.restartLateness = 2
         show(vc); pump(0.5); hide(vc); pump(7)
         XCTAssertGreaterThan(restarts, 0, "準時輪到還是要做")
+    }
+
+    /// 清完還是不夠、一直用簡單的樣子：收起來不到 1 秒也要重新開始，下次打開才是原本的樣子；只是換輸入框（馬上又有畫面）不可以
+    func testAShortHideRestartsWhenStillLow() {
+        KeyboardViewController.forgetParked()
+        var restarts = 0
+        KeyboardViewController.onRestart = { restarts += 1 }
+        KeyboardViewController.allowsRestart = true
+        CrashTrail.remainingForTest = 20
+        defer { CrashTrail.remainingForTest = nil; KeyboardViewController.onRestart = nil; KeyboardViewController.allowsRestart = false }
+        let a = FullKeyboard(), b = FullKeyboard()
+        show(a)
+        for _ in 0..<60 where !a.dictionaryReady { pump(0.5) }
+        pump(3.5)
+        XCTAssertTrue(KeyboardViewController.lowLoad)
+        hide(a); show(b); pump(4)
+        XCTAssertEqual(restarts, 0, "換輸入框時不能重新開始")
+        for c in "ㄋㄧˇ" { press(b, .zhuyin(c)) }
+        pump(0.5); press(b, .returnKey); pump(0.5)
+        XCTAssertEqual(b.host.text, "你")
+        hide(b); pump(0.95)
+        XCTAssertGreaterThan(restarts, 0, "收起來不到 1 秒也要清")
     }
 
     /// 記憶體偏高時的「自己重新開始」：任何畫面在顯示、或剛剛還在打字都不可以；還有沒送出的字也不可以，都送出、存好了才可以
