@@ -383,6 +383,84 @@ final class RealUseTests: XCTestCase {
         XCTAssertGreaterThan(restarts, 0, "收起來不到 1 秒也要清")
     }
 
+    /// 這個程式現在開著哪些資料庫檔；連結數 0 表示檔案在開著的時候被刪掉或換掉了
+    private func openDatabases() -> String {
+        (0..<256).compactMap { fd -> String? in
+            var info = stat(), name = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            guard fstat(Int32(fd), &info) == 0 else { return nil }
+            let known = fcntl(Int32(fd), F_GETPATH, &name) != -1, path = known ? String(cString: name) : "沒有路徑"
+            guard !known || path.hasSuffix(".sqlite") || path.contains(".db") else { return nil }
+            guard (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+            return "fd\(fd) 連結=\(info.st_nlink) 大小=\(info.st_size) …\(path.suffix(110))"
+        }.joined(separator: "｜")
+    }
+
+    /// 找原因用：記憶體只剩 20MB 時打 ㄋㄧˇ 送出，曾經送出「你好」。每一步都印出注音、候選、輸入框的字
+    func testTraceOneSyllableWhenLow() {
+        KeyboardViewController.forgetParked()
+        CrashTrail.remainingForTest = 20
+        defer { CrashTrail.remainingForTest = nil; KeyboardViewController.forgetParked() }
+        let a = FullKeyboard(), b = FullKeyboard()
+        var files = ""
+        let began = CACurrentMediaTime()
+        print("REAL 資料庫檔 字典路徑 \(KeyboardViewController.resource("zhuyin", "sqlite")?.path ?? "")")
+        func say(_ step: String, _ vc: FullKeyboard) {
+            print("REAL 一個音 \(step) 注音=\(vc.typedReadings) 候選=\(vc.shownCandidates.prefix(5)) 是最新的=\(vc.candidatesAreCurrent) 輸入框=「\(vc.host.text)」 收著=\(KeyboardViewController.parkedCount)")
+            let now = openDatabases()
+            if now != files { files = now; print("REAL 資料庫檔 \(step)（第 \(String(format: "%.1f", CACurrentMediaTime() - began)) 秒）\(now)") }
+        }
+        show(a)
+        for _ in 0..<60 where !a.dictionaryReady { pump(0.5) }
+        print("REAL 一個音 打之前記得的字 \(a.learnedForTest.prefix(1500))")
+        pump(3.5); say("第一個畫面", a)
+        hide(a); say("第一個收起", a); show(b); say("第二個出現", b)
+        for i in 1...8 { pump(0.5); say("第二個出現後 \(i) 次", b) }
+        for round in 1...4 {
+            b.host.place("", cursor: 0)
+            for c in "ㄋㄧˇ" { press(b, .zhuyin(c)); say("第\(round)輪 按 \(c)", b) }
+            pump(0.5); say("第\(round)輪 等半秒", b)
+            press(b, .returnKey); say("第\(round)輪 剛送出", b)
+            pump(0.5); say("第\(round)輪 送出後半秒", b)
+            XCTAssertEqual(b.host.text, "你", "第 \(round) 輪")
+        }
+        hide(b); pump(0.5)
+    }
+
+    /// 收起約半秒又打開、換輸入框時還有沒送出的字、存檔還在進行：不能在畫面出現時結束，字都要在
+    func testReopeningAroundTheRestart() {
+        KeyboardViewController.forgetParked()
+        var restarts = 0, wrong = 0
+        let a = FullKeyboard(), b = FullKeyboard()
+        KeyboardViewController.onRestart = { restarts += 1; if a.showingNow || b.showingNow { wrong += 1 } }
+        KeyboardViewController.allowsRestart = true
+        CrashTrail.remainingForTest = 20
+        defer { CrashTrail.remainingForTest = nil; KeyboardViewController.onRestart = nil; KeyboardViewController.allowsRestart = false; KeyboardViewController.forgetParked() }
+        show(a)
+        for _ in 0..<60 where !a.dictionaryReady { pump(0.5) }
+        pump(3.5)
+        XCTAssertTrue(KeyboardViewController.lowLoad)
+        var text = ""
+        for gap in [0.1, 0.3, 0.4, 0.45, 0.5, 0.55, 0.6, 0.8] {
+            // 剛送出就收起來：選過的字正在存
+            for c in "ㄋㄧˇ" { press(a, .zhuyin(c)) }
+            pump(0.3); press(a, .returnKey); text += "你"
+            pump(0.45)
+            let before = restarts
+            hide(a); pump(gap); show(a); pump(0.7)
+            print("REAL 收起 \(gap) 秒再打開 重新開始=\(restarts - before) 出現時結束=\(wrong)")
+            if gap < 0.45 { XCTAssertEqual(restarts, before, "\(gap) 秒就打開，還沒輪到") }
+            XCTAssertEqual(a.host.text, text, "\(gap)")
+        }
+        XCTAssertEqual(wrong, 0, "畫面已經出現就不能結束")
+        // 還有沒送出的字：換輸入框慢了 0.8 秒也不能結束
+        let before = restarts
+        for c in "ㄏㄠˇ" { press(a, .zhuyin(c)) }
+        hide(a); pump(0.8); show(b); pump(1)
+        XCTAssertEqual(restarts, before, "還有沒送出的字")
+        XCTAssertTrue(KeyboardViewController.parkedCount > 0 || !a.typedReadings.isEmpty || !b.typedReadings.isEmpty, "沒送出的字要留著")
+        hide(b)
+    }
+
     /// 記憶體偏高時的「自己重新開始」：任何畫面在顯示、或剛剛還在打字都不可以；還有沒送出的字也不可以，都送出、存好了才可以
     func testNeverRestartsWhileAScreenIsShowing() {
         KeyboardViewController.forgetParked()

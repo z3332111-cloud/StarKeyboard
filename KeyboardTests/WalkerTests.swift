@@ -278,6 +278,50 @@ final class WalkerTypingTests: XCTestCase {
         XCTAssertLessThanOrEqual(ons.min()! - offs.min()!, 5)
     }
 
+    /// 記憶體一輪比一輪高，是測試自己留著（每一步暫時的東西要到整個測試結束才清），還是鍵盤放不掉？動物有沒有關係？
+    /// 每一輪打 160 下，記開前、打完、收起並清完三個數字，同時數還活著的鍵盤畫面、底板和動物。診斷時自己一個程序跑
+    func testMemoryGrowthIsNotTheKeyboard() throws {
+        final class Weak { weak var v: WalkerView?; init(_ v: WalkerView?) { self.v = v } }
+        var lanes: [Weak] = []
+        let words = ["ㄋㄧˇ", "ㄏㄠˇ", "ㄨㄛˇ", "ㄗㄞˋ", "ㄧㄠˋ"]
+        func maybeClean(_ clean: Bool, _ work: () throws -> Void) throws { if clean { try autoreleasepool { try work() } } else { try work() } }
+        func round(_ on: Bool, _ clean: Bool) throws -> [Int] {
+            var out = [Int(CrashTrail.footprintMB())]
+            try maybeClean(clean) {
+                let vc = try open(on)
+                lanes.append(Weak(try lane(vc)))
+                for n in 0..<160 {
+                    try maybeClean(clean) {
+                        for c in words[n % words.count] { press(vc, .zhuyin(c)) }
+                        if n % 4 == 3 { press(vc, .space) }
+                        vc.waitForLookups(); pump(0.03)
+                        vc.view.layoutIfNeeded()
+                        _ = all(UIButton.self, in: try bar(vc)).compactMap { $0.title(for: .normal) }
+                    }
+                }
+                out.append(Int(CrashTrail.footprintMB()))
+                close(vc)
+            }
+            pump(0.5)
+            CrashTrail.giveBackFreed()
+            return out + [Int(CrashTrail.footprintMB())]
+        }
+        _ = try round(false, true); _ = try round(true, true)   // 第一次要載字典和圖，不算
+        lanes = []
+        let (views, boards) = (KeyboardViewController.alive, KeyboardViewController.aliveBoards)
+        var ends: [String: [Int]] = [:]
+        for (name, order, clean) in [("關關關", [false, false, false], true), ("開關開關", [true, false, true, false], true), ("關開關開", [false, true, false, true], true), ("關關關、不清", [false, false, false], false)] {
+            var rows: [[Int]] = []
+            for on in order { rows.append(try round(on, clean)) }
+            ends[name] = rows.map { $0[2] }
+            print("REAL 記憶體一輪一輪 \(name) 開前／打完／收起清完=\(rows) 多留的畫面=\(KeyboardViewController.alive - views) 底板=\(KeyboardViewController.aliveBoards - boards) 動物=\(lanes.filter { $0.v != nil }.count) " + CrashTrail.breakdown())
+        }
+        for name in ["關關關", "開關開關", "關開關開"] {
+            let e = ends[name]!
+            XCTAssertLessThan(e.last! - e.first!, 12, "\(name)：每一步都清還是一直升，就是鍵盤放不掉")
+        }
+    }
+
     func testLaneHidesWhenTooNarrow() throws {
         let vc = try open(true)
         defer { close(vc) }
