@@ -405,10 +405,12 @@ final class KeyboardViewController: UIInputViewController {
         // 照片在背景解開，鍵盤先出來（以前在這裡卡住要等照片解完）
         loadBackground(inBackground: true)
         applyStyle()
+        checkPasteKey()
         captureClipboard()
         checkForUpdate()
         clipboardTimer?.invalidate()
         clipboardTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.checkPasteKey()
             self?.captureClipboard()
         }
         rebuildKeys()
@@ -1096,6 +1098,10 @@ final class KeyboardViewController: UIInputViewController {
             self.settings.pinyinSimplified.toggle()
             self.clearSuggestions(refresh: false)
             self.updateCandidates()
+        }
+        topBar.onPaste = { [weak self] in
+            self?.feedback()
+            self?.pasteHere()
         }
         topBar.onToolbar = { [weak self] item in self?.toolbarTapped(item) }
         // 點選字也有按鍵聲和震動
@@ -1892,8 +1898,7 @@ final class KeyboardViewController: UIInputViewController {
             }
         } else if suggestionSource == .paste {
             // 剛複製的東西：點了才讀剪貼簿貼上
-            if let s = UIPasteboard.general.string, !s.isEmpty { output(s) }
-            clearSuggestions()
+            pasteHere()
         } else if suggestionSource == .glide, i < suggestions.count {
             // 滑行輸入認錯了：換成點的那個字
             let choice = suggestions[i]
@@ -2045,6 +2050,7 @@ final class KeyboardViewController: UIInputViewController {
             folderNameBox.updateClip(text: editorText ?? "", cursor: editorCursor,
                                      composing: isComposing ? compositionText : "", style: style)
         }
+        topBar.pasteKey = pasteKey
         topBar.scriptTitle = mode == .pinyin && editorResult == nil ? (settings.pinyinSimplified ? "簡" : "繁") : nil
         if let q = quick {
             let name = Translator.targets.first { $0.code == settings.translateTarget }?.name ?? "英文"
@@ -2390,6 +2396,63 @@ final class KeyboardViewController: UIInputViewController {
         UserDefaults.standard.set(pb.changeCount, forKey: key)
         suggestions = ["📋 貼上剛複製的"]
         suggestionSource = .paste
+        refreshTopBar()
+    }
+
+    /// 剪貼簿現在有沒有文字、是什麼時候複製的。只在剪貼簿換了內容時才問一次，不會每打一個字都去問
+    private var pasteChange = -1
+    private var pasteHasText = false
+    /// 複製或上次貼上之後十分鐘內，打字時也看得到；再久就只留在工具列，不佔候選字的位置
+    private static let pasteFreshFor: TimeInterval = 600
+
+    private func checkPasteKey() {
+        guard hasFullAccess, settings.showPasteKey else { return }
+        let count = UIPasteboard.general.changeCount
+        guard count != pasteChange else { return }
+        pasteChange = count
+        pasteHasText = UIPasteboard.general.hasStrings
+        let d = UserDefaults.standard
+        if d.integer(forKey: "pasteSeenCount") != count {
+            d.set(count, forKey: "pasteSeenCount")
+            d.set(Date(), forKey: "pasteSeenAt")
+        }
+        refreshTopBar()
+    }
+
+    private var pasteKey: TopBarView.PasteKey {
+        // 已經放了「📋 貼上剛複製的」、或正在看翻譯結果：不用再多一顆
+        guard hasFullAccess, settings.showPasteKey, pasteHasText, editorResult == nil,
+              suggestions.isEmpty || suggestionSource != .paste else { return .none }
+        let at = UserDefaults.standard.object(forKey: "pasteSeenAt") as? Date ?? .distantPast
+        return abs(at.timeIntervalSinceNow) < Self.pasteFreshFor ? .always : .toolbarOnly
+    }
+
+    /// 把剪貼簿的文字貼在游標的位置。還沒選的字先送出，貼上的才會接在後面
+    private func pasteHere() {
+        guard let s = UIPasteboard.general.string, !s.isEmpty else {
+            pasteHasText = false
+            clearSuggestions()
+            toast("剪貼簿裡沒有文字")
+            return
+        }
+        let wasComposing = isComposing
+        commitAll()
+        finishHangul()
+        lastAutocorrect = nil
+        clearSuggestions(refresh: false)
+        let proxy = textDocumentProxy
+        if editorText == nil, !wasComposing,
+           let close = PairPaste.closing(before: proxy.documentContextBeforeInput ?? "", after: proxy.documentContextAfterInput ?? "",
+                                         pairs: Array(KeySpec.pairs.values)) {
+            // 游標滑到空的「」外面了：把後半個拿掉、連內容一起打回去，再退回符號裡面
+            //（先移游標再打字，有些 App 會來不及移，字就跑到外面）
+            for _ in close { proxy.deleteBackward() }
+            output(s + close)
+            proxy.adjustTextPosition(byCharacterOffset: -close.utf16.count)
+        } else {
+            output(s)
+        }
+        UserDefaults.standard.set(Date(), forKey: "pasteSeenAt")
         refreshTopBar()
     }
 

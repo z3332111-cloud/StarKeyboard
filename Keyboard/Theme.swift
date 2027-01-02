@@ -1736,6 +1736,12 @@ final class KeyboardSettings {
         set { d.set(newValue, forKey: "showEmojiKey") }
     }
 
+    /// 複製過文字後，選字列右邊的「貼上」鍵
+    var showPasteKey: Bool {
+        get { bool("showPasteKey", true) }
+        set { d.set(newValue, forKey: "showPasteKey") }
+    }
+
     var fullWidthSymbols: Bool {
         get { bool("fullWidthSymbols", true) }
         set { d.set(newValue, forKey: "fullWidthSymbols") }

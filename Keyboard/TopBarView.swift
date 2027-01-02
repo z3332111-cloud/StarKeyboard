@@ -29,6 +29,8 @@ enum ToolbarItem: String, CaseIterable {
 /// 鍵盤最上面那一條：沒在打字時是工具列，打注音時是候選字，新增表符或翻譯時是編輯框
 final class TopBarView: UIView {
     enum Trailing { case expand, close }
+    /// 「貼上」鍵什麼時候出現：剪貼簿沒有文字就沒有；很久以前複製的只放在工具列，不擋候選字
+    enum PasteKey { case none, toolbarOnly, always }
 
     enum Content {
         case toolbar
@@ -45,6 +47,10 @@ final class TopBarView: UIView {
         }
     }
     private let scriptButton = UIButton(type: .system)
+    /// 把剛複製的貼在游標的位置，手指不用去碰文字框。換了要重新 show 才會更新
+    var pasteKey: PasteKey = .none
+    var onPaste: (() -> Void)?
+    private let pasteButton = UIButton(type: .system)
     var onToolbar: ((ToolbarItem) -> Void)?
     var onCandidate: ((Int) -> Void)?
     /// 長按候選字：移除不要的詞
@@ -123,6 +129,8 @@ final class TopBarView: UIView {
             case .dismiss: b.setImage(Self.icon("keyboard.chevron.compact.down"), for: .normal)
             }
             b.titleLabel?.font = .rounded(15, .semibold)
+            b.titleLabel?.adjustsFontSizeToFitWidth = true
+            b.titleLabel?.minimumScaleFactor = 0.6
             b.addAction(UIAction { [weak self] _ in self?.onToolbar?(item) }, for: .touchUpInside)
             toolbar.addArrangedSubview(b)
             toolbarButtons.append(b)
@@ -131,6 +139,11 @@ final class TopBarView: UIView {
         scriptButton.titleLabel?.font = .rounded(15, .bold)
         scriptButton.addAction(UIAction { [weak self] _ in self?.onScriptToggle?() }, for: .touchUpInside)
         addSubview(scriptButton)
+        pasteButton.setTitle("貼上", for: .normal)
+        pasteButton.titleLabel?.font = .rounded(14, .bold)
+        pasteButton.accessibilityLabel = "貼上剛複製的文字"
+        pasteButton.addAction(UIAction { [weak self] _ in self?.onPaste?() }, for: .touchUpInside)
+        addSubview(pasteButton)
 
         compositionLabel.font = .rounded(15, .bold)
         compositionScroll.showsHorizontalScrollIndicator = false
@@ -219,6 +232,7 @@ final class TopBarView: UIView {
             editorSave.setTitle(confirm, for: .normal)
         }
         scriptButton.isHidden = scriptTitle == nil || isEditor
+        pasteButton.isHidden = !(isToolbar && pasteKey != .none || isCandidates && pasteKey == .always)
         toolbar.isHidden = !isToolbar
         compositionScroll.isHidden = !isCandidates || (compositionLabel.text ?? "").isEmpty
         candidateScroll.isHidden = !isCandidates
@@ -283,12 +297,13 @@ final class TopBarView: UIView {
         nativeGlass?.setCornerRadius(min(14, glassBounds.height / 2))
         let w = bounds.width, h = bounds.height
         let scriptW: CGFloat = scriptButton.isHidden ? 0 : 44
-        toolbar.frame = CGRect(x: 4, y: 0, width: w - 8 - scriptW, height: h)
+        let pasteW: CGFloat = pasteButton.isHidden ? 0 : 50
+        toolbar.frame = CGRect(x: 4, y: 0, width: w - 8 - scriptW - pasteW, height: h)
         separator.frame = CGRect(x: 0, y: h - 0.5, width: w, height: 0.5)
 
         let hasComposition = !compositionScroll.isHidden
         let top: CGFloat = hasComposition ? 18 : 0
-        compositionScroll.frame = CGRect(x: 12, y: 1, width: max(0, w - 60 - scriptW), height: 17)
+        compositionScroll.frame = CGRect(x: 12, y: 1, width: max(0, w - 60 - scriptW - pasteW), height: 17)
         let readingWidth = ceil(compositionLabel.intrinsicContentSize.width)
         compositionLabel.frame = CGRect(x: 0, y: 0, width: max(compositionScroll.bounds.width, readingWidth), height: 17)
         compositionScroll.contentSize = compositionLabel.bounds.size
@@ -303,13 +318,17 @@ final class TopBarView: UIView {
         let trailingW: CGFloat = trailingButton.isHidden ? 0 : 44
         trailingButton.frame = CGRect(x: w - 44, y: 0, width: 44, height: h)
         scriptButton.frame = CGRect(x: w - trailingW - scriptW, y: 0, width: scriptW, height: h)
+        // 畫成小膠囊，和旁邊的候選字分得開
+        let pasteH = min(30, max(18, h - 8))
+        pasteButton.frame = CGRect(x: w - trailingW - scriptW - pasteW + 3, y: (h - pasteH) / 2, width: max(0, pasteW - 6), height: pasteH)
+        pasteButton.layer.cornerRadius = pasteH / 2
         // 調高度的小把手：下緣正中間一條細細的（像 iPhone 最下面那條），不再佔掉左邊的位置
         heightGrip.frame = CGRect(x: w / 2 - 22, y: max(0, h - 9), width: 44, height: 9)
         gripLine.frame = CGRect(x: 8, y: 3, width: 28, height: 3)
         gripLine.backgroundColor = style.theme.keyText.withAlphaComponent(0.3).cgColor
         gripLine.cornerRadius = 1.5
         bringSubviewToFront(heightGrip)
-        candidateScroll.frame = CGRect(x: 0, y: top, width: max(0, w - trailingW - scriptW), height: h - top)
+        candidateScroll.frame = CGRect(x: 0, y: top, width: max(0, w - trailingW - scriptW - pasteW), height: h - top)
         var x: CGFloat = 6
         let ch = candidateScroll.bounds.height
         for (i, b) in candidateButtons.enumerated() {
@@ -407,6 +426,8 @@ final class TopBarView: UIView {
         }
         compositionLabel.textColor = t.keyText
         scriptButton.tintColor = tint
+        pasteButton.tintColor = tint
+        pasteButton.backgroundColor = tint.withAlphaComponent(0.14)
         trailingButton.tintColor = tint
         editorLabel.textColor = t.keyText
         editorCancel.tintColor = tint

@@ -354,6 +354,11 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
             self?.onChange?()
         })
         add(note("常常按到表情鍵可以關掉；表情還是可以從上面工具列的 ☺ 打開。"))
+        add(switchRow("複製過文字後，上面顯示「貼上」鍵", on: settings.showPasteKey) { [weak self] on in
+            self?.settings.showPasteKey = on
+            self?.onChange?()
+        })
+        add(note("按一下就貼在游標的位置，不用長按文字框。剛打好「」這類空的成對符號時，會貼進符號裡面。"))
         add(switchRow("拼音輸出簡體字", on: settings.pinyinSimplified) { [weak self] on in
             self?.settings.pinyinSimplified = on
         })
