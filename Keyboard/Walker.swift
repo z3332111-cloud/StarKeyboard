@@ -25,8 +25,9 @@ enum WalkerKind: String, CaseIterable {
     var anchors: Anchors {
         switch self {
         case .cat: return Anchors(mouth: CGPoint(x: 101, y: 59), bite: CGPoint(x: 3, y: 40), hook: CGPoint(x: 32, y: 27))
-        // 還沒有圖，先放大概的位置
-        case .hamster, .rabbit: return Anchors(mouth: CGPoint(x: 101, y: 59), bite: CGPoint(x: 3, y: 27), hook: CGPoint(x: 27, y: 3))
+        case .rabbit: return Anchors(mouth: CGPoint(x: 98, y: 53), bite: CGPoint(x: 4, y: 40), hook: CGPoint(x: 36, y: 25))
+        // 倉鼠之後改成跑滾輪，不吊東西；先放大概的位置
+        case .hamster: return Anchors(mouth: CGPoint(x: 101, y: 59), bite: CGPoint(x: 3, y: 27), hook: CGPoint(x: 27, y: 3))
         }
     }
     /// 角色站著時，食物的左邊離角色圖的左邊多遠就是碰到嘴（點）
