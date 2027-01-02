@@ -278,6 +278,44 @@ final class WalkerTypingTests: XCTestCase {
         XCTAssertLessThanOrEqual(ons.min()! - offs.min()!, 5)
     }
 
+    /// 記憶體一輪比一輪高，是測試自己留著（每一步暫時的東西要到整個測試結束才清），還是鍵盤放不掉？
+    /// 同樣打 160 下、開關鍵盤，清和不清各跑四輪，比每一輪收起後的記憶體和還活著的畫面
+    func testMemoryGrowthIsNotTheKeyboard() throws {
+        var cleans = true
+        func once() throws {
+            let vc = try open(false)
+            let words = ["ㄋㄧˇ", "ㄏㄠˇ", "ㄨㄛˇ", "ㄗㄞˋ", "ㄧㄠˋ"]
+            func step(_ n: Int) throws {
+                for c in words[n % words.count] { press(vc, .zhuyin(c)) }
+                if n % 4 == 3 { press(vc, .space) }
+                vc.waitForLookups(); pump(0.03)
+                vc.view.layoutIfNeeded()
+                _ = all(UIButton.self, in: try bar(vc)).compactMap { $0.title(for: .normal) }
+            }
+            for n in 0..<160 { if cleans { try autoreleasepool { try step(n) } } else { try step(n) } }
+            close(vc)
+        }
+        func rounds() throws -> [Int] {
+            var curve: [Int] = []
+            for _ in 0..<4 {
+                if cleans { try autoreleasepool { try once() } } else { try once() }
+                pump(0.5)
+                curve.append(Int(CrashTrail.footprintMB()))
+            }
+            return curve
+        }
+        try autoreleasepool { try once() }   // 第一次要載字典，不算
+        let (views, boards) = (KeyboardViewController.alive, KeyboardViewController.aliveBoards)
+        let clean = try rounds()
+        let left = (KeyboardViewController.alive - views, KeyboardViewController.aliveBoards - boards)
+        print("REAL 記憶體一輪一輪 每一步都清=\(clean) 多留的畫面=\(left.0) 底板=\(left.1) " + CrashTrail.breakdown())
+        cleans = false
+        let kept = try rounds()
+        print("REAL 記憶體一輪一輪 像原本的測試不清=\(kept) 多留的畫面=\(KeyboardViewController.alive - views) 底板=\(KeyboardViewController.aliveBoards - boards) " + CrashTrail.breakdown())
+        XCTAssertLessThan(clean[3] - clean[0], 10, "每一步都清還是一直升，就是鍵盤放不掉")
+        XCTAssertLessThanOrEqual(left.0, 1, "收起來的鍵盤畫面要放掉")
+    }
+
     func testLaneHidesWhenTooNarrow() throws {
         let vc = try open(true)
         defer { close(vc) }

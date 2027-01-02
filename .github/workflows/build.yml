@@ -171,7 +171,7 @@ jobs:
       matrix:
         order:
           - UnsentFieldTests RealUseTests/testReopenQuicklyWhileLoading FirstKeysTests/testNormal RealUseTests/testOpeningWithAlmostNoRoom RealUseTests/testOpeningWithEnoughRoomKeepsTheLook RealUseTests/testAShortHideRestartsWhenStillLow RealUseTests/testALateCheckDoesNotRestart RealUseTests/testNeverRestartsWhileAScreenIsShowing RealUseTests/testOpenCloseAndPanels
-          - FirstKeysTests/testSettingsPanelAlone FirstKeysTests/testNormal RealUseTests/testReopenQuicklyWhileLoading RealUseTests/testOpenCloseAndPanels:font RealUseTests/testOpenCloseAndPanels:photo
+          - WalkerTypingTests/testMemoryGrowthIsNotTheKeyboard FirstKeysTests/testSettingsPanelAlone FirstKeysTests/testNormal RealUseTests/testReopenQuicklyWhileLoading RealUseTests/testOpenCloseAndPanels:font RealUseTests/testOpenCloseAndPanels:photo
           - RealUseTests/testRealUseForALongTime
     steps:
       - uses: actions/checkout@v4
