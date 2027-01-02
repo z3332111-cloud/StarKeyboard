@@ -383,20 +383,38 @@ final class RealUseTests: XCTestCase {
         XCTAssertGreaterThan(restarts, 0, "收起來不到 1 秒也要清")
     }
 
+    /// 這個程式現在開著哪些資料庫檔；連結數 0 表示檔案在開著的時候被刪掉或換掉了
+    private func openDatabases() -> String {
+        (0..<256).compactMap { fd -> String? in
+            var info = stat(), name = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            guard fstat(Int32(fd), &info) == 0 else { return nil }
+            let known = fcntl(Int32(fd), F_GETPATH, &name) != -1, path = known ? String(cString: name) : "沒有路徑"
+            guard !known || path.hasSuffix(".sqlite") || path.contains(".db") else { return nil }
+            guard (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+            return "fd\(fd) 連結=\(info.st_nlink) 大小=\(info.st_size) …\(path.suffix(110))"
+        }.joined(separator: "｜")
+    }
+
     /// 找原因用：記憶體只剩 20MB 時打 ㄋㄧˇ 送出，曾經送出「你好」。每一步都印出注音、候選、輸入框的字
     func testTraceOneSyllableWhenLow() {
         KeyboardViewController.forgetParked()
         CrashTrail.remainingForTest = 20
         defer { CrashTrail.remainingForTest = nil; KeyboardViewController.forgetParked() }
         let a = FullKeyboard(), b = FullKeyboard()
+        var files = ""
+        let began = CACurrentMediaTime()
+        print("REAL 資料庫檔 字典路徑 \(KeyboardViewController.resource("zhuyin", "sqlite")?.path ?? "")")
         func say(_ step: String, _ vc: FullKeyboard) {
             print("REAL 一個音 \(step) 注音=\(vc.typedReadings) 候選=\(vc.shownCandidates.prefix(5)) 是最新的=\(vc.candidatesAreCurrent) 輸入框=「\(vc.host.text)」 收著=\(KeyboardViewController.parkedCount)")
+            let now = openDatabases()
+            if now != files { files = now; print("REAL 資料庫檔 \(step)（第 \(String(format: "%.1f", CACurrentMediaTime() - began)) 秒）\(now)") }
         }
         show(a)
         for _ in 0..<60 where !a.dictionaryReady { pump(0.5) }
         print("REAL 一個音 打之前記得的字 \(a.learnedForTest.prefix(1500))")
         pump(3.5); say("第一個畫面", a)
-        hide(a); show(b); pump(4); say("換到第二個畫面", b)
+        hide(a); say("第一個收起", a); show(b); say("第二個出現", b)
+        for i in 1...8 { pump(0.5); say("第二個出現後 \(i) 次", b) }
         for round in 1...4 {
             b.host.place("", cursor: 0)
             for c in "ㄋㄧˇ" { press(b, .zhuyin(c)); say("第\(round)輪 按 \(c)", b) }
