@@ -10,7 +10,7 @@ final class PanelReleaseTests: XCTestCase {
     private static let panels: [ToolbarItem] = [.settings, .emoji, .kaomoji, .symbols, .stickers, .clipboard]
 
     /// 放一張背景照片：設定面板才會有照片縮圖那一排
-    private func withPhoto(_ body: () throws -> Void) throws {
+    private func withPhoto(_ body: @MainActor () throws -> Void) throws {
         let settings = KeyboardSettings.shared, file = "bg-panel-test.jpg"
         let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -21,7 +21,7 @@ final class PanelReleaseTests: XCTestCase {
         try body()
     }
 
-    private func withKeyboard(_ given: KeyboardViewController? = nil, _ body: (KeyboardViewController) throws -> Void) throws {
+    private func withKeyboard(_ given: KeyboardViewController? = nil, _ body: @MainActor (KeyboardViewController) throws -> Void) throws {
         KeyboardViewController.allowsRestart = false
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.isHidden = false
@@ -143,10 +143,10 @@ final class PanelReleaseTests: XCTestCase {
         try withKeyboard { vc in
             for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
             XCTAssertTrue(vc.dictionaryReady)
-            func press(_ keys: String) {
+            @MainActor func press(_ keys: String) {
                 for c in keys { allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: .zhuyin(c))) }
             }
-            func waitForCandidates() { for _ in 0..<100 where vc.shownCandidates.count < 3 { pump(0.05) } }
+            @MainActor func waitForCandidates() { for _ in 0..<100 where vc.shownCandidates.count < 3 { pump(0.05) } }
             let bar = try XCTUnwrap(allViews(vc.view).compactMap { $0 as? TopBarView }.first)
             press("ㄋㄧ")
             waitForCandidates()
@@ -168,7 +168,7 @@ final class PanelReleaseTests: XCTestCase {
         let keyboard = HostedKeyboard()
         try withKeyboard(keyboard) { vc in
             for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
-            func press(_ a: KeyAction) { allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: a)) }
+            @MainActor func press(_ a: KeyAction) { allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: a)) }
             press(.zhuyin("ㄋ")); press(.zhuyin("ㄧ"))
             for _ in 0..<100 where !vc.candidatesAreCurrent { pump(0.05) }
             let old = try XCTUnwrap(vc.shownCandidates.first)
@@ -286,7 +286,7 @@ final class PanelReleaseTests: XCTestCase {
         let list = try XCTUnwrap(allViews(panel).compactMap { $0 as? UICollectionView }.first)
         var checked = 0, wrong = 0, slowest = 0.0
         /// 等畫面停下來：每一格都要有圖（最多等 5 秒），而且顏色是那一張的
-        func check(_ what: String) {
+        @MainActor func check(_ what: String) {
             let from = ProcessInfo.processInfo.systemUptime
             panel.layoutIfNeeded()
             while panel.visibleStickers.contains(where: { $0.cell.shownImage == nil }), ProcessInfo.processInfo.systemUptime - from < 5 { pump(0.02) }
@@ -301,7 +301,7 @@ final class PanelReleaseTests: XCTestCase {
         check("剛打開")
         let opened = CrashTrail.footprintMB()
         var peak = opened
-        func scroll(to part: CGFloat) { list.setContentOffset(CGPoint(x: 0, y: max(0, list.contentSize.height - list.bounds.height) * part), animated: false) }
+        @MainActor func scroll(to part: CGFloat) { list.setContentOffset(CGPoint(x: 0, y: max(0, list.contentSize.height - list.bounds.height) * part), animated: false) }
         for down in [true, false] {
             for i in 0...60 {
                 scroll(to: CGFloat(down ? i : 60 - i) / 60)
