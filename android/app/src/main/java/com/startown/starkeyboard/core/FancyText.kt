@@ -133,10 +133,8 @@ class ShortcutStore(file: File?) : SavedFile(file) {
         save()
     }
 
-    fun remove(item: Item) = change {
-        items.remove(item)
-        save()
-    }
+    /** 存不進去回傳 false，那筆也還在 */
+    fun remove(item: Item): Boolean = done(forget = true) { items.remove(item) }
 
     /** 縮寫完全一樣的片語（英文不分大小寫） */
     fun matching(text: String): List<String> {
@@ -145,9 +143,12 @@ class ShortcutStore(file: File?) : SavedFile(file) {
         return items.filter { it.code.equals(t, ignoreCase = true) }.map { it.phrase }
     }
 
-    override fun text(): String {
-        val arr = JSONArray()
-        for (it in items) arr.put(JSONObject().put("code", it.code).put("phrase", it.phrase))
-        return arr.toString()
+    override fun snapshot(): () -> String {
+        val now = items.toList()
+        return {
+            val arr = JSONArray()
+            for (it in now) arr.put(JSONObject().put("code", it.code).put("phrase", it.phrase))
+            arr.toString()
+        }
     }
 }

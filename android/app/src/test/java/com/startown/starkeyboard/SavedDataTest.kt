@@ -15,6 +15,8 @@ class SavedDataTest {
     @After fun tearDown() { dir.deleteRecursively() }
     /** 檔案在、但打不開（權限、暫時的錯誤）：用資料夾代替，不管誰跑測試都讀不到 */
     private fun makeUnreadable(name: String): File = f(name).also { it.delete(); it.mkdirs(); File(it, "x").writeText("x") }
+    /** 像 App 整個關掉再開：寫完、忘掉記憶體裡的 */
+    private fun restart() = SavedFile.restartForTests()
     private val kept get() = dir.walkTopDown().filter { it.isFile }.joinToString("\n") { it.readText() }
 
     // 剪貼簿
@@ -217,5 +219,117 @@ class SavedDataTest {
         val again = UserPhraseModel(f("learned.txt"))
         assertEquals(300, (0 until 300).count { again.pickCount(reading(it), "選$it") == 1 && again.tier(reading(it), "選$it") == LearnTier.PICKED })
         assertEquals(300 + kept, again.summary().first)
+    }
+
+    // 晏澈複查（2251115）找到的漏洞
+
+    /** 讓目標檔寫不進去（空間滿、權限），但原本的內容還在：把它換成資料夾再換回來太假，所以用寫入的開關 */
+    private fun <T> diskFull(body: () -> T): T { SafeFile.failForTests = true; try { return body() } finally { SafeFile.failForTests = false } }
+
+    @Test fun sameLengthSameTimeChangeIsNotMissed() {
+        val a = ShortcutStore(f("shortcuts.json")); a.add("aa", "甲甲")
+        restart()
+        val one = ShortcutStore(f("shortcuts.json")); val two = ShortcutStore(f("shortcuts.json"))
+        val time = f("shortcuts.json").lastModified()
+        one.remove(one.items[0]); one.add("bb", "乙乙")   // 一樣長
+        SavedFile.flush()
+        f("shortcuts.json").setLastModified(time)
+        two.add("cc", "丙丙")
+        restart()
+        assertEquals(setOf("bb", "cc"), ShortcutStore(f("shortcuts.json")).items.map { it.code }.toSet())
+    }
+
+    @Test fun backupFollowsEverySave() {
+        val store = ClipboardStore(f("clipboard.json"))
+        for (i in 1..100) { store.add("第$i"); SavedFile.flush() }
+        restart()
+        f("clipboard.json").writeText("{壞")
+        val again = ClipboardStore(f("clipboard.json"))
+        assertTrue("備份最多只能差一次：${again.items.size}", again.items.size >= 99)
+
+        val m = UserPhraseModel(f("learned.txt"))
+        for (i in 1..100) { m.record(nihao, "詞$i"); m.flush() }
+        f("learned.txt").writeText("")
+        val n = UserPhraseModel(f("learned.txt")).phrases(nihao).size
+        assertTrue("選字記憶的備份：$n", n >= 75)
+    }
+
+    @Test fun halfALearnedFileIsNotTreatedAsGood() {
+        for (how in listOf("切一半", "中間壞一行", "結尾後面有垃圾", "少了幾行")) {
+            dir.listFiles()!!.forEach { it.deleteRecursively() }
+            UserPhraseModel(f("learned.txt")).apply { for (i in 0 until 1000) record(nihao, "詞$i"); flush() }
+            UserPhraseModel(f("learned.txt")).flush()
+            val text = f("learned.txt").readText(); val lines = text.trimEnd().lines()
+            f("learned.txt").writeText(when (how) {
+                "切一半" -> text.substring(0, text.length / 2)
+                "中間壞一行" -> (lines.take(500) + "ㄋㄧˇ\t壞" + lines.drop(501)).joinToString("\n", postfix = "\n")
+                "少了幾行" -> (lines.take(100) + lines.last()).joinToString("\n", postfix = "\n")
+                else -> text + "ㄋㄧˇ\t亂\tx\n"
+            })
+            val m = UserPhraseModel(f("learned.txt"))
+            assertEquals(how, 1000, m.phrases(nihao).size)
+            m.record(nihao, "新詞"); m.flush()
+            assertEquals(how, 1001, UserPhraseModel(f("learned.txt")).phrases(nihao).size)
+        }
+    }
+
+    @Test fun damagedLearnedFileWithoutBackupKeepsWhatIsReadable() {
+        f("learned.txt").writeText("$nihao\t妳好\t3\t7\t2\nㄏㄨㄟˋ\t會")
+        val m = UserPhraseModel(f("learned.txt"))
+        assertEquals(3, m.pickCount(nihao, "妳好"))
+        m.record(nihao, "你好"); m.flush()
+        assertTrue("原本那份要留著", dir.listFiles()!!.any { ".old" in it.name && "ㄏㄨㄟˋ" in it.readText() })
+    }
+
+    @Test fun nothingIsDeletedWhenTheSaveFails() {
+        val emo = EmoticonStore(dir); val name = emo.addSticker(byteArrayOf(1, 2, 3))!!
+        val clip = ClipboardStore(f("clipboard.json")); clip.add("甲"); clip.add("乙")
+        val m = UserPhraseModel(f("learned.txt")); m.record(nihao, "妳好"); m.flush()
+        restart()
+        diskFull {
+            assertFalse("要知道沒刪成功", emo.removeSticker(name))
+            assertFalse(clip.clearUnpinned())
+            assertFalse(clip.remove(clip.items[0].id))
+            assertNotNull(m.reset())
+            assertNull("沒存成功不能說加好了", emo.addSticker(byteArrayOf(4)))
+        }
+        assertTrue(name in emo.stickers && emo.stickerFile(name)!!.exists())
+        assertEquals(1, File(dir, "stickers").listFiles()!!.size)
+        assertEquals(2, clip.items.size)
+        assertEquals(1, m.pickCount(nihao, "妳好"))
+        restart()
+        assertEquals(2, ClipboardStore(f("clipboard.json")).items.size)
+        assertTrue(name in EmoticonStore(dir).stickers)
+        assertEquals(1, UserPhraseModel(f("learned.txt")).pickCount(nihao, "妳好"))
+    }
+
+    @Test fun quietSaveIsRetriedAndReported() {
+        val said = java.util.concurrent.atomic.AtomicInteger()
+        SavedFile.onProblem = { said.incrementAndGet() }
+        val clip = ClipboardStore(f("clipboard.json"))
+        diskFull { clip.add("甲"); SavedFile.flush(); clip.add("乙"); SavedFile.flush() }
+        SavedFile.onProblem = null
+        assertEquals("同一次問題只說一次", 1, said.get())
+        clip.add("丙")
+        restart()
+        assertEquals(3, ClipboardStore(f("clipboard.json")).items.size)
+    }
+
+    @Test fun deletedThingsAreNotInTheBackup() {
+        val clip = ClipboardStore(f("clipboard.json")); clip.add("密碼一二三"); clip.add("乙")
+        SavedFile.flush()
+        assertTrue(clip.remove(clip.items.first { it.text == "密碼一二三" }.id))
+        SavedFile.flush()
+        assertFalse(kept.contains("密碼一二三"))
+    }
+
+    /** 鍵盤被系統關掉又重開：舊的那份不能再把新的蓋掉 */
+    @Test fun anOldKeyboardInstanceCannotOverwriteTheNewOne() {
+        val old = UserPhraseModel(f("learned.txt")); old.record(nihao, "妳好")
+        val new = UserPhraseModel(f("learned.txt"))
+        assertEquals("還沒寫完的也要帶過來", 1, new.pickCount(nihao, "妳好"))
+        new.record(nihao, "你好"); new.flush()
+        old.record(nihao, "擬好"); old.flush(); new.flush()
+        assertEquals(listOf("你好", "妳好").sorted(), UserPhraseModel(f("learned.txt")).phrases(nihao))
     }
 }

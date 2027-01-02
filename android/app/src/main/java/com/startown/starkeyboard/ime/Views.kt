@@ -244,9 +244,10 @@ class TopBar(context: Context, style: KeyboardStyle) : FrameLayout(context) {
     var hiddenTools: Set<ToolbarItem> = emptySet()
     var onScriptToggle: (() -> Unit)? = null
     var onToolbar: ((ToolbarItem) -> Unit)? = null
-    var onCandidate: ((Int) -> Unit)? = null
+    /** 點了第幾個；第二個是「畫面上那一排是哪來的」，點的當下背景可能已經算出新的 */
+    var onCandidate: ((Int, Any?) -> Unit)? = null
     /** 長按候選字：移除不要的詞 */
-    var onCandidateLongPress: ((Int) -> Unit)? = null
+    var onCandidateLongPress: ((Int, Any?) -> Unit)? = null
     var onTrailing: ((Trailing) -> Unit)? = null
     var onEditor: ((Boolean) -> Unit)? = null
     var onEditorExtra: (() -> Unit)? = null
@@ -256,20 +257,36 @@ class TopBar(context: Context, style: KeyboardStyle) : FrameLayout(context) {
     var style = style
         set(value) {
             field = value
+            drawn = null
             redraw()
         }
 
     private sealed class Content {
         object Toolbar : Content()
-        data class Candidates(val composition: String, val items: List<String>, val trailing: Trailing) : Content()
+        data class Candidates(val composition: String, val items: List<String>, val trailing: Trailing, val token: Any? = null) : Content()
         data class Editor(val prompt: String, val text: String, val extra: String, val confirm: String, val source: String? = null) : Content()
     }
 
     private var content: Content = Content.Toolbar
 
     fun showToolbar() { content = Content.Toolbar; redraw() }
-    fun showCandidates(composition: String, items: List<String>, trailing: Trailing) {
-        content = Content.Candidates(composition, items, trailing); redraw()
+    fun showCandidates(composition: String, items: List<String>, trailing: Trailing, token: Any? = null) {
+        content = Content.Candidates(composition, items, trailing, token); redraw()
+    }
+
+    /** 手指還按著就先不換：不然那一下會不算，或是放開時變成點到別的字 */
+    private var touching = false
+    private var drawn: Any? = null
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) touching = true
+        val used = super.dispatchTouchEvent(e)
+        // 點選是排在放開之後才執行的，所以這裡也要排在它後面
+        if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) post { touching = false; redraw() }
+        return used
+    }
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        touching = false
     }
     /** source：翻譯時的「原文語言」按鈕（其他編輯框不用就是 null） */
     fun showEditor(prompt: String, text: String, extra: String, confirm: String, source: String? = null) {
@@ -279,6 +296,11 @@ class TopBar(context: Context, style: KeyboardStyle) : FrameLayout(context) {
     private val tint get() = if (style.theme.dark) style.theme.keyText else style.theme.specialText
 
     private fun redraw() {
+        if (touching) return
+        // 一樣的內容不用整排重建（每個鍵都會叫一次）
+        val look = listOf(content, scriptTitle, hiddenTools, candidateFontSp)
+        if (look == drawn) return
+        drawn = look
         removeAllViews()
         val t = style.theme
         // 整條（工具列、選字區、編輯框）都墊一層半透明的底，放背景照片時圖示和字才看得清楚（深色主題墊深色）
@@ -323,9 +345,9 @@ class TopBar(context: Context, style: KeyboardStyle) : FrameLayout(context) {
                 // 字加粗；第一個（按空白會送出的）放在主題色的膠囊裡，一眼就看得到
                 for ((i, s) in c.items.take(40).withIndex()) {
                     val first = i == 0
-                    row.addView(Tap(context, s, candidateFontSp, if (first) style.candidatePillText else t.keyText, true) { onCandidate?.invoke(i) }.apply {
+                    row.addView(Tap(context, s, candidateFontSp, if (first) style.candidatePillText else t.keyText, true) { onCandidate?.invoke(i, c.token) }.apply {
                         setPadding(dpi(11f), 0, dpi(11f), 0)
-                        setOnLongClickListener { onCandidateLongPress?.invoke(i); true }
+                        setOnLongClickListener { onCandidateLongPress?.invoke(i, c.token); true }
                         val base = KeyFonts.get(context, style.fontId) ?: android.graphics.Typeface.DEFAULT
                         typeface = android.graphics.Typeface.create(base, android.graphics.Typeface.BOLD)
                         if (first) {

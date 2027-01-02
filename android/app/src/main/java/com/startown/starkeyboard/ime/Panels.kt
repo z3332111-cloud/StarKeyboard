@@ -132,7 +132,7 @@ class EmojiPanel(
         if (grid.editing) {
             when (ref) {
                 is Ref.Custom -> if (kind == PanelKind.SYMBOLS) store.removeSymbol(ref.s) else store.removeCustom(ref.s)
-                is Ref.Sticker -> { store.removeSticker(ref.name); bitmaps.remove(ref.name) }
+                is Ref.Sticker -> if (store.removeSticker(ref.name)) bitmaps.remove(ref.name) else notSaved(context)
                 else -> return
             }
             select(current)
@@ -174,7 +174,7 @@ class EmojiPanel(
 
 /** 展開的候選字（全部列出來） */
 @SuppressLint("ViewConstructor")
-class CandidatePanel(context: Context, private val style: KeyboardStyle, onSelect: (Int) -> Unit, onBack: () -> Unit, onBackspace: () -> Unit,
+class CandidatePanel(context: Context, private val style: KeyboardStyle, onSelect: (Int, Any?) -> Unit, onBack: () -> Unit, onBackspace: () -> Unit,
                      private val radicalOf: (Char) -> String? = { null }) : LinearLayout(context) {
     private val grid = ChipGrid(context, style)
     // 部首篩選：上面一排部首，點了只留那個部首的單字
@@ -186,7 +186,7 @@ class CandidatePanel(context: Context, private val style: KeyboardStyle, onSelec
 
     init {
         orientation = VERTICAL
-        grid.onSelect = { i -> shown.getOrNull(i)?.let(onSelect) }
+        grid.onSelect = { i -> shown.getOrNull(i)?.let { onSelect(it, token) } }
         radicalScroll.addView(radicalRow)
         addView(radicalScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(grid, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
@@ -194,7 +194,22 @@ class CandidatePanel(context: Context, private val style: KeyboardStyle, onSelec
             LayoutParams(LayoutParams.MATCH_PARENT, dpi(40f)))
     }
 
-    fun setCandidates(texts: List<String>) {
+    /** 這一排是哪來的（點的時候一起交回去） */
+    private var token: Any? = null
+    private var touching = false
+    private var next: Pair<List<String>, Any?>? = null
+    /** 手指還按著就先不換 */
+    override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
+        if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) touching = true
+        val used = super.dispatchTouchEvent(e)
+        if (e.actionMasked == android.view.MotionEvent.ACTION_UP || e.actionMasked == android.view.MotionEvent.ACTION_CANCEL)
+            post { touching = false; next?.let { next = null; setCandidates(it.first, it.second) } }
+        return used
+    }
+
+    fun setCandidates(texts: List<String>, from: Any? = null) {
+        if (touching) { next = texts to from; return }
+        token = from
         if (texts == all) return
         all = texts
         filter = null
@@ -228,6 +243,9 @@ class CandidatePanel(context: Context, private val style: KeyboardStyle, onSelec
         }
     }
 }
+
+/** 刪除、清除要確定存好才算。存不進去時東西都還在 */
+private fun notSaved(context: Context) = Toast.makeText(context, "沒有刪掉：存不進去，可能是手機空間滿了", Toast.LENGTH_LONG).show()
 
 /** 剪貼簿紀錄：點一下貼上、📌 釘選、✕ 刪除 */
 @SuppressLint("ViewConstructor")
@@ -362,7 +380,7 @@ class ClipboardPanel(
                 menu.show()
             }
             if (store.categories.isNotEmpty()) row.addView(folder, LayoutParams(dpi(40f), dpi(40f)))
-            row.addView(Tap(context, "✕", 15f, t.keyText.withAlpha(0.5f)) { store.remove(item.id); reload() }, LayoutParams(dpi(40f), dpi(40f)))
+            row.addView(Tap(context, "✕", 15f, t.keyText.withAlpha(0.5f)) { if (!store.remove(item.id)) notSaved(context); reload() }, LayoutParams(dpi(40f), dpi(40f)))
             row.setOnClickListener { onInsert(item.text) }
             list.addView(swipeable(row, item))
             list.addView(View(context).apply { setBackgroundColor(t.shadow.withAlpha(0.4f)) }, LayoutParams(LayoutParams.MATCH_PARENT, maxOf(1, dpi(0.5f))))
@@ -432,7 +450,7 @@ class ClipboardPanel(
                     val far = v.width * 0.3f
                     when {
                         dx < -far && e.actionMasked == android.view.MotionEvent.ACTION_UP ->
-                            v.animate().translationX(-v.width.toFloat()).setDuration(150).withEndAction { store.remove(item.id); reload() }.start()
+                            v.animate().translationX(-v.width.toFloat()).setDuration(150).withEndAction { if (!store.remove(item.id)) notSaved(context); reload() }.start()
                         dx > far && e.actionMasked == android.view.MotionEvent.ACTION_UP ->
                             v.animate().translationX(0f).setDuration(150).withEndAction { store.togglePin(item.id); reload() }.start()
                         else -> v.animate().translationX(0f).setDuration(150).withEndAction { reveal(0f) }.start()
@@ -450,7 +468,7 @@ class ClipboardPanel(
     }
     private fun clearTapped() {
         if (confirmClear) {
-            store.clearUnpinned()
+            if (!store.clearUnpinned()) notSaved(context)
             confirmClear = false
             clearButton.text = "清暫存"
             reload()
@@ -946,7 +964,7 @@ class SettingsPanel(
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
             row.addView(Tap(context, "刪除", 13f, t.specialText, true) {
-                shortcuts.remove(item)
+                if (!shortcuts.remove(item)) notSaved(context)
                 (row.parent as? android.view.ViewGroup)?.removeView(row)
             }.apply { background = roundRect(t.special, dp(10f)); setPadding(dpi(12f), dpi(6f), dpi(12f), dpi(6f)) },
                 LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))

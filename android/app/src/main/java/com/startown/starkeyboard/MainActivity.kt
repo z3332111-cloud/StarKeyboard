@@ -343,8 +343,8 @@ class MainActivity : Activity() {
             PICK_STICKER -> {
                 val out = ByteArrayOutputStream()
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                EmoticonStore(filesDir).addSticker(out.toByteArray())
-                toast("做好貼圖了！在鍵盤的 ☺ › ⭐ 我的")
+                val saved = EmoticonStore(filesDir).addSticker(out.toByteArray()) != null
+                toast(if (saved) "做好貼圖了！在鍵盤的 ☺ › ⭐ 我的" else "貼圖存不進去，可能是手機空間滿了")
             }
         }
     }
