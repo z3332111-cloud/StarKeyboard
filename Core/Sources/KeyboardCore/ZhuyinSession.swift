@@ -301,9 +301,11 @@ final class ZhuyinSession {
     }
 
     /// 選字前：前文可能在查完之後變了。elsewhere：換到別的輸入框，前面選過的字不能和這裡的接成一個詞
-    func contextMoved(to context: String, elsewhere: Bool) {
+    /// before：游標前面真正的字（看不到就是 nil）。前面選的那段已經不在游標前面（移走游標、App 清掉了文字），也不能接
+    func contextMoved(to context: String, elsewhere: Bool, before: String? = nil) {
         lastContext = context
-        if elsewhere {
+        let said = picks.isEmpty ? lastWord?.text ?? "" : picks.map { $0.text }.joined()
+        if elsewhere || before.map({ !$0.hasSuffix(said) }) == true {
             picks = []
             lastWord = nil
             pickedOffTop = false

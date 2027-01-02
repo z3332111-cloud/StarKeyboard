@@ -444,4 +444,29 @@ extension StressTests {
         XCTAssertLessThan(most, 500)
         XCTAssertLessThanOrEqual(peak.ids, 110_000)
     }
+
+    /// 同一個輸入框，前面選的字已經不在游標前面：不接；看不到前文的 App 照常學
+    func testPicksAreNotJoinedWhenThePreviousPartIsGone() throws {
+        for (before, joined) in [("中國", true), ("", false), ("國很大", false), (nil, true)] as [(String?, Bool)] {
+            let s = try session(), e = try XCTUnwrap(s.engine)
+            for c in "ㄍㄨㄛˊㄐㄧㄚ" { _ = s.type(c) }
+            s.refresh(context: "")
+            _ = s.pick(try XCTUnwrap(s.candidates.firstIndex { $0.text == "國" }), learn: true)
+            s.contextMoved(to: before ?? "", elsewhere: false, before: before)
+            s.refresh(context: before ?? "")
+            XCTAssertEqual(s.pick(try XCTUnwrap(s.candidates.firstIndex { $0.text == "家" }), learn: true), "家")
+            XCTAssertEqual(e.wasPicked(readings: ["ㄍㄨㄛˊ", "ㄐㄧㄚ"], text: "國家"), joined, before ?? "看不到")
+        }
+        // 分開打的兩個字（夏、夏）也一樣
+        for (before, joined) in [("夏", true), ("夏天", false)] {
+            let s = try session(), e = try XCTUnwrap(s.engine)
+            for (n, context) in ["", before].enumerated() {
+                for c in "ㄒㄧㄚˋ" { _ = s.type(c) }
+                s.refresh(context: context)
+                s.contextMoved(to: context, elsewhere: false, before: n == 0 ? nil : context)
+                _ = s.pick(try XCTUnwrap(s.candidates.firstIndex { $0.text == "夏" }), learn: true)
+            }
+            XCTAssertEqual(e.wasPicked(readings: ["ㄒㄧㄚˋ", "ㄒㄧㄚˋ"], text: "夏夏"), joined, before)
+        }
+    }
 }

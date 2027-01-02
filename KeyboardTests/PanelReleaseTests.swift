@@ -261,7 +261,8 @@ final class PanelReleaseTests: XCTestCase {
     func testWordsAreNotJoinedAcrossTextFields() throws {
         KeyboardViewController.testResources = try XCTUnwrap(resources())
         defer { KeyboardViewController.testResources = nil }
-        for (how, press) in [("點候選", nil), ("標點", KeyAction.text("，"))] as [(String, KeyAction?)] {
+        // 換輸入框；不知道是哪個輸入框；同一個輸入框但前面的字被清掉
+        for (how, press) in [("點候選", nil), ("標點", KeyAction.text("，")), ("編號不明", nil), ("清掉文字", nil)] as [(String, KeyAction?)] {
             let keyboard = HostedKeyboard()
             try withKeyboard(keyboard) { vc in
                 for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
@@ -274,8 +275,12 @@ final class PanelReleaseTests: XCTestCase {
                 let bar = try XCTUnwrap(allViews(vc.view).compactMap { $0 as? TopBarView }.first)
                 bar.onCandidate?(try XCTUnwrap(vc.shownCandidates.firstIndex(of: "國")))
                 XCTAssertEqual(keyboard.host.text, "國")
-                keyboard.host.documentIdentifier = UUID()
-                keyboard.host.place("", cursor: 0)
+                vc.textDidChange(nil)
+                switch how {
+                case "編號不明": keyboard.host.hidesIdentifier = true
+                case "清掉文字": keyboard.host.place("", cursor: 0)
+                default: keyboard.host.documentIdentifier = UUID(); keyboard.host.place("", cursor: 0)
+                }
                 vc.textDidChange(nil)
                 wait()
                 if let press = press {
@@ -283,8 +288,34 @@ final class PanelReleaseTests: XCTestCase {
                 } else {
                     bar.onCandidate?(try XCTUnwrap(vc.shownCandidates.firstIndex(of: "家")))
                 }
-                XCTAssertTrue(keyboard.host.text.hasPrefix("家"), how + keyboard.host.text)
+                XCTAssertTrue(keyboard.host.text.contains("家"), how + keyboard.host.text)
                 XCTAssertFalse(vc.hasLearned(word, "國家"), how)
+            }
+        }
+    }
+
+    /// 舊畫面取消貼上時，不能清掉新畫面剛打的那組符號
+    func testCancellingInOneScreenKeepsTheOtherScreensPair() throws {
+        let board = UIPasteboard.general, saved = board.string
+        defer { board.string = saved }
+        board.string = "內容"
+        let old = HostedKeyboard(), new = HostedKeyboard()
+        func grid(_ k: HostedKeyboard) -> KeyboardGridView? { allViews(k.view).compactMap { $0 as? KeyboardGridView }.first }
+        func paste(_ k: HostedKeyboard) { allViews(k.view).compactMap { $0 as? TopBarView }.first?.onPaste?() }
+        let pair = KeySpec(face: .text(""), action: .text("「」"))
+        try withKeyboard(new) { _ in
+            try withKeyboard(old) { _ in
+                grid(old)?.onKey?(pair)
+                old.host.place("「」", cursor: 2)
+                old.host.lag = 0.5
+                paste(old)                     // 舊畫面還在確認位置
+                grid(new)?.onKey?(pair)        // 新畫面打了一組
+                old.viewWillDisappear(false)   // 舊畫面才收起來
+                new.host.place("「」", cursor: 2)
+                paste(new)
+                pump(0.4)
+                XCTAssertEqual(new.host.text, "「內容」")
+                XCTAssertEqual(old.host.text, "「」", "舊的那次不能再貼")
             }
         }
     }

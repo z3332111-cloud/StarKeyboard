@@ -246,6 +246,7 @@ final class PhraseIndex {
                 self.rowCache.set(id, Row(reading: SQLiteDB.text(stmt, 1), phrase: SQLiteDB.text(stmt, 2), score: SQLiteDB.double(stmt, 3)))
             }
         }
+        _ = lookupCache.get(cacheKey)   // 舊的一批裡缺詞的那份拿掉，不要留兩份
         lookupCache.set(cacheKey, ids)
         newIDs += ids.count
         return ids.isEmpty ? nil : ids

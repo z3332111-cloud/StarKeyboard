@@ -1076,7 +1076,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         if !hangulShown.isEmpty && !(textDocumentProxy.documentContextBeforeInput ?? "").hasSuffix(hangulShown) {
             finishHangul()
         }
-        if pastePending != nil, documentID != pastePendingDocument { cancelPendingPaste() }
+        if let pair = pendingPair, documentID != pair.document { cancelPendingPaste() }
+        if composer.isComposing { noteReadable() }
         // 注音打到一半，App 自己改了字、或換了輸入框：選字要照新的前文重查，還在背景算的舊結果不要了
         if !composer.readings.isEmpty, pinyinBuffer.isEmpty, kanaBuffer.isEmpty,
            documentID != askedDocument || !zhuyin.isFresh(after: candidateContext) {
@@ -1095,8 +1096,20 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     /// 送字之前：學習照現在的前文；換了輸入框的話，前一個框選過的字不能和這裡的接成一個詞
     private func noteWhereTyping() {
         let now = documentID
-        zhuyin.contextMoved(to: candidateContext, elsewhere: now != typedDocument)
+        // 不知道是哪個輸入框：不當成同一個
+        zhuyin.contextMoved(to: candidateContext, elsewhere: now == nil || now != typedDocument, before: textBefore)
         typedDocument = now
+    }
+    /// 在這個輸入框看過前文。有些 App 從來不給鍵盤看前文，空的不代表被清掉了
+    private var readableDocument: UUID?
+    private func noteReadable() {
+        if let now = documentID, now != readableDocument, !(textDocumentProxy.documentContextBeforeInput ?? "").isEmpty { readableDocument = now }
+    }
+    /// 游標前面真正的字；看不到就是 nil
+    private var textBefore: String? {
+        if let t = editorText { return editorCursor.map { String(t.prefix($0)) } ?? t }
+        noteReadable()
+        return documentID != nil && documentID == readableDocument ? textDocumentProxy.documentContextBeforeInput ?? "" : nil
     }
     /// 測試用：這個詞是不是學起來了
     func hasLearned(_ readings: [String], _ text: String) -> Bool { engine?.wasPicked(readings: readings, text: text) == true }
@@ -2558,7 +2571,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     private static var lastPair: PairPaste?
     /// 正在確認位置、還沒貼出去的那一次
     private var pastePending: Int?
-    private var pastePendingDocument: UUID?
+    private var pendingPair: PairPaste?
     private var pasteCount = 0
 
     /// 取消時連那組符號的紀錄也清掉：游標可能已經移進去、只是系統還沒說，再按一次不能又移一次
@@ -2566,7 +2579,9 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     private func dropPendingPaste() -> Bool {
         guard pastePending != nil else { return false }
         pastePending = nil
-        Self.lastPair = nil
+        // 紀錄是所有畫面共用的：只清自己這次要貼的那組，不要動到別的畫面剛打的
+        if Self.lastPair == pendingPair { Self.lastPair = nil }
+        pendingPair = nil
         return true
     }
 
@@ -2607,7 +2622,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
                 proxy.adjustTextPosition(byCharacterOffset: -back)
                 pasteCount += 1
                 pastePending = pasteCount
-                pastePendingDocument = document
+                pendingPair = pair
                 pasteInside(pair, s, token: pasteCount, tries: 8)
                 return
             }
@@ -2634,12 +2649,12 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             if untouched, pair.isInside(document: document, before: proxy.documentContextBeforeInput,
                              after: proxy.documentContextAfterInput, selected: proxy.selectedText) {
                 self.pastePending = nil
+                self.pendingPair = nil
                 self.finishPaste(s)
             } else if untouched, tries > 1, document == pair.document {
                 self.pasteInside(pair, s, token: token, tries: tries - 1)
             } else {
-                self.pastePending = nil
-                if Self.lastPair == pair { Self.lastPair = nil }
+                self.dropPendingPaste()
                 CrashTrail.mark("貼上：確認不了游標位置")
                 self.toast("不確定游標的位置，還沒貼\n再按一次就貼在游標這裡")
             }
