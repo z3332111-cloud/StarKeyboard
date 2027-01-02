@@ -217,4 +217,33 @@ final class LockedFileTests: XCTestCase {
             XCTAssertTrue(try kept.contains { try Data(contentsOf: $0) == bad })
         }
     }
+
+    /// 主檔讀得到但內容變少了：舊備份的詞多很多，要另外留著
+    func testSmallerMainDoesNotReplaceAFullerBackup() throws {
+        let url = dir.appendingPathComponent("learned.json"), backup = UserPhraseModel.backupURL(for: url)
+        let full = dir.appendingPathComponent("full.json")
+        let m = UserPhraseModel(fileURL: full)
+        for (r, p) in [("ㄗㄠˇ", "早"), ("ㄨㄢˇ", "晚"), ("ㄏㄠˇ", "好")] { m.record(reading: r, phrase: p) }
+        let three = try Data(contentsOf: full)
+        UserPhraseModel(fileURL: url).record(reading: "ㄗㄠˇ", phrase: "早")
+        try? FileManager.default.removeItem(at: backup)
+        try three.write(to: backup)
+        _ = UserPhraseModel(fileURL: url)
+        let kept = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.contains("damaged") }
+        XCTAssertEqual(try kept.map { try Data(contentsOf: $0) }, [three])
+        XCTAssertEqual(try Data(contentsOf: backup), try Data(contentsOf: url))
+    }
+
+    /// 主檔好、舊備份一時讀不到：鍵盤照常學，但不動那份備份
+    func testUnreadableBackupIsNotReplaced() throws {
+        let url = dir.appendingPathComponent("learned.json"), backup = UserPhraseModel.backupURL(for: url)
+        UserPhraseModel(fileURL: url).record(reading: "ㄗㄠˇ", phrase: "早")
+        try? FileManager.default.removeItem(at: backup)
+        try Data("舊備份".utf8).write(to: backup)
+        let unlock = try lock("learned.bak.json")
+        UserPhraseModel(fileURL: url).record(reading: "ㄨㄢˇ", phrase: "晚")
+        try unlock()
+        XCTAssertEqual(try Data(contentsOf: backup), Data("舊備份".utf8))
+        XCTAssertTrue(String(decoding: try Data(contentsOf: url), as: UTF8.self).contains("晚"))
+    }
 }

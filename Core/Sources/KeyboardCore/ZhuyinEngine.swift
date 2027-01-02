@@ -34,6 +34,7 @@ final class ZhuyinEngine {
     private let column: String
     private var cache: [String: [Scored]] = [:]
     private var lookupCache: [String: [(phrase: String, score: Double)]] = [:]
+    private var lookupEntries = 0
     private var fuzzyCache: [String: [Scored]] = [:]
     private struct Completion {
         let text: String
@@ -68,7 +69,7 @@ final class ZhuyinEngine {
             defer { queryLock.unlock() }
             guard newValue != fuzzyStorage else { return }
             fuzzyStorage = newValue
-            segmentationMemo.removeAll()
+            clearSegmentations()
             fuzzyCache.removeAll()
             alternativeCache.removeAll()
         }
@@ -191,8 +192,12 @@ final class ZhuyinEngine {
         if let cached = lookupCache[key] { return cached }
         var out: [(phrase: String, score: Double)] = []
         defer {
-            if lookupCache.count >= 512 { lookupCache.removeAll() }
-            lookupCache[key] = out
+            // 用總筆數管記憶體（大多數組合是空的），不是用幾組：以前 512 組，長句子一輪就滿、一直重查
+            if lookupCache.count >= 3000 || lookupEntries + out.count > 24000 {
+                lookupCache.removeAll()
+                lookupEntries = 0
+            }
+            if lookupCache.updateValue(out, forKey: key) == nil { lookupEntries += out.count }
         }
         if key.contains("|") {
             // 拼音簡拼 s 可能是 ㄙ 或 ㄕ（寫成「ㄙ|ㄕ*」）：每種組合都查
@@ -429,7 +434,7 @@ final class ZhuyinEngine {
     /// 句尾的語氣詞（太厲害了「吧」、對不起「啦」）：字典和語料多半是新聞和百科，很少有語氣詞，
     /// 不補一點的話句尾會變成「了八」「起拉」。只在整串的最後一個字加分
     static let endingParticles: Set<String> = ["吧", "啦", "耶", "喔", "囉", "嗎", "呢", "啊", "嘛"]
-    static let endingParticleBonus = 0.8
+    static let endingParticleBonus = 0.5
     private static let numerals = Set("零一二三四五六七八九十百千萬兩第")
 
     static func isEndingParticle(_ text: String, after tail: String, reading: String) -> Bool {
@@ -469,18 +474,34 @@ final class ZhuyinEngine {
         return result
     }
 
+    /// 斷詞走到某個位置的一條走法
+    private struct PathState {
+        var score: Double
+        var errors: Int
+        var start: Int
+        var fromTail: String
+        var text: String
+        var partScore: Double
+    }
+
+    /// 最近幾次斷詞每個位置的走法。打字時只有最後面在變，前面一樣的不用重算；
+    /// 以前每按一鍵都整句重算，一句話打到幾十個字還沒送出時會越來越卡。學到新詞就清掉
+    private var recentRuns: [(context: String, readings: [String], states: [[String: PathState]])] = []
+    /// 每按一鍵最多試 1＋ZhuyinSession.gluedLimit 種拆法，再算一次候選：留夠才接得上
+    private static let recentRunLimit = 8
+
+    var cacheCounts: (rows: Int, lookups: Int, ids: Int, ngrams: Int) { index.cacheCounts }
+
+    private func clearSegmentations() {
+        segmentationMemo.removeAll()
+        recentRuns.removeAll()
+    }
+
     private func computeSegmentation(of readings: [String], contextual: Bool)
         -> (parts: [(start: Int, text: String, score: Double)], errors: Int, score: Double) {
         let n = readings.count
         guard n > 0 else { return ([], 0, 0) }
-        struct State {
-            var score: Double
-            var errors: Int
-            var start: Int
-            var fromTail: String
-            var text: String
-            var partScore: Double
-        }
+        typealias State = PathState
         func better(_ e: Int, _ s: Double, than old: State?) -> Bool {
             guard let old else { return true }
             return e < old.errors || (e == old.errors && s > old.score)
@@ -493,7 +514,19 @@ final class ZhuyinEngine {
         }
         var states = [[String: State]](repeating: [:], count: n + 1)
         states[0][contextual ? contextTail : ""] = State(score: 0, errors: 0, start: 0, fromTail: "", text: "", partScore: 0)
-        for i in 1...n {
+        // 上次算過、前面一樣的部分直接拿來用。最後一個位置有句尾加分，不能共用
+        var done = 0
+        if contextual {
+            var source: [[String: PathState]] = []
+            for run in recentRuns where run.context == contextTail {
+                let limit = min(run.readings.count, n) - 1
+                var same = 0
+                while same < limit, run.readings[same] == readings[same] { same += 1 }
+                if same > done { done = same; source = run.states }
+            }
+            if done > 0 { states.replaceSubrange(0...done, with: source[0...done]) }
+        }
+        for i in (done + 1)...n {
             var next: [String: State] = [:]
             for k in 1...min(Self.maxPhraseLength, i) {
                 let start = i - k
@@ -538,6 +571,10 @@ final class ZhuyinEngine {
                 next = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
             }
             states[i] = next
+        }
+        if contextual {
+            if recentRuns.count >= Self.recentRunLimit { recentRuns.removeFirst() }
+            recentRuns.append((contextTail, readings, states))
         }
         guard let bestEnd = states[n].min(by: { ranksFirst($0, $1) }) else { return ([], n, -Double.infinity) }
         var key = bestEnd.key
@@ -1215,7 +1252,7 @@ final class ZhuyinEngine {
         }
         guard !used.isEmpty, used.count == text.count, used.count <= Self.maxPhraseLength else { return }
         userModel.record(reading: used.joined(separator: "-"), phrase: text, tier: tier)
-        segmentationMemo.removeAll()
+        clearSegmentations()
         contextCache.removeAll()
         cache.removeAll()
         fuzzyCache.removeAll()
@@ -1227,12 +1264,13 @@ final class ZhuyinEngine {
         queryLock.lock()
         defer { queryLock.unlock() }
         index.trimCaches()
-        segmentationMemo.removeAll()
+        clearSegmentations()
         contextCache.removeAll()
         cache.removeAll()
         fuzzyCache.removeAll()
         alternativeCache.removeAll()
         lookupCache.removeAll()
+        lookupEntries = 0
         predictionRows.removeAll()
         userModel.trimCaches()
     }
@@ -1243,7 +1281,7 @@ final class ZhuyinEngine {
         queryLock.lock()
         defer { queryLock.unlock() }
         guard userModel.retryLoadIfNeeded() else { return false }
-        segmentationMemo.removeAll()
+        clearSegmentations()
         contextCache.removeAll()
         cache.removeAll()
         fuzzyCache.removeAll()
@@ -1304,7 +1342,7 @@ final class ZhuyinEngine {
     }
 
     private func clearQueryCaches() {
-        segmentationMemo.removeAll()
+        clearSegmentations()
         contextCache.removeAll()
         cache.removeAll()
         fuzzyCache.removeAll()
@@ -1315,7 +1353,7 @@ final class ZhuyinEngine {
         queryLock.lock()
         defer { queryLock.unlock() }
         userModel.reset()
-        segmentationMemo.removeAll()
+        clearSegmentations()
         contextCache.removeAll()
         cache.removeAll()
         fuzzyCache.removeAll()
@@ -1470,7 +1508,7 @@ final class UserPhraseModel {
             apply(snap)
             // 讀得到的這份就是「上一份好的」：留一份備份（不覆寫成空的）
             if !snap.counts.isEmpty || !(snap.blocked ?? []).isEmpty {
-                try? Self.writeProtected(data, to: backup)
+                refreshBackup(data, snap, at: backup)
             }
             return .loaded
         }
@@ -1489,6 +1527,22 @@ final class UserPhraseModel {
         }
         note("學習紀錄檔壞掉了，也沒有備份可以用，壞的那份另外留著")
         return .startedOverAfterDamage
+    }
+
+    /// 主檔讀得到：更新備份。但「讀得到」不代表內容最完整，所以
+    /// 舊備份一時讀不到就先不動它；舊備份的詞多很多、或是壞的，先另外留一份再換
+    private func refreshBackup(_ data: Data, _ snap: Snapshot, at backup: URL) {
+        switch SafeFile.read(backup) {
+        case .unreadable: return
+        case .missing: break
+        case .data(let old):
+            if old == data { return }
+            let before = Self.decode(old)
+            if before.map({ $0.counts.count > snap.counts.count * 2 }) ?? true {
+                guard SafeFile.setAside(backup) else { return }
+            }
+        }
+        try? Self.writeProtected(data, to: backup)
     }
 
     private static func writeProtected(_ data: Data, to url: URL) throws {

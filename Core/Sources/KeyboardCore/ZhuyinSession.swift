@@ -38,7 +38,7 @@ final class ZhuyinSession {
     private var lastLogTime: Double = 0
 
     func note(_ what: String) {
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = clock()
         let gap = lastLogTime == 0 ? 0 : Int((now - lastLogTime) * 1000)
         lastLogTime = now
         let parts = composer.readings.joined(separator: " ")
@@ -49,6 +49,9 @@ final class ZhuyinSession {
     /// 很長的句子仍整段留著。超過這個音節數才把前面已經能決定的部分送出，新按的鍵不會被丟掉。
     static let overflowSyllables = 180
     static let keepTail = 8
+
+    /// 現在的時間（秒）；測試時換成固定的打字節奏
+    var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     func refresh(context: String) {
         lastContext = context
@@ -110,7 +113,7 @@ final class ZhuyinSession {
         defer { note(String(c) + (cursor != nil ? "（游標）" : "")) }
         if let i = cursor { editKeys(insert: c, at: i); return "" }
         if !composer.isComposing { startComposition() }
-        _ = composer.input(c, at: ProcessInfo.processInfo.systemUptime)
+        _ = composer.input(c, at: clock())
         if composer.syllables.count > Self.overflowSyllables {
             return commitOverflow()
         }
@@ -144,7 +147,7 @@ final class ZhuyinSession {
         defer { note("空白") }
         if let i = cursor { editKeys(insert: ZhuyinComposer.firstTone, at: i); return .stay }
         if composer.hasPendingSyllable {
-            composer.confirmSyllable(at: ProcessInfo.processInfo.systemUptime)
+            composer.confirmSyllable(at: clock())
             return .stay
         }
         if composer.isComposing {

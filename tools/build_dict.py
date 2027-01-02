@@ -147,11 +147,12 @@ def main(src, dst, opencc):
                 if line.startswith("#") or not line.strip():
                     continue
                 parts = line.split()
-                if len(parts) != 2 or not READING.match(parts[0]):
+                if len(parts) not in (2, 3) or not READING.match(parts[0]):
                     continue
                 key = (parts[0], parts[1])
-                if best.get(key, -99) < floor:
-                    best[key] = floor
+                least = float(parts[2]) if len(parts) == 3 else floor
+                if best.get(key, -99) < least:
+                    best[key] = least
 
     # 人名（公眾人物、歷史人物）：使用者回報打簡拼或打一半時「常常跑出人名」。
     # 分數壓到簡拼、預測不會主動推薦的那一級；完整打出注音還是找得到，打過一次就會記住

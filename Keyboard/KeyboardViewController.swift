@@ -156,6 +156,7 @@ final class KeyboardViewController: UIInputViewController {
     }
     /// 英文滑行輸入（字表在背景載入）
     private var glide: GlideDecoder?
+    private var glideLoading = false
     private var lastGlide: String?
     private var translating = false
     /// 快速翻譯：直接把輸入框裡的字換成翻譯（original 原文、current 現在輸入框裡的字）
@@ -219,8 +220,20 @@ final class KeyboardViewController: UIInputViewController {
     private(set) static var alive = 0
     /// 測試時不要真的結束程式
     static var allowsRestart = true
-    /// 模擬器測試用：測試程式裡沒有字典，指到打包好的那份
-    static var testDictionary: String?
+    /// 模擬器測試用：測試程式裡沒有字典、字表，指到打包好的鍵盤
+    static var testResources: URL?
+    static func resource(_ name: String, _ ext: String) -> URL? {
+        testResources.map { $0.appendingPathComponent(name + "." + ext) } ?? Bundle.main.url(forResource: name, withExtension: ext)
+    }
+    /// 模擬器測試用：改成以前的背景載入（收起來之後字表還會塞回來、過期的照片照樣解開），才能在同一次量出差多少
+    static var testOldLoads = false
+    /// 模擬器測試用：解開過幾張照片、其中幾張解開時已經沒人要了
+    static var photoDecodes = (all: 0, stale: 0)
+    /// 模擬器測試用：這個畫面現在拿著什麼大東西
+    var holding: (glide: Bool, photo: Bool) { (glide != nil, backgroundImage != nil) }
+    var dictionaryReady: Bool { zhuyinEngineStore != nil }
+    var candidateCount: Int { candidates.count }
+    var panelIsOpen: Bool { panelView != nil }
     /// 所有還活著的鍵盤畫面（不會讓它們多活）。當掉紀錄看過 iOS 留著 6 個、158MB：
     /// 新的畫面出現時，叫其他沒在顯示的畫面把大東西都放掉
     private static let screens = NSHashTable<KeyboardViewController>.weakObjects()
@@ -909,6 +922,7 @@ final class KeyboardViewController: UIInputViewController {
         closeCandidatePanel()
         finishPhotoAdjust()
         photoGeneration += 1   // 還在背景解開的照片不要了
+        photoTicket.cancel()
         photoLoading = false
         backgroundImage = nil
         backgroundImageView.image = nil
@@ -1239,10 +1253,14 @@ final class KeyboardViewController: UIInputViewController {
     private func typePair(_ pair: (open: String, close: String)) {
         if isComposing { commitAll() }
         clearSuggestions()
+        let proxy = textDocumentProxy
+        let fresh = editorText == nil && (proxy.selectedText ?? "").isEmpty
+            ? PairPaste(open: pair.open, close: pair.close, document: proxy.documentIdentifier,
+                        before: proxy.documentContextBeforeInput ?? "", after: proxy.documentContextAfterInput ?? "") : nil
         output(pair.open + pair.close)
         if editorText == nil {
-            textDocumentProxy.adjustTextPosition(byCharacterOffset: -pair.close.utf16.count)
-            Self.lastPair = PairPaste(open: pair.open, close: pair.close, at: Date())
+            proxy.adjustTextPosition(byCharacterOffset: -pair.close.utf16.count)
+            Self.lastPair = fresh
         }
         refreshTopBar()
     }
@@ -1938,11 +1956,17 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - 英文滑行輸入
 
     private func loadGlideWords() {
-        guard glide == nil, let url = Bundle.main.url(forResource: "glide_words", withExtension: "txt") else { return }
+        guard glide == nil, !glideLoading || Self.testOldLoads, let url = Self.resource("glide_words", "txt") else { return }
+        glideLoading = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
-            let decoder = GlideDecoder(text: text)
-            DispatchQueue.main.async { self?.glide = decoder }
+            let decoder = (try? String(contentsOf: url, encoding: .utf8)).map { GlideDecoder(text: $0) }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.glideLoading = false
+                // 載好時鍵盤已經收起來：不要塞回去，不然這個畫面會一直佔著字表，也不會再被清掉
+                guard !self.isLight || Self.testOldLoads else { return }
+                self.glide = decoder
+            }
         }
     }
 
@@ -2423,7 +2447,8 @@ final class KeyboardViewController: UIInputViewController {
         refreshTopBar()
     }
 
-    /// 鍵盤剛打出來、還沒放東西進去的那組符號。換畫面（切 App 再回來）也要記得，所以放在 static；只記符號，不記文章內容
+    /// 鍵盤剛打出來、還沒放東西進去的那組符號。換畫面（切 App 再回來）也要記得，所以放在 static。
+    /// 連同輸入框的編號和前後 20 個字一起比對，只放在記憶體、10 分鐘後就不用
     private static var lastPair: PairPaste?
 
     private var pasteKey: TopBarView.PasteKey {
@@ -2450,8 +2475,8 @@ final class KeyboardViewController: UIInputViewController {
         let proxy = textDocumentProxy
         if editorText == nil, let pair = Self.lastPair {
             // 剛打的空符號，游標滑到外面了：退回裡面再貼。只移游標、不刪字，最壞也只是貼在外面
-            let back = pair.stepsBack(before: proxy.documentContextBeforeInput ?? "", after: proxy.documentContextAfterInput ?? "",
-                                      selected: proxy.selectedText)
+            let back = pair.stepsBack(document: proxy.documentIdentifier, before: proxy.documentContextBeforeInput ?? "",
+                                      after: proxy.documentContextAfterInput ?? "", selected: proxy.selectedText)
             if back > 0 { proxy.adjustTextPosition(byCharacterOffset: -back) }
         }
         output(s)
@@ -3010,6 +3035,14 @@ final class KeyboardViewController: UIInputViewController {
 
     /// 背景照片正在解開的是第幾次（換照片時舊的結果就不要了）
     private var photoGeneration = 0
+    /// 這次讀照片還要不要；背景執行緒在真的解開之前會看
+    private final class PhotoTicket {
+        private let lock = NSLock()
+        private var gone = false
+        var cancelled: Bool { lock.lock(); defer { lock.unlock() }; return gone }
+        func cancel() { lock.lock(); gone = true; lock.unlock() }
+    }
+    private var photoTicket = PhotoTicket()
     private static let photoQueue = DispatchQueue(label: "star.photo", qos: .userInitiated)
 
     /// inBackground：在背景解開照片，好了再放上去（鍵盤打開時用，不卡住畫面）
@@ -3032,6 +3065,7 @@ final class KeyboardViewController: UIInputViewController {
         loadedPhoto = url?.path
         loadedMaxSide = need
         photoGeneration += 1
+        photoTicket.cancel()
         backgroundImage = nil   // 先放掉舊的，不要兩張同時在記憶體裡
         backgroundImageView.image = nil
         guard let url = url else { photoLoading = false; return }
@@ -3043,10 +3077,16 @@ final class KeyboardViewController: UIInputViewController {
         }
         photoLoading = true
         let generation = photoGeneration
+        let ticket = PhotoTicket()
+        photoTicket = ticket
         Self.photoQueue.async { [weak self] in
             // 排隊的時候記憶體可能又變少了：真的要解開之前再看一次
             let tight = CrashTrail.remainingBelow(Self.photoNeedsMB)
-            let image = tight ? nil : UIImage.downsampled(url: url, maxSide: need)
+            // 排隊時鍵盤已經收起來、或換了別張：不要再解開（每張要十幾 MB）
+            let stale = ticket.cancelled
+            if stale && !Self.testOldLoads { return }
+            let image = tight ? nil : autoreleasepool { UIImage.downsampled(url: url, maxSide: need) }
+            DispatchQueue.main.async { Self.photoDecodes.all += 1; if stale { Self.photoDecodes.stale += 1 } }
             DispatchQueue.main.async {
                 guard let self = self, generation == self.photoGeneration else { return }
                 self.photoLoading = false
@@ -3801,7 +3841,7 @@ private final class SharedEngines {
         guard !loading else { return }
         loading = true
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let path = KeyboardViewController.testDictionary ?? Bundle.main.path(forResource: "zhuyin", ofType: "sqlite"),
+            guard let path = KeyboardViewController.resource("zhuyin", "sqlite")?.path,
                   let db = SQLiteDB(path: path) else {
                 DispatchQueue.main.async { loading = false; waiting = [] }
                 return
@@ -3815,7 +3855,7 @@ private final class SharedEngines {
             let shared = SharedEngines(zhuyin: zhuyin, pinyin: pinyin, converter: ChineseConverter(db: db),
                                        radicals: Radicals.load(from: db), prefixes: zhuyin.syllablePrefixes(),
                                        fullSyllables: zhuyin.completeSyllables(), learning: [zhuyinUser, pinyinUser],
-                                       emoji: Bundle.main.url(forResource: "emoji_zh", withExtension: "txt").flatMap { EmojiSearch(url: $0) })
+                                       emoji: KeyboardViewController.resource("emoji_zh", "txt").flatMap { EmojiSearch(url: $0) })
             DispatchQueue.main.async {
                 loaded = shared
                 loading = false

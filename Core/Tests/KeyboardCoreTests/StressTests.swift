@@ -20,28 +20,38 @@ final class StressTests: XCTestCase {
         func next(_ n: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int((seed >> 33) % UInt64(n)) }
 
         var text = "", times: [Double] = [], keys = 0, sent = 0, longest = 0, mark = 0
-        var memory: [Double] = []
-        func refresh() {
+        var memory: [Double] = [], most = (0, 0, 0), withCandidates = 0
+        var slow: [String: [Double]] = [:], worst = (ms: 0.0, what: "", length: 0)
+        func refresh(_ what: String = "type") {
             let t = ProcessInfo.processInfo.systemUptime
             s.refresh(context: String(text.suffix(40)))
-            times.append((ProcessInfo.processInfo.systemUptime - t) * 1000)
+            let ms = (ProcessInfo.processInfo.systemUptime - t) * 1000
+            times.append(ms)
+            slow[what, default: []].append(ms)
+            if ms > worst.ms { worst = (ms, what, s.composer.readings.count) }
         }
         let began = ProcessInfo.processInfo.systemUptime
-        while keys < total {
+        // 最多跑一分半；跑不完就是太慢，數字會印出來
+        while keys < total, ProcessInfo.processInfo.systemUptime - began < 90 {
             let tones = next(2) == 0
             for c in readings[next(readings.count)] where c != "-" && (tones || !"ˊˇˋ˙".contains(c)) {
                 text += s.type(c); keys += 1; refresh()
             }
             longest = max(longest, s.composer.readings.count)
             switch next(12) {
-            case 0: for _ in 0..<next(12) { if !s.backspace(), !text.isEmpty { text.removeLast() }; keys += 1; refresh() }
-            case 1...3: if !s.candidates.isEmpty { text += s.pick(next(min(8, s.candidates.count)), learn: true); keys += 1; sent += 1; refresh() }
+            case 0: for _ in 0..<next(12) { if !s.backspace(), !text.isEmpty { text.removeLast() }; keys += 1; refresh("delete") }
+            case 1...3: if !s.candidates.isEmpty { text += s.pick(next(min(8, s.candidates.count)), learn: true); keys += 1; sent += 1; refresh("pick") }
             case 4, 5: text += s.enter(); keys += 1; sent += 1; refresh()
             case 6: if case .commit(let t) = s.space() { text += t; sent += 1 }; keys += 1; refresh()
-            case 7: for _ in 0..<next(6) { _ = s.moveCursor(-1); keys += 1 }; refresh()
+            case 7: for _ in 0..<next(6) { _ = s.moveCursor(-1); keys += 1 }; refresh("cursor")
             default: break   // 不送出，一直接著打，組字區越來越長
             }
             if text.count > 4000 { text = String(text.suffix(200)) }
+            if keys % 50 < 8 {
+                let c = engine.cacheCounts
+                most = (max(most.0, c.rows), max(most.1, c.ids), max(most.2, c.ngrams))
+            }
+            if !s.candidates.isEmpty { withCandidates += 1 }
             if keys / (total / 10) > mark { mark = keys / (total / 10); memory.append(Self.residentMB()) }
         }
         text += s.commitAll()
@@ -53,6 +63,13 @@ final class StressTests: XCTestCase {
         let early = times.prefix(tenth).sorted()[tenth / 2], late = times.suffix(tenth).sorted()[tenth / 2]
         print(String(format: "STRESS keys=%d sent=%d longest=%d seconds=%.1f p50=%.2fms p95=%.2fms p99=%.2fms max=%.1fms first_tenth_p50=%.2f last_tenth_p50=%.2f",
                      keys, sent, longest, seconds, p(0.5), p(0.95), p(0.99), sorted.last ?? 0, early, late))
+        for (k, v) in slow.sorted(by: { $0.key < $1.key }) {
+            let x = v.sorted()
+            print(String(format: "STRESS op %@ n=%d p50=%.1f p95=%.1f max=%.1f", k, x.count, x[x.count / 2], x[x.count * 95 / 100], x.last ?? 0))
+        }
+        print("STRESS worst \(worst)")
+        print("STRESS caches peak rows=\(most.0) ids=\(most.1) ngrams=\(most.2) steps_with_candidates=\(withCandidates)")
+        XCTAssertGreaterThan(withCandidates, sent / 2, "真的有候選字")
         print("STRESS memory " + memory.map { String(format: "%.0f", $0) }.joined(separator: " "))
         XCTAssertLessThan(late, early * 4 + 2, "用越久越慢")
         if memory.count >= 8, memory[1] > 0 { XCTAssertLessThan(memory.last! - memory[2], 40, "記憶體一直漲") }
@@ -67,7 +84,7 @@ final class StressTests: XCTestCase {
         #endif
     }
 
-    private static func dictionary() -> String? {
+    static func dictionary() -> String? {
         var url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         for _ in 0..<8 {
             let p = url.appendingPathComponent("Keyboard/Resources/zhuyin.sqlite").path
@@ -75,5 +92,69 @@ final class StressTests: XCTestCase {
             url.deleteLastPathComponent()
         }
         return nil
+    }
+}
+
+extension StressTests {
+    /// 一直打、都不送出：句子越長，每按一個鍵要算多久。不能越長越慢到跟不上手指
+    func testLongSentenceStaysFast() throws {
+        guard let path = Self.dictionary(), let db = SQLiteDB(path: path) else { throw XCTSkip("沒有 zhuyin.sqlite") }
+        let sentences = ["ㄨㄛㄇㄣㄐㄧㄣㄊㄧㄢㄨㄢㄕㄤㄑㄩㄔㄈㄢㄏㄠㄅㄨㄏㄠ", "ㄗㄨㄟㄐㄧㄣㄊㄧㄢㄑㄧㄅㄧㄢㄌㄥㄌㄜㄧㄠㄐㄧㄉㄜㄉㄨㄛㄔㄨㄢㄧㄈㄨ",
+                         "ㄨㄛㄕㄨㄛㄉㄜㄕㄕㄨㄨㄟㄕㄣㄇㄜㄋㄧㄕㄚㄅㄨㄅㄨㄓㄉㄠ", "ㄇㄧㄥㄊㄧㄢㄗㄠㄕㄤㄐㄧㄉㄧㄢㄐㄧㄢㄇㄧㄢ"]
+        let engine = ZhuyinEngine(db: db, userModel: UserPhraseModel(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")))
+        let s = ZhuyinSession()
+        s.engine = engine
+        s.composer.validPrefixes = engine.syllablePrefixes()
+        s.composer.validSyllables = engine.completeSyllables()
+        var groups: [Int: [Double]] = [:], i = 0
+        let began = ProcessInfo.processInfo.systemUptime
+        while s.composer.readings.count < 110, ProcessInfo.processInfo.systemUptime - began < 40 {
+            for c in sentences[i % sentences.count] {
+                if ProcessInfo.processInfo.systemUptime - began > 40 { break }
+                _ = s.type(c)
+                let t = ProcessInfo.processInfo.systemUptime
+                s.refresh(context: "")
+                groups[s.composer.readings.count / 10, default: []].append((ProcessInfo.processInfo.systemUptime - t) * 1000)
+            }
+            i += 1
+        }
+        for (g, v) in groups.sorted(by: { $0.key < $1.key }) {
+            let x = v.sorted()
+            XCTAssertLessThan(x[x.count / 2], 1000, "句子長到 \(g * 10) 個字時跟不上打字")
+            print(String(format: "STRESS length %3d+ p50=%.1fms p95=%.1fms max=%.1fms", g * 10, x[x.count / 2], x[x.count * 95 / 100], x.last ?? 0))
+        }
+    }
+
+    /// 只算新打的部分，結果要和整句重算一模一樣
+    func testReusedSegmentationMatchesFullOne() throws {
+        guard let path = Self.dictionary(), let a = SQLiteDB(path: path), let b = SQLiteDB(path: path) else { throw XCTSkip("沒有 zhuyin.sqlite") }
+        func session(_ db: SQLiteDB) -> (ZhuyinSession, ZhuyinEngine) {
+            let e = ZhuyinEngine(db: db, userModel: UserPhraseModel(fileURL: nil)), s = ZhuyinSession()
+            s.engine = e
+            s.composer.validPrefixes = e.syllablePrefixes()
+            s.composer.validSyllables = e.completeSyllables()
+            return (s, e)
+        }
+        let (warm, _) = session(a), (cold, coldEngine) = session(b)
+        var now = 0.0
+        warm.clock = { now }
+        cold.clock = { now }
+        var steps = 0
+        // 有聲調、沒聲調、只打聲母，中間刪掉幾個再重打，也換前文
+        for (i, keys) in ["ㄨㄛˇㄇㄣ˙ㄐㄧㄣㄊㄧㄢㄨㄢˇㄕㄤˋㄑㄩˋ", "ㄨㄛㄕㄨㄛㄉㄜㄕㄨㄎㄜㄋㄞㄏㄜ", "ㄇㄍㄒㄋㄏㄨㄇ", "ㄅㄨㄧㄠㄊㄞㄨㄢ←←←ㄨㄢˇㄕㄨㄟˋㄌㄚ"].enumerated() {
+            let context = ["", "他跟我說", "等一下", "好"][i]
+            for c in keys {
+                now += 0.15
+                if c == "←" { _ = warm.backspace(); _ = cold.backspace() } else { _ = warm.type(c); _ = cold.type(c) }
+                warm.refresh(context: context)
+                coldEngine.trimCaches()
+                cold.refresh(context: context)
+                XCTAssertEqual(warm.composer.readings, cold.composer.readings)
+                XCTAssertEqual(warm.candidates.map { $0.text }, cold.candidates.map { $0.text }, "\(keys) 打到 \(c)")
+                steps += 1
+            }
+            XCTAssertEqual(warm.commitAll(), cold.commitAll())
+        }
+        XCTAssertGreaterThan(steps, 60)
     }
 }

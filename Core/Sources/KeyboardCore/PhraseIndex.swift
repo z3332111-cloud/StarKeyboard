@@ -186,6 +186,13 @@ final class PhraseIndex {
         return (Double(ngramCount(a + b + x)) + 3 * bigram(x, b)) / (Double(ngramCount(a + b)) + 3)
     }
 
+    /// 現在暫存了多少（測試和量記憶體用）
+    var cacheCounts: (rows: Int, lookups: Int, ids: Int, ngrams: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (rowCache.count, lookupCache.count, lookupCache.values.reduce(0) { $0 + $1.count }, ngramCache.count)
+    }
+
     /// 記憶體快不夠時：丟掉暫存
     func trimCaches() {
         lock.lock()
@@ -225,6 +232,7 @@ final class PhraseIndex {
         db.run("SELECT reading, phrase, score FROM phrases WHERE rowid = ?1", [.int(id)]) { stmt in
             found = Row(reading: SQLiteDB.text(stmt, 0), phrase: SQLiteDB.text(stmt, 1), score: SQLiteDB.double(stmt, 2))
         }
+        if rowCache.count >= Self.maxRows { rowCache.removeAll() }
         rowCache[id] = found
         return found
     }

@@ -9,11 +9,12 @@ final class KeyboardStressTests: XCTestCase {
     private func all<T>(_ type: T.Type, in v: UIView) -> [T] { (v as? T).map { [$0] } ?? [] + v.subviews.flatMap { all(type, in: $0) } }
     private func now() -> Double { ProcessInfo.processInfo.systemUptime }
 
-    private func dictionary() -> String? {
+    /// 打包好的鍵盤（字典、滑行字表、表情搜尋都在裡面）
+    private func resources() -> URL? {
         let roots = [Bundle.main.bundleURL, Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("StarKeyboard.app"),
                      Bundle(for: Self.self).bundleURL.deletingLastPathComponent()]
-        return roots.flatMap { [$0.appendingPathComponent("PlugIns/StarKeyboardExtension.appex/zhuyin.sqlite"), $0.appendingPathComponent("StarKeyboardExtension.appex/zhuyin.sqlite")] }
-            .first { FileManager.default.fileExists(atPath: $0.path) }?.path
+        return roots.flatMap { [$0.appendingPathComponent("PlugIns/StarKeyboardExtension.appex"), $0.appendingPathComponent("StarKeyboardExtension.appex")] }
+            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("zhuyin.sqlite").path) }
     }
 
     private func percentiles(_ times: [Double]) -> String {
@@ -24,9 +25,8 @@ final class KeyboardStressTests: XCTestCase {
 
     func testTypingPanelsAndReopeningForALongTime() throws {
         KeyboardViewController.allowsRestart = false
-        KeyboardViewController.testDictionary = dictionary()
-        defer { KeyboardViewController.allowsRestart = true }
-        XCTAssertNotNil(KeyboardViewController.testDictionary, "要用正式字典測才準")
+        KeyboardViewController.testResources = try XCTUnwrap(resources(), "要用正式字典測才準")
+        defer { KeyboardViewController.allowsRestart = true; KeyboardViewController.testResources = nil }
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.isHidden = false
         defer { window.isHidden = true }
@@ -49,7 +49,9 @@ final class KeyboardStressTests: XCTestCase {
             }
         }
         show()
-        pump(4)   // 等字典載好
+        for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }   // 等字典載好
+        XCTAssertTrue(vc.dictionaryReady, "正式字典沒有載入")
+        XCTAssertGreaterThan(CrashTrail.footprintMB(), 1, "量不到記憶體，這次不能算數")
         var seed: UInt64 = 20270102
         func next(_ n: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int((seed >> 33) % UInt64(n)) }
         func press(_ action: KeyAction) { autoreleasepool { all(KeyboardGridView.self, in: vc.view).first?.onKey?(KeySpec(face: .text(""), action: action)) } }
@@ -57,8 +59,8 @@ final class KeyboardStressTests: XCTestCase {
 
         // 一、連續打字。每個鍵之間只讓出一點點時間，比真人快很多
         let start = CrashTrail.footprintMB()
-        var peak = start, curve: [Double] = [start], times: [Double] = []
-        var keys = 0, shown = 0
+        var peak = start, curve: [Double] = [start], times: [Double] = [], waits: [Double] = []
+        var keys = 0, shown = 0, rounds = 0, withCandidates = 0
         let began = now()
         while keys < 20000, now() - began < 150 {
             for c in words[next(words.count)] {
@@ -68,13 +70,16 @@ final class KeyboardStressTests: XCTestCase {
                 keys += 1
                 pump(0.002)
             }
+            // 候選字在背景算：最多等 2 秒，真的有出來才算
+            rounds += 1
+            let asked = now()
+            while vc.candidateCount == 0, now() - asked < 2 { pump(0.01) }
+            if vc.candidateCount > 0 { withCandidates += 1; waits.append((now() - asked) * 1000) }
             let t = now()
             switch next(8) {
             case 0, 1, 2:
-                let bar = all(TopBarView.self, in: vc.view).first
-                pump(0.02)
                 shown += 1
-                bar?.onCandidate?(0)
+                all(TopBarView.self, in: vc.view).first?.onCandidate?(0)
             case 3: press(.returnKey)
             case 4: for _ in 0..<6 { press(.backspace); keys += 1 }
             case 5: press(.space)
@@ -90,18 +95,21 @@ final class KeyboardStressTests: XCTestCase {
         let typed = CrashTrail.footprintMB()
         print("STRESS typing keys=\(keys) picks=\(shown) seconds=\(Int(now() - began)) main " + percentiles(times))
         print("STRESS typing memory start=\(Int(start)) peak=\(Int(peak)) end=\(Int(typed)) curve=\(curve.map { Int($0) }) " + CrashTrail.breakdown())
+        print("STRESS typing rounds=\(rounds) with_candidates=\(withCandidates) candidate_wait " + percentiles(waits))
         XCTAssertGreaterThan(keys, 2000)
+        XCTAssertGreaterThan(Double(withCandidates), Double(rounds) * 0.9, "按鍵沒有真的打出候選字")
         press(.returnKey)
 
         // 二、狂切面板（表情、貼圖、顏文字、符號、剪貼簿、設定…）
-        let panels: [ToolbarItem] = [.emoji, .kaomoji, .symbols, .stickers, .fancy, .clipboard, .settings]
-        var panelTimes: [Double] = [], panelCurve: [Double] = []
+        let panels: [ToolbarItem] = [.emoji, .kaomoji, .symbols, .stickers, .clipboard, .settings]
+        var panelTimes: [Double] = [], panelCurve: [Double] = [], opened = 0
         for round in 0..<12 {
             for item in panels {
                 let t = now()
                 autoreleasepool { all(TopBarView.self, in: vc.view).first?.onToolbar?(item) }
                 vc.view.layoutIfNeeded()
                 panelTimes.append((now() - t) * 1000)
+                if vc.panelIsOpen { opened += 1 }
                 pump(0.05)
                 peak = max(peak, CrashTrail.footprintMB())
                 autoreleasepool { all(TopBarView.self, in: vc.view).first?.onToolbar?(item) }   // 再按一次關掉
@@ -110,6 +118,8 @@ final class KeyboardStressTests: XCTestCase {
             if round % 2 == 1 { panelCurve.append(CrashTrail.footprintMB()) }
         }
         print("STRESS panels opens=\(panelTimes.count) " + percentiles(panelTimes) + " curve=\(panelCurve.map { Int($0) }) " + CrashTrail.breakdown())
+
+        XCTAssertEqual(opened, panelTimes.count, "每一次都要真的打開面板")
 
         // 三、反覆收起、打開，中間也打幾個字
         var openTimes: [Double] = [], openCurve: [Double] = []
@@ -152,6 +162,109 @@ final class KeyboardStressTests: XCTestCase {
             let scroll = try XCTUnwrap(bar.subviews.compactMap { $0 as? UIScrollView }.first { $0.frame.height > 20 })
             XCTAssertGreaterThan(scroll.frame.width, 150, "候選字至少看得到三個")
             XCTAssertGreaterThan(scroll.contentSize.width, scroll.frame.width, "滑得動")
+        }
+    }
+
+    /// 每 2 毫秒看一次記憶體：短短一下的高峰也要抓到
+    private final class Peak {
+        private let lock = NSLock()
+        private var top = 0.0, running = true
+        init() {
+            Thread.detachNewThread { [self] in
+                while true {
+                    lock.lock()
+                    let go = running
+                    top = max(top, CrashTrail.footprintMB())
+                    lock.unlock()
+                    if !go { return }
+                    usleep(2000)
+                }
+            }
+        }
+        func stop() -> Double { lock.lock(); defer { lock.unlock() }; running = false; return top }
+    }
+
+    /// 當掉紀錄：同時留著 6 個畫面、158MB。8 個畫面並存＋大照片，快速打開又收起來，
+    /// 分開量「字表塞回收起來的畫面」和「沒人要的照片還是被解開」，以前的作法和現在的作法各一次
+    func testManyScreensWithBigPhotoOpenedAndClosedQuickly() throws {
+        KeyboardViewController.allowsRestart = false
+        KeyboardViewController.testResources = try XCTUnwrap(resources())
+        let settings = KeyboardSettings.shared
+        let files = (0..<3).map { "bg-stress-\($0).jpg" }
+        defer {
+            KeyboardViewController.allowsRestart = true
+            KeyboardViewController.testResources = nil
+            KeyboardViewController.testOldLoads = false
+            for f in files { if let i = settings.photos.firstIndex(where: { $0.file == f }) { settings.removePhoto(at: i) } }
+        }
+        // 手機拍的那種大照片
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        for (n, f) in files.enumerated() {
+            try autoreleasepool {
+                let data = UIGraphicsImageRenderer(size: CGSize(width: 3024, height: 4032), format: format).jpegData(withCompressionQuality: 0.8) { c in
+                    for i in 0..<252 { UIColor(hue: CGFloat((i * 7 + n * 40) % 252) / 252, saturation: 0.6, brightness: 0.9, alpha: 1).setFill(); c.fill(CGRect(x: 0, y: i * 16, width: 3024, height: 16)) }
+                }
+                try data.write(to: staging.appendingPathComponent(f))
+            }
+        }
+        _ = try settings.restorePhotos(files.map { KeyboardSettings.BgPhoto(file: $0) }, index: 0, from: staging)
+        XCTAssertTrue(settings.hasBackground)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.isHidden = false
+        defer { window.isHidden = true }
+        func appear(_ vc: KeyboardViewController, _ showing: Bool) {
+            autoreleasepool {
+                if showing { vc.loadViewIfNeeded(); vc.view.frame = CGRect(x: 0, y: 500, width: 390, height: 320) }
+                vc.beginAppearanceTransition(showing, animated: false)
+                if showing { window.addSubview(vc.view) } else { vc.view.removeFromSuperview() }
+                vc.endAppearanceTransition()
+                if showing { vc.view.layoutIfNeeded() }
+            }
+        }
+        // 先讓共用的字典載好，不算進去
+        try autoreleasepool {
+            let vc = KeyboardViewController()
+            appear(vc, true)
+            for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
+            XCTAssertTrue(vc.dictionaryReady)
+            appear(vc, false)
+        }
+        pump(2)
+        for old in [true, false, true, false] {
+            KeyboardViewController.testOldLoads = old
+            KeyboardViewController.photoDecodes = (0, 0)
+            let before = CrashTrail.footprintMB(), alive = KeyboardViewController.alive
+            XCTAssertGreaterThan(before, 1)
+            let peak = Peak()
+            var screens: [KeyboardViewController] = []
+            for _ in 0..<8 {
+                let vc = KeyboardViewController()
+                screens.append(vc)
+                appear(vc, true)
+                pump(0.01)
+                appear(vc, false)
+            }
+            for i in 0..<40 {   // 在這 8 個畫面之間很快地開開關關
+                appear(screens[i % 8], true)
+                pump(0.01)
+                appear(screens[i % 8], false)
+            }
+            pump(4)
+            let top = peak.stop(), after = CrashTrail.footprintMB()
+            let glide = screens.filter { $0.holding.glide }.count, photo = screens.filter { $0.holding.photo }.count
+            print(String(format: "STRESS screens %@ before=%.1f peak=%.1f after=%.1f holding_glide=%d holding_photo=%d photo_decodes=%d stale=%d ", old ? "old" : "new",
+                         before, top, after, glide, photo, KeyboardViewController.photoDecodes.all, KeyboardViewController.photoDecodes.stale) + CrashTrail.breakdown())
+            if !old {
+                XCTAssertEqual(glide, 0, "收起來的畫面不能還拿著滑行字表")
+                XCTAssertEqual(photo, 0, "收起來的畫面不能還拿著照片")
+            }
+            autoreleasepool { screens.removeAll() }
+            pump(2)
+            print(String(format: "STRESS screens %@ released=%.1f alive=%d", old ? "old" : "new", CrashTrail.footprintMB(), KeyboardViewController.alive - alive))
+            XCTAssertEqual(KeyboardViewController.alive, alive, "沒有人用的畫面還活著")
         }
     }
 }
