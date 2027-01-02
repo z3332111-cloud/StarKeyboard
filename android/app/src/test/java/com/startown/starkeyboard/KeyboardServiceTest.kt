@@ -479,9 +479,43 @@ class KeyboardServiceTest : KeyboardHarness() {
             repeat(5) { call("deleteWordBackward") }
             assertEquals("早安你們", field.sent)
             // 收起來、同一個輸入框再打開
-            ime.onFinishInputView(false); ime.onFinishInput(); ime.onStartInput(box(7), false); ime.onStartInputView(box(7), false)
+            fun reopen() { ime.onFinishInputView(false); ime.onFinishInput(); ime.onStartInput(box(7), false); ime.onStartInputView(box(7), false) }
+            reopen()
             assertEquals("早安你們", field.sent)
+            call("backspace"); call("deleteWordBackward")
+            assertEquals("還是不收：前面的字不能少", "早安你們", field.sent)
+            field.gone = false; field.refusesComposing = false
+            if (partly) reopen() else call("backspace")
+            assertEquals("收了：底線那段要真的不見", "早安你們", field.text)
+            call("backspace"); assertEquals("早安你", field.text)
         }
+    }
+
+    /** 打開時留著的那段已經變成一般文字、或使用者選取了別的字：都不能動 */
+    @Test fun reopeningNeverTouchesOrdinaryText() {
+        for (selected in listOf(false, true)) {
+            attach(Field()); ime.onStartInputView(box(7), false)
+            field.commitText("早安", 1); type("ㄋㄧˇ"); field.gone = true
+            repeat(3) { call("backspace") }; settle()
+            ime.onFinishInputView(false); ime.onFinishInput()
+            field.gone = false
+            if (selected) field.setSelection(0, 3) else field.finishComposingText()
+            ime.onStartInput(box(7), false); ime.onStartInputView(box(7), false)
+            assertEquals("早安你", field.text)
+        }
+    }
+
+    /** 等字典的時候 App 改了內容，原本那段不在了：不能插到使用者點的地方 */
+    @Test fun nothingIsInsertedWhenTheOldTextIsGone() {
+        attach(Field()); ime.onStartInputView(box(7), false)
+        field.commitText("早安，再見", 1); field.setSelection(3, 3); type("ㄋㄧˇ")
+        val hold = stuck(); val old = field
+        for (c in "ㄏㄠˇ") key(c)
+        Thread { Thread.sleep(60); old.editable!!.replace(0, old.editable!!.length, "完全不一樣的內容"); old.setSelection(2, 2); hold.countDown() }.start()
+        ime.onUpdateSelection(4, 4, 6, 6, 3, 4); settle()
+        assertEquals("完全不一樣的內容", old.text)
+        assertEquals(0, composer.readings.size)
+        assertTrue("沒放進去的留著", offered())
     }
 
     /** 拼音字典還沒好、注音好了：說的是拼音 */

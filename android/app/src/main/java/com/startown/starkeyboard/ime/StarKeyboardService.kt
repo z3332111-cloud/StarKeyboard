@@ -414,7 +414,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         updateAutoShift()
         refreshTopBar()
         here = info   // 系統沒說是哪一欄，就當作不知道（不留底、不問）
-        leftover = false
+        clearLeftover()
         offerDraft(here)
         offerPaste()
         retryDictionary()
@@ -448,6 +448,20 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     private fun dropOldDrafts() { val now = android.os.SystemClock.uptimeMillis(); drafts.removeAll { now - it.at > 300_000 } }
     /** 輸入框沒把刪掉的、舊的字拿掉：不能結束組字，不然會變成真的打進去 */
     private var leftover = false
+    /** 留在輸入框裡、該拿掉的是哪幾個字 */
+    private var leftoverText = ""
+
+    /** 又打開了：還留著組字底線的那段現在拿掉；還是不收就記著，下一次刪除先處理它 */
+    private fun clearLeftover() {
+        val text = leftoverText
+        val ic = currentInputConnection
+        leftover = false
+        leftoverText = ""
+        // 換過的欄位、有選取文字（會被空字串取代）就不碰。已經變成一般文字的也不會被刪到：只動組字中的那段
+        if (text.isEmpty() || ic == null || !ic.getSelectedText(0).isNullOrEmpty() || ic.getTextBeforeCursor(text.length, 0)?.toString() != text) return
+        composingShown = text
+        clearComposing(ic)
+    }
 
     /** 只有一般打文字的欄位才留底：密碼、App 說不要記的、數字、電話、日期、不知道是什麼的都不留、不問、不放 */
     private fun isPrivate(info: EditorInfo?): Boolean {
@@ -467,6 +481,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         if (!isComposing) {
             if (composingShown.isEmpty() || ic != null && clearComposing(ic)) return ""
             leftover = true
+            leftoverText = composingShown
             return null
         }
         zyCursor = null   // ▏ 不能留在文章裡
@@ -485,20 +500,27 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         val there = composingShown.isEmpty() || !wait || ic?.getTextBeforeCursor(composingShown.length, 0)?.toString() == composingShown
         if (there && ic?.setComposingText(text, 1) == true) return text
         leftover = composingShown.isNotEmpty() && composingShown != text
-        val app = info?.packageName
-        if (keep && app != null && !isPrivate(info)) {
-            dropOldDrafts()
-            drafts.addLast(Draft(app, mode, composer.keys.toList(), pinyinBuffer, kanaBuffer, android.os.SystemClock.uptimeMillis()))
-            if (drafts.size > 5) drafts.removeFirst()
-        }
+        if (leftover) leftoverText = composingShown
+        if (keep) keepDraft(info)
         return null
     }
+
+    private fun keepDraft(info: EditorInfo? = here) {
+        val app = info?.packageName ?: return
+        if (isPrivate(info)) return
+        dropOldDrafts()
+        drafts.addLast(Draft(app, mode, composer.keys.toList(), pinyinBuffer, kanaBuffer, android.os.SystemClock.uptimeMillis()))
+        if (drafts.size > 5) drafts.removeFirst()
+    }
+    /** 選字列上那個「放回」說的是哪一段 */
+    private var offeredDraft: Draft? = null
 
     /** 剛剛沒送出的字：放在選字列問，點了才放進來。只說有，不顯示內容 */
     private fun offerDraft(info: EditorInfo?) {
         dropOldDrafts()
         val app = info?.packageName
-        if (isPrivate(info) || isComposing || editorText != null || drafts.none { it.app == app && it.mode in settings.enabledModes }) return
+        if (isPrivate(info) || isComposing || editorText != null) return
+        offeredDraft = drafts.lastOrNull { it.app == app && it.mode in settings.enabledModes } ?: return
         suggestions = listOf("↩︎ 放回剛剛沒送出的字")
         suggestionSource = SuggestionSource.DRAFT
         refreshTopBar()
@@ -508,7 +530,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         clearSuggestions()
         dropOldDrafts()   // 放著沒點、過了很久才點的也不算
         if (isComposing || isPrivate(here)) return
-        val d = drafts.lastOrNull { it.app == here?.packageName && it.mode in settings.enabledModes } ?: return
+        val d = drafts.firstOrNull { it === offeredDraft && it.app == here?.packageName && it.mode in settings.enabledModes } ?: return
         drafts.remove(d)
         if (mode != d.mode) {
             mode = d.mode
@@ -546,7 +568,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         zyCursor = null
         kanaBuffer = ""
         pinyinBuffer = ""
-        if (editorText == null && !finishHangul()) leftover = true
+        if (editorText == null && !finishHangul()) { leftover = true; leftoverText = hangulShown }
         forgetHangul()
         clearShown()
         suggestions = emptyList()
@@ -1725,6 +1747,17 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             val now = ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)
             val first = now?.let { it.startOffset + it.selectionStart } ?: start
             val last = now?.let { it.startOffset + it.selectionEnd } ?: end
+            // 原本那段還在原來的地方才改它；不在了（App 改過內容）就不寫，不然會插到使用者點的地方
+            val at = from - (now?.startOffset ?: 0)
+            val all = now?.text
+            if (all == null || at < 0 || at + typing.length > all.length || all.substring(at, at + typing.length) != typing) {
+                if (compositionText != typing) keepDraft()
+                resetComposition()
+                offerDraft(here)
+                refreshTopBar()
+                refreshReturnTitle()
+                return
+            }
             ic.beginBatchEdit()
             val text = leaveField(wait = false, keep = false)
             if (text == null) {
