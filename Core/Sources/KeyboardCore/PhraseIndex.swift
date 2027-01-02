@@ -29,9 +29,9 @@ final class PhraseIndex {
 
     private let db: SQLiteDB
     private let lock = NSLock()
-    private var rowCache: [Int: Row] = [:]
-    private var lookupCache: [String: [Int]] = [:]
-    private var ngramCache: [String: Int] = [:]
+    private var rowCache = TwoBatches<Int, Row>()
+    private var lookupCache = TwoBatches<String, [Int]>()
+    private var ngramCache = TwoBatches<String, Int>()
     private let hasNgrams: Bool
     /// 語料的總字數、不同的字有幾個（算單字機率用；打包時存在 ngrams 表的 #N、#V）
     private let totals: (n: Double, v: Double)
@@ -61,10 +61,27 @@ final class PhraseIndex {
         return found
     }
 
-    // 暫存上限：超過就整個清掉重來，記憶體不會一直長
+    // 暫存上限（新、舊兩批各這麼多），記憶體不會一直長
     private static let maxRows = 6000
     private static let maxLookups = 800
-    private static let maxNgrams = 12000
+    private static let maxNgrams = 6000
+
+    /// 新的一批放滿就變成舊的一批，更舊的才丟掉；舊的被用到會搬回新的。
+    /// 不能滿了就整個清空：手上正在用的那幾千個詞會變成一筆一筆重查
+    private struct TwoBatches<Key: Hashable, Value> {
+        private(set) var new: [Key: Value] = [:], old: [Key: Value] = [:]
+
+        mutating func get(_ key: Key) -> Value? {
+            if let v = new[key] { return v }
+            guard let v = old.removeValue(forKey: key) else { return nil }
+            new[key] = v
+            return v
+        }
+        mutating func set(_ key: Key, _ value: Value) { new[key] = value }
+        mutating func turnOver() { old = new; new = [:] }
+        mutating func removeAll() { new = [:]; old = [:] }
+        var count: Int { new.count + old.count }
+    }
 
     private init(db: SQLiteDB, prefixes: Set<String>, syllables: Set<String>, hasNgrams: Bool, totals: (n: Double, v: Double),
                  people: Set<String>, proper: Set<String>) {
@@ -190,7 +207,8 @@ final class PhraseIndex {
     var cacheCounts: (rows: Int, lookups: Int, ids: Int, ngrams: Int) {
         lock.lock()
         defer { lock.unlock() }
-        return (rowCache.count, lookupCache.count, lookupCache.values.reduce(0) { $0 + $1.count }, ngramCache.count)
+        let ids = [lookupCache.new, lookupCache.old].reduce(0) { $0 + $1.values.reduce(0) { $0 + $1.count } }
+        return (rowCache.count, lookupCache.count, ids, ngramCache.count)
     }
 
     /// 記憶體快不夠時：丟掉暫存
@@ -208,43 +226,48 @@ final class PhraseIndex {
     private func query(_ cacheKey: String, _ whereClause: String, _ args: [SQLiteDB.Value]) -> [Int]? {
         lock.lock()
         defer { lock.unlock() }
-        if let cached = lookupCache[cacheKey] { return cached.isEmpty ? nil : cached }
-        if lookupCache.count > Self.maxLookups { lookupCache.removeAll() }
-        if rowCache.count > Self.maxRows { rowCache.removeAll() }
+        if let cached = lookupCache.get(cacheKey) { return cached.isEmpty ? nil : cached }
+        makeRoom()
         var ids: [Int] = []
         db.run("SELECT rowid, reading, phrase, score FROM phrases " + whereClause, args) { stmt in
             let id = Int(SQLiteDB.double(stmt, 0))
             ids.append(id)
-            if self.rowCache[id] == nil {
-                self.rowCache[id] = Row(reading: SQLiteDB.text(stmt, 1), phrase: SQLiteDB.text(stmt, 2),
-                                   score: SQLiteDB.double(stmt, 3))
+            if self.rowCache.get(id) == nil {
+                self.rowCache.set(id, Row(reading: SQLiteDB.text(stmt, 1), phrase: SQLiteDB.text(stmt, 2), score: SQLiteDB.double(stmt, 3)))
             }
         }
-        lookupCache[cacheKey] = ids
+        lookupCache.set(cacheKey, ids)
         return ids.isEmpty ? nil : ids
+    }
+
+    /// 詞和「哪些詞」的清單一起換批：清單還在、詞卻被丟掉的話，就要一筆一筆重查
+    private func makeRoom() {
+        guard rowCache.new.count >= Self.maxRows || lookupCache.new.count >= Self.maxLookups else { return }
+        rowCache.turnOver()
+        lookupCache.turnOver()
     }
 
     private func row(_ id: Int) -> Row {
         lock.lock()
         defer { lock.unlock() }
-        if let r = rowCache[id] { return r }
+        if let r = rowCache.get(id) { return r }
         var found = Row(reading: "", phrase: "", score: -99)
         db.run("SELECT reading, phrase, score FROM phrases WHERE rowid = ?1", [.int(id)]) { stmt in
             found = Row(reading: SQLiteDB.text(stmt, 0), phrase: SQLiteDB.text(stmt, 1), score: SQLiteDB.double(stmt, 2))
         }
-        if rowCache.count >= Self.maxRows { rowCache.removeAll() }
-        rowCache[id] = found
+        makeRoom()
+        rowCache.set(id, found)
         return found
     }
 
     private func ngramCount(_ gram: String) -> Int {
         lock.lock()
         defer { lock.unlock() }
-        if let n = ngramCache[gram] { return n }
-        if ngramCache.count > Self.maxNgrams { ngramCache.removeAll() }
+        if let n = ngramCache.get(gram) { return n }
+        if ngramCache.new.count >= Self.maxNgrams { ngramCache.turnOver() }
         var n = 0
         db.run("SELECT n FROM ngrams WHERE gram = ?1", [.text(gram)]) { stmt in n = Int(SQLiteDB.double(stmt, 0)) }
-        ngramCache[gram] = n
+        ngramCache.set(gram, n)
         return n
     }
 }

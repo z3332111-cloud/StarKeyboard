@@ -360,4 +360,46 @@ extension StressTests {
         }
         XCTAssertGreaterThan(differs, 0, "前文沒有影響的話這個測試就沒有意義")
     }
+
+    /// 和模擬器壓力測試一樣的按鍵順序，從空的暫存開始：每按一下查幾次字典、算多久。
+    /// 手機查一次字典比電腦慢得多，所以限制的是次數
+    func testSameKeysAsTheScreenTestKeepQueriesLow() throws {
+        let words = ["ㄋㄧˇㄏㄠˇ", "ㄨㄛㄇㄣㄑㄩㄔㄈㄢ", "ㄐㄧㄣㄊㄧㄢㄊㄧㄢㄑㄧㄏㄣㄏㄠ", "ㄗㄞˋㄌㄨˋㄕㄤˋ", "ㄅㄨㄧㄠㄊㄞㄨㄢㄕㄨㄟ", "ㄒㄧㄝˋㄒㄧㄝˋㄋㄧˇ", "ㄉㄢˋㄍㄠ", "ㄇㄍㄒ", "ㄎㄜˇㄧˇㄇㄚ˙"]
+        let s = try session(), e = try XCTUnwrap(s.engine)
+        var seed: UInt64 = 20270102
+        func next(_ n: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int((seed >> 33) % UInt64(n)) }
+        WaitTrace.on = true
+        defer { WaitTrace.on = false }
+        var key = 0, text = "", steps: [(queries: Int, ms: Double, what: String)] = []
+        func step(_ what: String, _ f: () -> Void) {
+            let q = WaitTrace.totals.queries, t = WaitTrace.now(), n = s.composer.readings.count
+            f()
+            steps.append((WaitTrace.totals.queries - q, WaitTrace.now() - t, "\(what) \(n)音節 第\(key)鍵"))
+        }
+        func context() -> String { String(text.suffix(20)) }
+        while key < 900 {
+            for c in words[next(words.count)] {
+                step("打字") { text += s.type(c); s.refresh(context: context()) }
+                key += 1
+            }
+            switch next(8) {
+            case 0, 1, 2: step("選字") { text += s.pick(0, learn: true); s.refresh(context: context()); _ = e.associations(after: context()) }
+            case 3: step("換行送出") { text += s.commitAll(context: context()) }
+            case 4: for _ in 0..<6 { step("刪除") { if !s.backspace() { text = String(text.dropLast()) }; s.refresh(context: context()) }; key += 1 }
+            case 5: step("空白") { if case .commit(let t) = s.space() { text += t }; s.refresh(context: context()) }
+            case 6: step("標點") { text += s.commitAll(context: context()) + "，"; _ = e.associations(after: context()) }
+            default: break
+            }
+            key += 1
+        }
+        let q = steps.map { $0.queries }.sorted(), ms = steps.map { $0.ms }.sorted()
+        print(String(format: "STRESS queries steps=%d total=%d p50=%d p95=%d p99=%d max=%d ms p50=%.1f p95=%.1f p99=%.1f max=%.1f",
+                     q.count, q.reduce(0, +), q[q.count / 2], q[q.count * 95 / 100], q[q.count * 99 / 100], q[q.count - 1],
+                     ms[ms.count / 2], ms[ms.count * 95 / 100], ms[ms.count * 99 / 100], ms[ms.count - 1]))
+        for x in steps.sorted(by: { $0.queries > $1.queries }).prefix(8) { print(String(format: "STRESS most queries %d %.1fms ", x.queries, x.ms) + x.what) }
+        for x in steps.sorted(by: { $0.ms > $1.ms }).prefix(8) { print(String(format: "STRESS longest %d %.1fms ", x.queries, x.ms) + x.what) }
+        // 以前暫存滿了就整個清空，詞要一筆一筆重查：這一串要查 31 萬次，最多的一下 9297 次
+        XCTAssertLessThan(q.reduce(0, +), 60_000)
+        XCTAssertLessThan(q[q.count - 1], 2_500)
+    }
 }
