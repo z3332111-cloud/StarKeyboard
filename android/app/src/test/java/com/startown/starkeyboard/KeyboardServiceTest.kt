@@ -255,10 +255,14 @@ class KeyboardServiceTest : KeyboardHarness() {
     }
 
     @Test fun tappingASentenceWithAMissingSoundKeepsTheRest() {
-        type("ㄋㄧˇㄇˇ")
+        type("ㄏㄠˇㄇˇ")
         call("selectCandidate", 0, true, get<Any>("shown")); settle()
-        assertEquals("你", field.sent)
+        assertEquals("好", field.sent)
         assertEquals(listOf("ㄇˇ"), composer.readings.toList())
+        call("resetComposition"); attach(Field())
+        type("ㄇˇㄏㄠˇ")
+        repeat(3) { call("selectCandidate", 0, true, get<Any>("shown")); settle() }
+        assertEquals("點候選字不會送出注音", "", field.sent)
     }
 
     private fun pinyin(s: String) {
@@ -287,6 +291,125 @@ class KeyboardServiceTest : KeyboardHarness() {
         assertEquals("不收就整組都不要", "「」", field.text)
     }
 
+    @Test fun aBrokenDictionaryIsNotTreatedAsNoWords() {
+        val ready = get<ZhuyinEngine>("engine")
+        setEngine(null)
+        StarKeyboardService::class.java.getDeclaredField("dictionaryFailed").let { it.isAccessible = true; it.set(ime, true) }
+        type("ㄋㄧˇㄏㄠˇ")
+        repeat(3) { call("commitAll", false); call("space"); settle() }
+        assertEquals("字典打不開：不能送注音", "", field.sent)
+        assertEquals(2, composer.readings.size)
+        setEngine(ready)
+        call("commitAll", false); settle()
+        assertEquals("你好", field.sent)
+    }
+
+    @Test fun theWarningDoesNotCarryOverToAnotherField() {
+        type("ㄇˇㄋㄧˇ")
+        call("commitAll", false); settle()   // 提醒一次
+        assertEquals("", field.sent)
+        ime.onFinishInputView(false); attach(Field()); ime.onStartInputView(EditorInfo(), false)
+        type("ㄇˇㄋㄧˇ")
+        call("commitAll", false); settle()
+        assertEquals("換了一欄，要重新提醒", "", field.sent)
+        call("backspace"); type("ㄋㄧˇ")
+        call("commitAll", false); settle()
+        assertEquals("改過了，要重新提醒", "", field.sent)
+    }
+
+    @Test fun anIncompleteResultNeverLoops() {
+        val source = ZhuyinEngine::class.java.getDeclaredField("source").let { it.isAccessible = true; it.get(get<ZhuyinEngine>("engine")) as PhraseSource }
+        val e = ZhuyinEngine(source, UserPhraseModel(null))
+        type("ㄏㄠˇㄇˇㄋㄧˇ")
+        for (parts in listOf(0 to 0, 0 to 9)) assertFalse(call("sendKnownPart", composer.readings.toList(), ZhuyinEngine.Front("", parts.first, parts.second), true) as Boolean)
+        for (parts in listOf(0 to 0, 0 to 9)) assertFalse(call("sendKnownPart", composer.readings.toList(), ZhuyinEngine.Front("", parts.first, parts.second), true) as Boolean)
+        assertEquals("", field.sent)
+        assertEquals(3, composer.readings.size)
+        assertEquals(1, e.front(listOf("ㄏㄠˇ", "ㄇˇ")).count)
+    }
+
+    // 候選還沒更新就換地方
+
+    private fun leaveWhileBusy(leave: () -> Unit): Field {
+        type("ㄋㄧˇ")
+        val old = field
+        val hold = stuck()
+        for (c in "ㄏㄠˇ") key(c)   // 輸入框裡還是「你」
+        Thread { Thread.sleep(60); hold.countDown() }.start()
+        leave(); settle()
+        return old
+    }
+
+    @Test fun lastSoundsAreKeptWhenSwitchingFieldsQuickly() {
+        val old = leaveWhileBusy { ime.onFinishInputView(false); attach(Field()); ime.onStartInputView(EditorInfo(), false) }
+        assertEquals("你好", old.text)
+        assertEquals("", field.text)
+        assertEquals(0, composer.readings.size)
+    }
+
+    @Test fun lastSoundsAreKeptWhenTheAppSwitchesFieldsWithoutHidingTheKeyboard() {
+        val old = leaveWhileBusy { ime.onFinishInput(); attach(Field()); ime.onStartInput(EditorInfo(), false) }
+        assertEquals("你好", old.text)
+        assertEquals("", field.text)
+        assertEquals(0, composer.readings.size)
+    }
+
+    @Test fun lastSoundsAreKeptWhenTheCursorMovesQuickly() {
+        field.commitText("早安，再見", 1); field.setSelection(3, 3)
+        val old = leaveWhileBusy { field.setSelection(6, 6); ime.onUpdateSelection(4, 4, 6, 6, 3, 4) }
+        assertEquals("早安，你好再見", old.text)
+        assertEquals("游標停在使用者點的地方", 7, old.cursor)
+        assertEquals(0, composer.readings.size)
+    }
+
+    @Test fun whenTheDictionaryIsStuckTheSoundsStayAsTyped() {
+        type("ㄋㄧˇ")
+        val old = field
+        val hold = stuck()
+        for (c in "ㄏㄠˇ") key(c)
+        val start = System.nanoTime()
+        ime.onFinishInputView(false)
+        assertTrue("換欄不能卡太久", (System.nanoTime() - start) / 1e6 < 1000)
+        assertEquals("來不及查的照打的留著", "你ㄏㄠˇ", old.text)
+        attach(Field()); ime.onStartInputView(EditorInfo(), false)
+        hold.countDown(); settle()
+        assertEquals("你ㄏㄠˇ", old.text); assertEquals("", field.text)
+    }
+
+    @Test fun deletedWordsDoNotComeBackWhenTheAppRefusesOnce() {
+        for (leave in listOf(true, false)) {
+            attach(Field())
+            type("ㄋㄧˇ")
+            field.gone = true
+            repeat(3) { call("backspace") }; settle()
+            field.gone = false
+            if (leave) ime.onFinishInputView(false) else type("ㄏㄠˇ")
+            assertEquals(if (leave) "" else "好", field.text)
+            call("resetComposition")
+        }
+    }
+
+    @Test fun theCursorMarkIsNotLeftInTheText() {
+        type("ㄋㄧˇㄏㄠˇ")
+        call("placeZyCursor", 2); call("syncComposing")
+        ime.onFinishInputView(false)
+        assertEquals("你好", field.text)
+    }
+
+    private fun box(id: Int, type: Int = android.text.InputType.TYPE_CLASS_TEXT) = EditorInfo().apply { fieldId = id; packageName = "app.test"; inputType = type }
+
+    @Test fun refusedWordsComeBackOnlyInTheSameField() {
+        for ((back, type, want) in listOf(Triple(7, 1, 2), Triple(8, 1, 0), Triple(7, 0x81, 0))) {   // 0x81：密碼
+            attach(Field()); ime.onStartInput(box(7, type), false); ime.onStartInputView(box(7, type), false)
+            type("ㄋㄧˇㄏㄠˇ")
+            field.gone = true
+            ime.onFinishInputView(false); ime.onFinishInput()
+            attach(Field()); ime.onStartInput(box(back, type), false); ime.onStartInputView(box(back, type), false); settle()
+            assertEquals("回到 $back（類型 $type）", want, composer.readings.size)
+            call("resetComposition")
+        }
+    }
+
     // 檢查的方法自己也要會抓錯
 
     @Test fun theCheckCatchesMistakes() {
@@ -294,7 +417,7 @@ class KeyboardServiceTest : KeyboardHarness() {
         assertNull(mismatch(typed, emptyList(), "你ㄇˇ好"))
         assertNull(mismatch(typed, listOf("ㄏㄠˇ"), "你ㄇˇ"))
         for ((left, added, what) in listOf(Triple(emptyList<String>(), "你ㄇˇ", "漏了有字的音"), Triple(emptyList(), "你好", "悄悄拿掉沒字的音"), Triple(emptyList(), "你ㄇˇ好好", "多送"),
-            Triple(emptyList(), "你ㄇˇ貓", "送成別的字"), Triple(emptyList(), "你ㄇㄏㄠˇ", "有聲調被吃掉"), Triple(listOf("ㄋㄧˇ"), "你ㄇˇ", "剩下的不對")))
+            Triple(emptyList(), "你ㄇˇ貓", "送成別的字"), Triple(emptyList(), "你ㄇㄏㄠˇ", "有聲調被吃掉"), Triple(emptyList(), "ㄋㄧˇㄇˇ好", "有字的音送成注音"), Triple(listOf("ㄋㄧˇ"), "你ㄇˇ", "剩下的不對")))
             assertNotNull("要抓得到：$what", mismatch(typed, left, added))
         val old = field
         attach(Field()); old.commitText("跑錯欄", 1)
@@ -312,7 +435,7 @@ class KeyboardServiceTest : KeyboardHarness() {
         assertEquals(1, composer.readings.size)
         val old = get<Any>("shown")
         field.setSelection(1, 1)
-        moved(4, 1, 3, 4)   // 使用者點到最前面
+        moved(4, 1, 3, 4)   // 使用者點到別的地方
         assertEquals("字要留在原來的地方", "早安，你", field.text)
         assertEquals(0, composer.readings.size)
         call("tapped", 1, old); settle()

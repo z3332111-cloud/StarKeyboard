@@ -39,6 +39,7 @@ abstract class KeyboardHarness {
         var gone = false
         /** 再收幾次就不收了 */
         var accepts = Int.MAX_VALUE
+        override fun setComposingText(text: CharSequence?, pos: Int) = if (gone) false else super.setComposingText(text, pos)
         override fun commitText(text: CharSequence?, pos: Int) = if (gone || accepts-- <= 0) false else super.commitText(text, pos)
         override fun getExtractedText(request: android.view.inputmethod.ExtractedTextRequest?, flags: Int) = android.view.inputmethod.ExtractedText().also {
             it.text = text; it.selectionStart = android.text.Selection.getSelectionStart(editable); it.selectionEnd = cursor
@@ -151,8 +152,10 @@ abstract class KeyboardHarness {
             fun ok(i: Int, at: Int): Boolean = memo.getOrPut(i to at) {
                 if (i == used.size) return@getOrPut at == added.length
                 for (k in 1..minOf(ZhuyinEngine.MAX_PHRASE, used.size - i)) {
-                    for (p in e.fuzzyPhrases(used.subList(i, i + k))) if (p.text.isNotEmpty() && added.startsWith(p.text, at) && ok(i + k, at + p.text.length)) return@getOrPut true
+                    for (p in e.fuzzyPhrases(used.subList(i, i + k))) if (p.text.isNotEmpty() && ZhuyinEngine.commit(p.text) == p.text && added.startsWith(p.text, at) && ok(i + k, at + p.text.length)) return@getOrPut true
                 }
+                // 有字的音不能送成注音
+                if (e.fuzzyPhrases(listOf(used[i])).any { it.text.isNotEmpty() && ZhuyinEngine.commit(it.text) == it.text }) return@getOrPut false
                 val raw = ZhuyinEngine.display(used[i])
                 added.startsWith(raw, at) && ok(i + 1, at + raw.length)
             }
@@ -182,6 +185,7 @@ abstract class KeyboardHarness {
             f.gone = roll != 59 && r.nextInt(25) == 0   // 有時候 App 剛好不收字
             val items = if (roll in 3..5 && typed.isNotEmpty()) { layout(); texts(topBar).filter { it.hasOnClickListeners() && it.text.any { c -> c.code > 0x3200 } && it.text.none { c -> Bopomofo.kind(c) != null } } } else emptyList()
             val tapped = if (items.isEmpty()) null else items[r.nextInt(minOf(items.size, 10))]
+            val chip = tapped?.text?.toString().orEmpty()
             val what = when {
                 roll < 3 && typed.isNotEmpty() -> "刪除"
                 tapped != null -> "點「${tapped.text}」"
@@ -190,7 +194,6 @@ abstract class KeyboardHarness {
                 else -> { if (left.isEmpty()) left = syllables(); "打${left[0]}" }
             }
             log.addLast(what); if (log.size > 12) log.removeFirst()
-            if (what == "換輸入框") settle()   // 候選還沒更新就換的情況另外測
             val t = System.nanoTime()
             when {
                 what == "刪除" -> call("backspace")
@@ -211,6 +214,8 @@ abstract class KeyboardHarness {
             } else {
                 assertTrue("已經送出的字被改了：$why", f.sent.startsWith(sent))
                 val added = f.sent.drop(sent.length)
+                // 點的是哪個就送哪個；整句裡有音沒有字時只送前面那一段
+                if (tapped != null) assertTrue("點「$chip」卻送出「$added」：$why", added.isEmpty() || added == chip || codePoints(chip) < typed.size && chip.startsWith(added))
                 if (tapped != null || what == "送出") mismatch(typed, now, added)?.let { fail("$it：$why") }
                 else assertEquals("還沒要送就送出去了：$why", "", added)
                 if (what.startsWith("打")) {
@@ -225,6 +230,12 @@ abstract class KeyboardHarness {
             if (f.sent.length > 1500) { settle(); call("resetComposition"); closed.add(f to f.text); attach(Field()); left = "" }
         }
         settle()
+        // 最後還在打的那一欄也要對得起來
+        val typed = composer.readings.toList()
+        val sent = field.sent
+        mismatch(typed, emptyList(), field.text.removePrefix(sent))?.let { fail("最後那一欄不完整：$it") }
+        ime.onFinishInputView(false)
+        mismatch(typed, emptyList(), field.text.removePrefix(sent))?.let { fail("收起鍵盤後不完整：$it") }
         for ((o, text) in closed) assertEquals("以前的輸入框又被改了", text, o.text)
         return ms.sorted()
     }

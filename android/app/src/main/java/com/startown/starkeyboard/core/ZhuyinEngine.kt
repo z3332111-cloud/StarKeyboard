@@ -575,9 +575,10 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
 
     fun front(readings: List<String>): Front {
         val parts = bestSegments(readings)
+        check(parts.sumOf { it.span } == readings.size) { "斷詞結果不完整" }
         val known = parts.takeWhile { it.text.isNotEmpty() }
         val count = known.sumOf { it.span }
-        if (count == 0) return Front("", 0, parts.takeWhile { it.text.isEmpty() }.sumOf { maxOf(1, it.span) })
+        if (count == 0) return Front("", 0, parts.takeWhile { it.text.isEmpty() }.sumOf { it.span })
         // 前半段自己再湊一次（連打的字、學過的詞）；萬一湊出來又少了，就用整句裡的那幾段
         val some = if (count == readings.size) readings else readings.take(count)
         val text = if (bestSegments(some).any { it.text.isEmpty() }) known.joinToString("") { it.text } else composedSentence(some)
