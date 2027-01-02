@@ -1033,6 +1033,16 @@ class SettingsPanel(
         col.addView(height, LayoutParams(LayoutParams.MATCH_PARENT, dpi(40f)))
         toggle("選字列半透明（看得到後面的背景）", settings.barTranslucent) { settings.barTranslucent = it; onChange() }
         toggle("第一個候選字加底線", settings.candidateUnderline) { settings.candidateUnderline = it; onChange() }
+        header("輸入中的小動物")
+        note("選字列上面會多一條小走道，不會擋到候選字。打一個字，小動物就往前跑一步；刪掉字就回頭。鍵盤會高一點點。")
+        toggle("顯示小動物", settings.walkerOn) { settings.walkerOn = it; onChange(); rebuildHere() }
+        if (settings.walkerOn) {
+            val kind = settings.walkerKind
+            choices(WalkerKind.entries.map { it.title }, kind.ordinal) { settings.walkerKind = WalkerKind.entries[it]; onChange(); rebuildHere() }
+            if (kind.colors.isNotEmpty()) choices(kind.colors.map { it.second }, kind.colors.indexOfFirst { it.first == settings.walkerColor(kind) }) {
+                settings.setWalkerColor(kind, kind.colors[it].first); onChange()
+            }
+        }
         header("選字顏色")
         note("選字列第一個字（按空白鍵會送出的）的底色和字色。先選要改「底色」還是「字色」，再點色票，或用下面的滑桿自己調深淺。")
         choices(listOf("改底色", "改字色"), if (editingCandidateText) 1 else 0) { editingCandidateText = it == 1; rebuildHere() }

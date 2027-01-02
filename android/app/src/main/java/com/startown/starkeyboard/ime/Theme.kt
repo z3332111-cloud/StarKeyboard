@@ -1133,6 +1133,16 @@ class KeyboardSettings(context: Context) {
     var candidateUnderline: Boolean
         get() = p.getBoolean("candidateUnderline", true)
         set(v) = p.edit().putBoolean("candidateUnderline", v).apply()
+    /** 輸入中的小動物（預設關）。關掉再打開記得上次是哪一隻，每一隻各記自己的花色 */
+    var walkerOn: Boolean
+        get() = p.getBoolean("walkerOn", false)
+        set(v) = p.edit().putBoolean("walkerOn", v).apply()
+    var walkerKind: WalkerKind
+        get() = WalkerKind.named(p.getString("walker", null))
+        set(v) = p.edit().putString("walker", v.id).apply()
+    fun walkerColor(kind: WalkerKind): String = Walker(kind, p.getString("walkerColor-" + kind.id, null)).color
+    fun setWalkerColor(kind: WalkerKind, color: String) = p.edit().putString("walkerColor-" + kind.id, color).apply()
+    val walker: Walker? get() = if (walkerOn) Walker(walkerKind, walkerColor(walkerKind)) else null
 }
 
 /** 線條的顏色：線稿質感的外框、貓咪的尾巴鬍鬚眼睛肉球 */

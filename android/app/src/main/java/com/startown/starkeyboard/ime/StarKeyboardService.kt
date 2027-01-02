@@ -387,6 +387,8 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         }
         folderNameBox.visibility = View.GONE
         column.addView(folderNameBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (84 * dp).toInt()))
+        walkerView = WalkerView(this).apply { visibility = View.GONE }
+        column.addView(walkerView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (WalkerView.HEIGHT * dp).toInt()))
         column.addView(topBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (settings.candidateBarHeight * dp).toInt()))
         topBar.candidateFontSp = 23f * settings.candidateBarHeight / 50f
         column.addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, contentHeight()))
@@ -424,6 +426,9 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         rebuildKeys()
         updateAutoShift()
         refreshTopBar()
+        walkerView?.cleared()
+        walkerView?.show(settings.walker)
+        refreshWalker()
         here = info   // 系統沒說是哪一欄，就當作不知道（不留底、不問）
         clearLeftover()
         offerDraft(here)
@@ -630,7 +635,28 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         updateCandidates()
     }
 
+    private var walkerView: WalkerView? = null
+
+    /** 走道要不要出現。橫的、搜尋、調大小、畫面太小時整條收起來；不改選字列和按鍵的高度 */
+    private fun refreshWalker() {
+        val v = walkerView ?: return
+        val on = settings.walkerOn
+        val screen = resources.configuration
+        val room = !isLandscape && screen.screenWidthDp >= 240 && screen.screenHeightDp >= 400   // 分割畫面、太小：不要擠
+        val lane = if (on && room && folderNameBox.visibility == View.GONE && sizeBar == null) View.VISIBLE else View.GONE
+        if (v.visibility != lane) v.visibility = lane
+        if (!on) { v.show(null); return }
+        if (lane == View.VISIBLE) v.update(isComposing || hangulComposing)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // 先停住、放掉圖；走道留著，打字中鍵盤不會突然變矮。下次打開再讀
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) walkerView?.drop()
+    }
+
     override fun onFinishInputView(finishingInput: Boolean) {
+        walkerView?.drop()
         finishPhotoAdjust()
         leaveField()
         queue.job { engine?.userModel?.keepSafe(); pinyinEngine?.engine?.userModel?.keepSafe() }
@@ -1309,7 +1335,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         }
         if (!finishHangul()) return false   // 前面那段還沒進去，不能先送後面的
         val sent = currentInputConnection?.commitText(s, 1) == true
-        if (sent) { composingShown = ""; composingSeen = false }   // 送出的字會取代底下有底線的那段
+        if (sent) { composingShown = ""; composingSeen = false; walkerView?.typed(s); refreshWalker() }   // 送出的字會取代底下有底線的那段
         return sent
     }
 
@@ -1354,8 +1380,9 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         when {
             !selected.isNullOrEmpty() -> ic.commitText("", 1)
             ic.getTextBeforeCursor(1, 0).isNullOrEmpty() -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
-            else -> ic.deleteSurroundingTextInCodePoints(1, 0)
+            else -> if (ic.deleteSurroundingTextInCodePoints(1, 0)) walkerView?.deleted()
         }
+        refreshWalker()
     }
 
     /** 游標前面真正的字，不算還在組的那一段；看不到就是 null */
@@ -1958,6 +1985,8 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         if (editorText != null) return
+        // App 送出後把輸入框清空：小動物回到起點
+        if (newSelStart == 0 && newSelEnd == 0 && !isComposing) { walkerView?.cleared(); refreshWalker() }
         if (isComposing && candidatesStart >= 0 && newSelStart == candidatesEnd) composingSeen = true
         if (isComposing) { cursorMoved(newSelStart, newSelEnd, candidatesStart, candidatesEnd); return }
         if (!watchSent) return
@@ -2042,6 +2071,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         // 搜尋表情：小框打中文，候選列列出找到的表情
         val searchingEmoji = ed != null && tr == null && editorPurpose == EditorPurpose.EMOJI_SEARCH
         folderNameBox.visibility = if (namingFolder || editingClip || searchingClip || searchingEmoji) View.VISIBLE else View.GONE
+        refreshWalker()
         if (searchingClip) {
             clipResults = searchClipboard(ed ?: "")
             folderNameBox.updateSearch(ed ?: "", if (isComposing) compositionText else "", style)
@@ -2390,6 +2420,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         column.addView(bar, column.indexOfChild(topBar), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxOf((44 * dp).toInt(), topBar.layoutParams.height)))
         topBar.visibility = View.GONE
         sizeBar = bar
+        refreshWalker()
         toast("拖滑桿調整，下面的鍵盤可以直接試打")
     }
 
@@ -2398,6 +2429,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         column.removeView(bar)
         sizeBar = null
         topBar.visibility = View.VISIBLE
+        refreshWalker()
         toast("大小存好了")
     }
 
@@ -2894,6 +2926,8 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             bgImage.visibility = View.GONE
             tint.visibility = View.GONE
         }
+        if (isInputViewShown) walkerView?.show(settings.walker)
+        refreshWalker()
         topBar.hiddenTools = settings.hiddenTools
         topBar.style = s
         keyboard.style = s

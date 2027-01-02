@@ -41,6 +41,9 @@ android {
         }
     }
 
+    // 小動物的圖和 iPhone 共用同一份
+    sourceSets["main"].assets.srcDir(rootProject.projectDir.parentFile.resolve("Keyboard/Resources/Walker"))
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
