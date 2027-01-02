@@ -245,9 +245,48 @@ final class PanelReleaseTests: XCTestCase {
         try run({ vc, _, _ in
             allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: .text("，")))
         }, "他說「，」", "按了別的鍵")
+        // 取消後游標其實已經在裡面、只是系統還沒說：馬上再按一次，不能又往回移一格（會變成「他說內容「」」）
+        try run({ vc, host, paste in
+            let here = host.documentIdentifier
+            host.documentIdentifier = UUID(); vc.textDidChange(nil)
+            host.documentIdentifier = here; vc.textDidChange(nil)
+            paste()
+        }, "他說「內容」", "切走再切回來馬上重按")
         try run({ vc, _, _ in vc.viewWillDisappear(false) }, "他說「」", "開始收起來")
         try run({ vc, host, _ in host.documentIdentifier = UUID(); vc.textDidChange(nil) }, "他說「」", "系統說換了輸入框")
         try run({ _, host, _ in host.hidesIdentifier = true }, "他說「」", "中途不知道是哪個輸入框")
+    }
+
+    /// 在一個輸入框選「國」、切到另一個選「家」：字照送，但不能學成「國家」
+    func testWordsAreNotJoinedAcrossTextFields() throws {
+        KeyboardViewController.testResources = try XCTUnwrap(resources())
+        defer { KeyboardViewController.testResources = nil }
+        for (how, press) in [("點候選", nil), ("標點", KeyAction.text("，"))] as [(String, KeyAction?)] {
+            let keyboard = HostedKeyboard()
+            try withKeyboard(keyboard) { vc in
+                for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
+                @MainActor func wait() { for _ in 0..<100 where !vc.candidatesAreCurrent { pump(0.05) } }
+                for c in "ㄍㄨㄛˊㄐㄧㄚ" { allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: .zhuyin(c))) }
+                wait()
+                let word = ["ㄍㄨㄛˊ", "ㄐㄧㄚ"]
+                XCTAssertEqual(vc.typedReadings.count, 2)
+                XCTAssertFalse(vc.hasLearned(word, "國家"))
+                let bar = try XCTUnwrap(allViews(vc.view).compactMap { $0 as? TopBarView }.first)
+                bar.onCandidate?(try XCTUnwrap(vc.shownCandidates.firstIndex(of: "國")))
+                XCTAssertEqual(keyboard.host.text, "國")
+                keyboard.host.documentIdentifier = UUID()
+                keyboard.host.place("", cursor: 0)
+                vc.textDidChange(nil)
+                wait()
+                if let press = press {
+                    allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: press))
+                } else {
+                    bar.onCandidate?(try XCTUnwrap(vc.shownCandidates.firstIndex(of: "家")))
+                }
+                XCTAssertTrue(keyboard.host.text.hasPrefix("家"), how + keyboard.host.text)
+                XCTAssertFalse(vc.hasLearned(word, "國家"), how)
+            }
+        }
     }
 
     /// 輸入框編號是空值（系統沒有接著輸入框）：不能閃退，當成「不知道」，照游標的位置貼

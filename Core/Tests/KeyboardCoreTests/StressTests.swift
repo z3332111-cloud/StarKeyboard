@@ -402,4 +402,46 @@ extension StressTests {
         XCTAssertLessThan(q.reduce(0, +), 60_000)
         XCTAssertLessThan(q[q.count - 1], 2_500)
     }
+
+    /// 換了輸入框：前一個框選過的字不能和這裡的接成一個詞；沒換的話要接
+    func testPicksAreNotJoinedAcrossTextFields() throws {
+        let word = ["ㄍㄨㄛˊ", "ㄐㄧㄚ"]
+        for moved in [false, true] {
+            for commits in [false, true] {
+                let s = try session(), e = try XCTUnwrap(s.engine)
+                for c in "ㄍㄨㄛˊㄐㄧㄚ" { _ = s.type(c) }
+                s.refresh(context: "")
+                XCTAssertEqual(s.pick(try XCTUnwrap(s.candidates.firstIndex { $0.text == "國" }), learn: true), "國")
+                s.contextMoved(to: moved ? "" : "國", elsewhere: moved)
+                s.refresh(context: moved ? "" : "國")
+                let last = commits ? s.commitAll() : s.pick(try XCTUnwrap(s.candidates.firstIndex { $0.text == "家" }), learn: true)
+                XCTAssertEqual(last, "家")
+                XCTAssertEqual(e.wasPicked(readings: word, text: "國家"), !moved, "moved=\(moved) commits=\(commits)")
+            }
+        }
+    }
+
+    /// 輪流打好幾組候選很多的聲母，暫存一直換批：詞和清單要一起留、一起丟，不能又變成一筆一筆重查
+    func testSwitchingBetweenBigListsDoesNotRefetchRows() throws {
+        let s = try session(), e = try XCTUnwrap(s.engine)
+        let groups = ["ㄕㄐ", "ㄅㄒ", "ㄉㄕ", "ㄓㄍ", "ㄐㄕ", "ㄒㄕ", "ㄕㄉ", "ㄅㄕ", "ㄍㄓ", "ㄏㄕ"]
+        WaitTrace.on = true
+        defer { WaitTrace.on = false }
+        var most = 0, total = 0, peak = (rows: 0, ids: 0), memory: [Double] = [Self.residentMB()]
+        for _ in 0..<12 {
+            for g in groups {
+                let q = WaitTrace.totals.queries
+                for c in g { _ = s.type(c); s.refresh(context: "") }
+                let n = WaitTrace.totals.queries - q, c = e.cacheCounts
+                most = max(most, n); total += n
+                peak = (max(peak.rows, c.rows), max(peak.ids, c.ids))
+                while s.composer.isComposing { _ = s.backspace() }
+                s.refresh(context: "")
+            }
+            memory.append(Self.residentMB())
+        }
+        print("STRESS big lists total=\(total) most=\(most) peak_rows=\(peak.rows) peak_ids=\(peak.ids) memory=\(memory.map { Int($0) })")
+        XCTAssertLessThan(most, 500)
+        XCTAssertLessThanOrEqual(peak.ids, 110_000)
+    }
 }

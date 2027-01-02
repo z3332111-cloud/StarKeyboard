@@ -306,7 +306,8 @@ final class ZhuyinSession {
         if elsewhere {
             picks = []
             lastWord = nil
-            explicitOnly = false
+            pickedOffTop = false
+            explicitOnly = true   // 從這裡重新算
         }
     }
 

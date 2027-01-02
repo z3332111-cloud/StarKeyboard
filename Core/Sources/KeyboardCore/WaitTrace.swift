@@ -22,24 +22,23 @@ enum WaitTrace {
 
     static var totals: Totals { lock.lock(); defer { lock.unlock() }; return sums }
     static func add(_ change: (inout Totals) -> Void) { lock.lock(); change(&sums); lock.unlock() }
-    private static var longest: [String: (ms: Double, n: Int)] = [:]
-    /// 量某一段花多久，只留每一段最久的那次
+    private static var parts: [String: Double] = [:]
+    /// 量某一段花多久（同一個動作裡做好幾次就加起來）。一段可以包著另一段
     static func part<T>(_ name: String, _ body: () -> T) -> T {
-        guard on else { return body() }
+        guard on, Thread.isMainThread else { return body() }
         let from = now()
         defer {
             let ms = now() - from
             lock.lock()
-            let old = longest[name] ?? (0, 0)
-            longest[name] = (max(old.ms, ms), old.n + 1)
+            parts[name, default: 0] += ms
             lock.unlock()
         }
         return body()
     }
-    /// 每一段最久的那次，從久到短；讀完歸零
-    static func takeParts() -> [(name: String, ms: Double, n: Int)] {
-        lock.lock(); defer { longest = [:]; lock.unlock() }
-        return longest.map { ($0.key, $0.value.ms, $0.value.n) }.sorted { $0.1 > $1.1 }
+    /// 這個動作裡每一段花多久，從久到短；讀完歸零，所以每個動作分開算
+    static func takeParts() -> [(name: String, ms: Double)] {
+        lock.lock(); defer { parts = [:]; lock.unlock() }
+        return parts.map { ($0.key, $0.value) }.sorted { $0.1 > $1.1 }
     }
 
     static func now() -> Double { ProcessInfo.processInfo.systemUptime * 1000 }

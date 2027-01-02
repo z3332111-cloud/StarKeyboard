@@ -65,6 +65,9 @@ final class PhraseIndex {
     private static let maxRows = 6000
     private static let maxLookups = 800
     private static let maxNgrams = 6000
+    /// 清單裡的編號加起來最多幾個（一個 8 位元組）：同一個詞可以在很多張清單裡，只看詞數會低估
+    private static let maxIDs = 50_000
+    private var newIDs = 0
 
     /// 新的一批放滿就變成舊的一批，更舊的才丟掉；舊的被用到會搬回新的。
     /// 不能滿了就整個清空：手上正在用的那幾千個詞會變成一筆一筆重查
@@ -217,6 +220,7 @@ final class PhraseIndex {
         defer { lock.unlock() }
         rowCache.removeAll()
         lookupCache.removeAll()
+        newIDs = 0
         ngramCache.removeAll()
         obscureCache.removeAll()
     }
@@ -226,8 +230,14 @@ final class PhraseIndex {
     private func query(_ cacheKey: String, _ whereClause: String, _ args: [SQLiteDB.Value]) -> [Int]? {
         lock.lock()
         defer { lock.unlock() }
-        if let cached = lookupCache.get(cacheKey) { return cached.isEmpty ? nil : cached }
+        if let cached = lookupCache.new[cacheKey] { return cached.isEmpty ? nil : cached }
         makeRoom()
+        // 舊的一批裡有：清單和它的詞一起搬到新的一批，不然下次換批詞先不見，又要一筆一筆重查
+        if let cached = lookupCache.old[cacheKey], cached.allSatisfy({ self.rowCache.get($0) != nil }) {
+            _ = lookupCache.get(cacheKey)
+            newIDs += cached.count
+            return cached.isEmpty ? nil : cached
+        }
         var ids: [Int] = []
         db.run("SELECT rowid, reading, phrase, score FROM phrases " + whereClause, args) { stmt in
             let id = Int(SQLiteDB.double(stmt, 0))
@@ -237,12 +247,14 @@ final class PhraseIndex {
             }
         }
         lookupCache.set(cacheKey, ids)
+        newIDs += ids.count
         return ids.isEmpty ? nil : ids
     }
 
     /// 詞和「哪些詞」的清單一起換批：清單還在、詞卻被丟掉的話，就要一筆一筆重查
     private func makeRoom() {
-        guard rowCache.new.count >= Self.maxRows || lookupCache.new.count >= Self.maxLookups else { return }
+        guard rowCache.new.count >= Self.maxRows || lookupCache.new.count >= Self.maxLookups || newIDs >= Self.maxIDs else { return }
+        newIDs = 0
         rowCache.turnOver()
         lookupCache.turnOver()
     }

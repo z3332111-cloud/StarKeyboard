@@ -819,7 +819,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     }
 
     override func viewWillDisappear(_ animated: Bool) {
-        pastePending = nil   // 開始收起來就不貼了，不要等到收完
+        dropPendingPaste()   // 開始收起來就不貼了，不要等到收完
         super.viewWillDisappear(animated)
         CrashTrail.finish()
         settings.foxLaunches = 0
@@ -932,7 +932,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     private func releaseHidden() -> Bool {
         guard !isLight else { return false }
         isLight = true
-        pastePending = nil
+        dropPendingPaste()
         if panelView != nil { closePanel() }
         closeCandidatePanel()
         clipboardTransferIfUsed?.close()   // 還沒按「匯入」的內容（可能很大）不要留著；沒按就不會匯入
@@ -1090,6 +1090,16 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     /// 選字看的前文
     private var candidateContext: String { settings.associations ? (editorText ?? WaitTrace.part("讀前文") { textDocumentProxy.documentContextBeforeInput } ?? "") : "" }
     private var askedDocument: UUID?
+    /// 上一次送字是在哪個輸入框
+    private var typedDocument: UUID?
+    /// 送字之前：學習照現在的前文；換了輸入框的話，前一個框選過的字不能和這裡的接成一個詞
+    private func noteWhereTyping() {
+        let now = documentID
+        zhuyin.contextMoved(to: candidateContext, elsewhere: now != typedDocument)
+        typedDocument = now
+    }
+    /// 測試用：這個詞是不是學起來了
+    func hasLearned(_ readings: [String], _ text: String) -> Bool { engine?.wasPicked(readings: readings, text: text) == true }
 
     /// 現在是哪一個輸入框。沒有輸入框接著時系統會給空值，直接讀 documentIdentifier 會閃退，所以繞一下
     private var documentID: UUID? {
@@ -1488,12 +1498,14 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     private func space() {
         if mode == .zhuyin && layer == .letters && composer.hasPendingSyllable {
+            noteWhereTyping()
             _ = zhuyin.space()
             updateCandidatesNow()
             return
         }
         if mode == .zhuyin && layer == .letters && composer.isComposing {
             updateCandidatesNow()
+            noteWhereTyping()
             switch zhuyin.space() {
             case .passthrough:
                 break
@@ -1989,8 +2001,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             _ = nextCandidateGeneration()
             onCandidateQueue {}
             // 點的就是看到的那個字，照送；前文或輸入框換了的話，學習要照現在的，不能和別的地方打的字接成一個詞
-            let document = documentID
-            zhuyin.contextMoved(to: candidateContext, elsewhere: document != nil && askedDocument != nil && document != askedDocument)
+            noteWhereTyping()
             let text = WaitTrace.part("選字和學習") { zhuyin.pick(i, learn: learn) }
             if !text.isEmpty { output(text) }
             candidates = zhuyin.candidates
@@ -2108,6 +2119,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         } else {
             _ = nextCandidateGeneration()
             onCandidateQueue {}
+            noteWhereTyping()
             text = zhuyin.commitAll(context: candidateContext)
             candidates = []
         }
@@ -2549,10 +2561,18 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     private var pastePendingDocument: UUID?
     private var pasteCount = 0
 
+    /// 取消時連那組符號的紀錄也清掉：游標可能已經移進去、只是系統還沒說，再按一次不能又移一次
+    @discardableResult
+    private func dropPendingPaste() -> Bool {
+        guard pastePending != nil else { return false }
+        pastePending = nil
+        Self.lastPair = nil
+        return true
+    }
+
     /// 貼上還在確認位置，又按了別的鍵、從工具列送了字、換了輸入框：以新的為準，這次不貼
     private func cancelPendingPaste() {
-        guard pastePending != nil else { return }
-        pastePending = nil
+        guard dropPendingPaste() else { return }
         toast("剛才還沒貼上，要貼請再按一次")
     }
 
@@ -2607,7 +2627,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
             // 取消了、或已經是下一次的貼上：這筆不能再動任何東西
             guard let self = self, self.pastePending == token else { return }
-            guard self.viewIsShowing else { self.pastePending = nil; return }
+            guard self.viewIsShowing else { self.dropPendingPaste(); return }
             guard let document = self.documentID else { self.cancelPendingPaste(); return }   // 不知道是哪個輸入框：不貼
             let proxy = self.textDocumentProxy
             let untouched = self.editorText == nil && Self.lastPair == pair   // 等的時候沒有再打字

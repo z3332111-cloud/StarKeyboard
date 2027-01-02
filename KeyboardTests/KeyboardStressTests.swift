@@ -83,13 +83,15 @@ final class KeyboardStressTests: XCTestCase {
             vc.forgetQueries()
             let began = now(), firstKey = keys
             func timed(_ what: String, _ f: () -> Void) {
+                _ = WaitTrace.takeParts()
                 let length = vc.typedReadings.count, t = now(), c = cpu(), w = WaitTrace.totals
                 autoreleasepool { f() }   // 真的鍵盤每按一下就會清一次
                 let ms = (now() - t) * 1000, d = WaitTrace.totals - w
+                let parts = WaitTrace.takeParts().prefix(5).map { String(format: "%@ %.0f", $0.name, $0.ms) }.joined(separator: "、")
                 times.append(ms)
                 byAction[what, default: []].append(ms)
                 slow.append(Slow(ms: ms, text: String(format: "%.0fms＝自己算 %.0f、等佇列 %.0f、佇列裡算 %.0f、等鎖 %.0f，查字典 %d 次；", ms, cpu() - c, d.queueWait, d.queueWork, d.lockWait, d.queries)
-                    + "\(what) \(length)音節 第\(keys - firstKey)鍵 第\(Int(t - began))秒"))
+                    + "\(what) \(length)音節 第\(keys - firstKey)鍵 第\(Int(t - began))秒；這一下：\(parts)"))
                 if slow.count > 200 { slow = Array(slow.sorted { $0.ms > $1.ms }.prefix(6)) }
             }
             while now() - began < seconds {
@@ -121,7 +123,6 @@ final class KeyboardStressTests: XCTestCase {
             print("STRESS typing \(label) candidate_wait " + percentiles(waits))
             for (what, list) in byAction.sorted(by: { $0.key < $1.key }) { print("STRESS action \(label) \(what) n=\(list.count) " + percentiles(list)) }
             for (n, x) in slow.sorted(by: { $0.ms > $1.ms }).prefix(6).enumerated() { print("STRESS slowest \(label) \(n + 1)：" + x.text) }
-            print("STRESS parts \(label) " + WaitTrace.takeParts().prefix(10).map { String(format: "%@ %.0fms／%d次", $0.name, $0.ms, $0.n) }.joined(separator: "、"))
             press(.returnKey)
         }
         typing(vc, "A沒接輸入框", seconds: 60)
