@@ -12,8 +12,31 @@ enum WalkerKind: String, CaseIterable {
         }
     }
 
-    /// 食物都平躺在地上，走到就撿起來。地上同時看得到幾個
-    var visibleItems: Int { self == .hamster ? 3 : 1 }
+    /// 食物吊在線上、碰到嘴就不見；不是的話平躺在地上，走到就撿起來
+    var hangs: Bool { true }
+
+    /// 圖上的位置（像素，從左上角算），換圖時要一起對。角色面向右、食物在牠右邊時的樣子；反過來時程式會鏡射
+    struct Anchors {
+        /// 角色的嘴巴（120×96 的格子）
+        let mouth: CGPoint
+        /// 食物先碰到嘴巴的那一點、線綁著的那一點
+        let bite, hook: CGPoint
+    }
+    var anchors: Anchors {
+        switch self {
+        case .cat: return Anchors(mouth: CGPoint(x: 101, y: 59), bite: CGPoint(x: 3, y: 40), hook: CGPoint(x: 32, y: 27))
+        // 還沒有圖，先放大概的位置
+        case .hamster, .rabbit: return Anchors(mouth: CGPoint(x: 101, y: 59), bite: CGPoint(x: 3, y: 27), hook: CGPoint(x: 27, y: 3))
+        }
+    }
+    /// 角色站著時，食物的左邊離角色圖的左邊多遠就是碰到嘴（點）
+    var reach: Double { Double(anchors.mouth.x - anchors.bite.x) / 3 }
+    /// 食物吊在走道上緣往下多遠：和嘴巴一樣高
+    var itemTop: CGFloat { (anchors.mouth.y - anchors.bite.y) / 3 }
+    var hook: CGPoint { CGPoint(x: anchors.hook.x / 3, y: anchors.hook.y / 3) }
+
+    /// 同時看得到幾個
+    var visibleItems: Int { hangs ? 1 : 3 }
     /// 食物一格多大（點；圖是 3 倍）
     var itemSize: CGSize { self == .cat ? CGSize(width: 24, height: 18) : CGSize(width: 18, height: 18) }
 
@@ -78,6 +101,7 @@ final class WalkerView: UIView {
     private(set) var walk = CatWalk()
     private let body = CALayer()
     private var items: [CALayer] = []
+    private var line: CALayer?
     private var art: WalkerArt?
     private var link: CADisplayLink?
     private var idleTimer: Timer?
@@ -121,10 +145,19 @@ final class WalkerView: UIView {
         stop()
         walk.canSit = a?.sit != nil || a?.idle != nil
         walk.sitsGradually = a?.sit != nil
+        walk.hangs = a?.kind.hangs == true && a?.item != nil
+        if let k = a?.kind { walk.mouth = k.reach; walk.lureWidth = Double(k.itemSize.width) }
         walk.jump()
         body.contents = nil
         for l in items { l.removeFromSuperlayer() }
         items = []
+        line?.removeFromSuperlayer()
+        line = nil
+        if walk.hangs {
+            let l = Self.makeLine()
+            layer.insertSublayer(l, at: 0)
+            line = l
+        }
         if let a = a, let strip = a.item {
             items = (0..<a.kind.visibleItems).map { _ in
                 let l = CALayer()
@@ -184,7 +217,7 @@ final class WalkerView: UIView {
         let dt = lastTime == 0 ? 1.0 / 60 : min(0.1, l.timestamp - lastTime)
         lastTime = l.timestamp
         let lively = walk.advance(dt)
-        l.preferredFramesPerSecond = walk.isMoving ? 60 : 30   // 原地的動作不用那麼密，把時間留給打字
+        l.preferredFramesPerSecond = walk.isMoving || walk.isSwinging ? 60 : 30   // 原地的動作不用那麼密，把時間留給打字
         if !lively {
             link?.invalidate()
             link = nil
@@ -235,9 +268,39 @@ final class WalkerView: UIView {
         body.transform = walk.facesLeft ? CATransform3DMakeScale(-1, 1, 1) : CATransform3DIdentity
     }
 
+    /// 深色的細線鑲白邊：淺色、深色、照片背景上都看得到
+    private static func makeLine() -> CALayer {
+        let l = CALayer(), core = CALayer()
+        l.anchorPoint = CGPoint(x: 0.5, y: 0)
+        l.bounds = CGRect(x: 0, y: 0, width: 5.0 / 3, height: 1)
+        l.backgroundColor = UIColor(white: 1, alpha: 0.9).cgColor
+        core.backgroundColor = UIColor(white: 0.25, alpha: 1).cgColor
+        core.frame = CGRect(x: 1.0 / 3, y: 0, width: 1, height: WalkerArt.size.height * 2)
+        l.addSublayer(core)
+        l.masksToBounds = true
+        return l
+    }
+
+    private func drawLure(_ fish: CALayer, _ kind: WalkerKind) {
+        let lure = walk.lure, size = kind.itemSize, tied = kind.hook
+        let hidden = CGFloat(1 - walk.drop) * (kind.itemTop + size.height)   // 新的從上緣外面垂下來
+        let y = bounds.height - WalkerArt.size.height + kind.itemTop - hidden
+        let hook = CGPoint(x: lure.mirrored ? size.width - tied.x : tied.x, y: tied.y)
+        fish.transform = lure.mirrored ? CATransform3DMakeScale(-1, 1, 1) : CATransform3DIdentity
+        fish.position = CGPoint(x: CGFloat(lure.x) + size.width / 2, y: y + size.height / 2)
+        guard let line = line else { return }
+        let end = CGPoint(x: CGFloat(lure.x) + hook.x, y: y + hook.y), top = CGPoint(x: CGFloat(lure.top) + hook.x, y: 0)
+        line.isHidden = end.y <= 0
+        guard !line.isHidden else { return }
+        line.bounds.size.height = hypot(end.x - top.x, end.y)
+        line.position = top
+        line.transform = CATransform3DMakeRotation(-atan2(end.x - top.x, end.y), 0, 0, 1)
+    }
+
     private func drawItems(_ art: WalkerArt) {
         guard let strip = art.item, !items.isEmpty else { return }
         let size = art.kind.itemSize
+        if walk.hangs { return drawLure(items[0], art.kind) }
         for item in walk.items(items.count) {
             let l = items[item.index % items.count]
             let x = walk.position(catWidth: Double(WalkerArt.size.width), ahead: item.offset)

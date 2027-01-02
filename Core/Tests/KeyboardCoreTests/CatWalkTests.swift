@@ -100,6 +100,92 @@ final class CatWalkTests: XCTestCase {
         XCTAssertFalse(c.isLively)
     }
 
+    private func fishing(_ n: Int) -> CatWalk {
+        var c = CatWalk()
+        c.lap = 430
+        c.hangs = true
+        c.update(context: String(repeating: "魚", count: n), composing: 0)
+        c.jump()
+        return c
+    }
+    /// 魚離貓的左邊多遠
+    private func rel(_ c: CatWalk) -> Double { c.lure.x - c.position(catWidth: 40) }
+
+    func testFishDisappearsAtTheMouthAndANewOneDrops() {
+        var c = fishing(3)
+        XCTAssertEqual(rel(c), c.mouth + CatWalk.lureGap, accuracy: 0.001)
+        for n in [4, 5, 9] {
+            let before = c.steps
+            c.update(context: String(repeating: "魚", count: n), composing: 0)
+            var eaten = 0
+            while c.isMoving {
+                let drop = c.drop
+                c.advance(1.0 / 60)
+                XCTAssertGreaterThanOrEqual(rel(c), c.mouth - 0.001, "不能疊在貓身上")
+                if c.drop < drop { eaten += 1 }
+            }
+            XCTAssertEqual(eaten, n - before, "送出一個字吃一條")
+            run(&c, 0.3)
+            XCTAssertEqual(c.drop, 1)
+            XCTAssertEqual(rel(c), c.mouth + CatWalk.lureGap, accuracy: 0.001)
+        }
+    }
+
+    func testFishSwingsBehindTheCatOnceWhenTurning() {
+        var c = fishing(10)
+        let right = rel(c), left = 40 - right - c.lureWidth
+        var turns = 0, last = right, way = 0.0, path: [Double] = []
+        for n in [9, 8, 7] {   // 連續刪三個字
+            c.update(context: String(repeating: "魚", count: n), composing: 0)
+            for _ in 0..<18 {
+                c.advance(1.0 / 60)
+                let r = rel(c), d = r - last
+                if abs(d) > 0.01 { if way != 0, (d > 0) != (way > 0) { turns += 1 }; way = d }
+                last = r
+                path.append(r)
+            }
+        }
+        XCTAssertEqual(path[0], right, accuracy: 8, "從原來的地方開始盪，不會跳")
+        XCTAssertTrue(path.contains { abs($0 - 8) < 12 }, "從貓的身後經過")
+        run(&c, 0.3)
+        XCTAssertTrue((1...3).contains(turns), "盪一兩下就停，不是每刪一個字盪一次：\(turns)")
+        XCTAssertFalse(c.isSwinging)
+        XCTAssertEqual(rel(c), left, accuracy: 0.001)
+        XCTAssertTrue(c.lure.mirrored)
+        // 坐著時完全不動
+        run(&c, 3)
+        XCTAssertEqual(c.sit, 1)
+        XCTAssertFalse(c.isLively)
+        let still = c.lure.x
+        run(&c, 1)
+        XCTAssertEqual(c.lure.x, still)
+        // 又開始打：盪回右邊
+        c.update(context: String(repeating: "魚", count: 7), composing: 1)
+        run(&c, 1.5)
+        XCTAssertEqual(rel(c), right, accuracy: 0.001)
+        XCTAssertFalse(c.lure.mirrored)
+    }
+
+    func testFishStaysInsideTheLeftEdgeAndReturnsWhenEmpty() {
+        var c = fishing(3)
+        let right = rel(c)
+        for n in [2, 1] {
+            c.update(context: String(repeating: "魚", count: n), composing: 0)
+            for _ in 0..<80 { c.advance(1.0 / 60); XCTAssertGreaterThanOrEqual(c.lure.x, 0) }
+        }
+        XCTAssertEqual(c.lure.x, 0, "貼著左邊界")
+        c.update(context: "", composing: 0)
+        run(&c, 1.5)
+        XCTAssertFalse(c.facesLeft)
+        XCTAssertEqual(rel(c), right, accuracy: 0.001)
+        // 減少動態效果：不盪，直接換邊
+        c = fishing(10)
+        c.update(context: String(repeating: "魚", count: 9), composing: 0)
+        c.jump()
+        XCTAssertFalse(c.isLively)
+        XCTAssertEqual(rel(c), 40 - right - c.lureWidth, accuracy: 0.001)
+    }
+
     func testTurnsForwardWhenTypingAgainAfterDeleting() {
         var c = CatWalk()
         c.update(context: "早安", composing: 0)

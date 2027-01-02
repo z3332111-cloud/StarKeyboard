@@ -35,6 +35,23 @@ struct CatWalk {
     /// 有沒有從站到坐的連續圖；沒有就直接切換
     var sitsGradually = true
 
+    /// 食物吊在線上、一直在角色面前（小貓的魚）；不是的話就平放在地上
+    var hangs = false
+    /// 面向右邊時，魚的左邊離身體左邊剩這麼遠就是碰到嘴，魚就不見。每個角色不一樣
+    var mouth = 36.0
+    /// 身體和魚多寬
+    static let bodyWidth = 40.0
+    var lureWidth = 24.0
+    /// 站定時魚離嘴巴多遠。要比一步短，走一步才碰得到
+    static let lureGap = 11.0
+    /// 轉身時線盪多久停、新的魚多快垂下來
+    static let swingTime = 0.9, dropTime = 0.15
+    private var swung = swingTime, swingFrom = 0.0
+    private var lureLeft = false, lureIndex = 0, lureRel = 0.0
+    /// 新的魚垂下來多少（1 是垂好了）
+    private(set) var drop = 1.0
+    var isSwinging: Bool { hangs && swung < Self.swingTime }
+
     private var composing = false
     private var sinceKey = 0.0
     private var still = 0.0
@@ -49,7 +66,7 @@ struct CatWalk {
     private var usesFeet: Bool { isMoving || isMarching || !feetAreDown }
     private var feetAreDown: Bool { let n = walked / Self.stride; return abs(n - n.rounded()) < 1e-6 }
     /// 要一格一格播（走路、踏步、正在坐下或站起來）；不用的時候畫面就不必一直重畫
-    var isLively: Bool { usesFeet || (canSit && sit < 1 && still >= Self.sitDelay) }
+    var isLively: Bool { usesFeet || isSwinging || (hangs && drop < 1) || (canSit && sit < 1 && still >= Self.sitDelay) }
 
     /// 更新字數。context：游標前面的字；composing：還沒送出的字數（只決定要不要原地踏步，不會往前走）
     mutating func update(context: String, composing: Int) {
@@ -64,6 +81,7 @@ struct CatWalk {
         let gap = target - x
         if abs(gap) >= lap, lap > 0 { x += (gap / lap).rounded(.towardZero) * lap }
         if x == target { settle() }
+        followLure()
     }
 
     /// 直接到定點坐好（剛打開鍵盤、使用者關掉動態效果）
@@ -74,6 +92,10 @@ struct CatWalk {
         still = 0
         sit = canSit ? 1 : 0
         settle()
+        followLure()
+        swung = Self.swingTime
+        drop = 1
+        lureRel = lureTarget
     }
 
     /// 過了 dt 秒；回傳是不是還要一格一格播
@@ -81,6 +103,11 @@ struct CatWalk {
     mutating func advance(_ dt: Double) -> Bool {
         let dt = max(0, dt)
         sinceKey += dt
+        if sit == 0 || !usesFeet {   // 先站起來，線才開始盪
+            swung = min(Self.swingTime, swung + dt)
+            drop = min(1, drop + dt / Self.dropTime)
+        }
+        defer { followLure() }
         if usesFeet {
             still = 0
             if sit > 0 {   // 坐著：先站起來再走
@@ -98,7 +125,52 @@ struct CatWalk {
             still += dt
             if canSit, sit < 1, still >= Self.sitDelay { sit = sitsGradually ? min(1, sit + dt / Self.sitTime) : 1 }
         }
-        return isLively
+        return usesFeet || isLively
+    }
+
+    // MARK: 釣魚線
+
+    private var nextItem: Int { Int(((x - Self.lureGap) / Self.stride).rounded(.up)) }
+    /// 線不盪的時候，魚的左邊離身體左邊多遠
+    private var lureTarget: Double {
+        facesLeft ? Self.bodyWidth - mouth - Self.lureGap - lureWidth : Double(nextItem) * Self.stride + mouth + Self.lureGap - x
+    }
+
+    /// 轉身就開始盪；往前走碰到嘴就換一條新的垂下來。往回走時魚只是跟著
+    private mutating func followLure() {
+        let n = nextItem
+        if facesLeft != lureLeft {
+            lureLeft = facesLeft
+            swingFrom = lureRel
+            swung = 0
+        } else if !facesLeft, n > lureIndex {
+            drop = 0
+            swung = Self.swingTime
+        }
+        lureIndex = n
+        lureRel = lureTarget + (swingFrom - lureTarget) * swing
+    }
+
+    /// 1 是還在原來那邊、0 是到了新的這邊、負的是盪過頭；來回一兩下就停
+    private var swing: Double {
+        guard swung < Self.swingTime else { return 0 }
+        return exp(-5 * swung) * cos(9 * swung) * (1 - swung / Self.swingTime)
+    }
+
+    /// 魚的左邊、線的上端（對應魚的左邊）在走道上的位置；mirrored：魚在左邊，要左右反過來
+    var lure: (x: Double, top: Double, mirrored: Bool) {
+        let mirrored = lureRel + lureWidth / 2 < Self.bodyWidth / 2
+        if !facesLeft, !isSwinging {
+            let p = position(catWidth: Self.bodyWidth, ahead: lureRel)
+            return (p, p, mirrored)
+        }
+        let p = position(catWidth: Self.bodyWidth)
+        func place(_ rel: Double) -> Double { rel < 0 ? max(0, p + rel) : p + rel }   // 太靠左邊就貼著邊邊
+        let fish = place(lureRel)
+        // 線的上端先到，魚跟在後面甩過去
+        let t = min(1, swung / 0.25), ease = t * t * (3 - 2 * t)
+        let top = place(lureTarget + (isSwinging ? (swingFrom - lureTarget) * (1 - ease) : 0))
+        return (fish, max(fish - 12, min(fish + 12, top)), mirrored)
     }
 
     private mutating func move(_ dt: Double) {

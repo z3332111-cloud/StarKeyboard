@@ -38,10 +38,14 @@ final class WalkerTests: XCTestCase {
         v.update(context: "", composing: 0, animated: false)
         XCTAssertEqual(cat.position.x, 20, accuracy: 0.1, "沒打字時在最左邊")
         XCTAssertNotNil(cat.contents)
-        let fish = try XCTUnwrap(v.layer.sublayers?.first)
+        let layers = try XCTUnwrap(v.layer.sublayers)
+        XCTAssertEqual(layers.count, 3, "線、魚、貓；線和魚畫在貓後面")
+        let line = layers[0], fish = layers[1]
         XCTAssertNotNil(fish.contents)
-        XCTAssertEqual(fish.position.x - cat.position.x, 30, accuracy: 0.1, "小魚在貓鼻子前面")
-        XCTAssertEqual(fish.frame.maxY, 32, accuracy: 0.1, "平躺在地上")
+        let ahead = CGFloat(WalkerKind.cat.reach + CatWalk.lureGap) + 12 - 20
+        XCTAssertEqual(fish.position.x - cat.position.x, ahead, accuracy: 0.1, "魚吊在貓面前")
+        XCTAssertEqual(line.frame.minY, 0, accuracy: 0.1, "線從走道上緣垂下來")
+        XCTAssertEqual(line.frame.maxY, fish.frame.minY + WalkerKind.cat.hook.y, accuracy: 0.1, "線接著魚")
 
         if UIAccessibility.isReduceMotionEnabled { throw XCTSkip("這台模擬器關掉了動態效果") }
         func shows(_ s: WalkerArt.Strip?) -> Bool { (cat.contents as AnyObject?) === s?.image }
@@ -59,8 +63,9 @@ final class WalkerTests: XCTestCase {
         pump(1.5)
         XCTAssertEqual(cat.position.x, 20 + 14, accuracy: 0.1)
         XCTAssertEqual(cat.transform.m11, -1, "刪字要回頭")
-        XCTAssertEqual(fish.transform.m11, 1, "地上的魚不用轉")
-        XCTAssertEqual(fish.position.x - cat.position.x, 30, accuracy: 0.1, "刪掉就放回地上")
+        XCTAssertEqual(fish.transform.m11, -1)
+        XCTAssertEqual(fish.position.x, 12, accuracy: 0.1, "魚盪到左前方；太靠左就貼著邊")
+        XCTAssertEqual(line.transform.m11, 1, accuracy: 0.001, "停了之後線是直的")
 
         pump(2)
         XCTAssertTrue(shows(a.idle), "停一下就坐著休息")
@@ -79,23 +84,24 @@ final class WalkerTests: XCTestCase {
         XCTAssertFalse(v.isAnimating, "踏步到一半收起鍵盤也要停")
         XCTAssertNil(cat.contents)
         XCTAssertNil(fish.superlayer)
+        XCTAssertNil(line.superlayer)
     }
 
-    func testHamsterPicksSeedsFromTheGround() throws {
+    /// 每隻的嘴巴、食物大小不一樣：食物都要剛好碰到嘴，換角色時舊的要拿掉
+    func testEveryWalkerBitesAtItsOwnMouth() throws {
         let v = WalkerView(frame: CGRect(x: 0, y: 0, width: 390, height: 32))
         v.layoutIfNeeded()
-        v.setArt(try art(.hamster))
-        let layers = try XCTUnwrap(v.layer.sublayers)
-        XCTAssertEqual(layers.count, 4, "三顆葵花子加一隻倉鼠")
-        v.update(context: "", composing: 0, animated: false)
-        let start = layers.dropLast().map { $0.position.x }.sorted()
-        XCTAssertEqual(start, [47, 61, 75])
-        v.update(context: "撿", composing: 0, animated: false)
-        XCTAssertEqual(layers.dropLast().map { $0.position.x }.sorted(), [61, 75, 89], "撿走第一顆，後面多一顆，其他不動")
-        v.update(context: "", composing: 0, animated: false)
-        XCTAssertEqual(layers.dropLast().map { $0.position.x }.sorted(), start, "刪掉就放回去")
-        v.setArt(try art(.cat))
-        XCTAssertEqual(v.layer.sublayers?.count, 2, "換角色時舊的要拿掉")
+        for kind in WalkerKind.allCases {
+            v.setArt(try art(kind))
+            v.update(context: "一二三", composing: 0, animated: false)
+            let layers = try XCTUnwrap(v.layer.sublayers)
+            XCTAssertEqual(layers.count, 3, "線、食物、角色")
+            let food = layers[1].frame, body = layers[2].frame, a = kind.anchors
+            XCTAssertEqual(layers[1].bounds.size, kind.itemSize)
+            let gap = (food.minX + a.bite.x / 3) - (body.minX + a.mouth.x / 3)
+            XCTAssertEqual(gap, CGFloat(CatWalk.lureGap), accuracy: 0.1, "差不到一步，走一步就碰到")
+            XCTAssertEqual(food.minY + a.bite.y / 3, body.minY + a.mouth.y / 3, accuracy: 0.1, "和嘴巴一樣高")
+        }
     }
 
     func testViewIsReleasedWhileWalking() throws {
