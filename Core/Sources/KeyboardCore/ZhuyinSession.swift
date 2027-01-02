@@ -304,13 +304,32 @@ final class ZhuyinSession {
     /// before：游標前面真正的字（看不到就是 nil）。前面選的那段已經不在游標前面（移走游標、App 清掉了文字），也不能接
     func contextMoved(to context: String, elsewhere: Bool, before: String? = nil) {
         lastContext = context
-        let said = picks.isEmpty ? lastWord?.text ?? "" : picks.map { $0.text }.joined()
-        if elsewhere || before.map({ !$0.hasSuffix(said) }) == true {
-            picks = []
-            lastWord = nil
-            pickedOffTop = false
-            explicitOnly = true   // 從這裡重新算
-        }
+        if elsewhere || goneFrom(before) { breakWord() }
+        beforeSending = before
+        seen = false
+    }
+
+    /// 在 App 裡刪了字、移了游標：前後兩段不再接成一個詞（單一個詞照常學）。看不到前文的 App 只能靠這個
+    func breakWord() {
+        picks = []
+        lastWord = nil
+        pickedOffTop = false
+        explicitOnly = true   // 從這裡重新算
+    }
+
+    /// App 回報文字變了：看到剛送出去的字了沒
+    func noticed(_ before: String?) {
+        if !seen, let before = before, before.hasSuffix(said) { seen = true }
+    }
+
+    private var said: String { picks.isEmpty ? lastWord?.text ?? "" : picks.map { $0.text }.joined() }
+    /// 送上一段之前游標前面的字，和送出去之後看到它了沒
+    private var beforeSending: String?
+    private var seen = false
+    /// 前面那段真的不在游標前面了。剛送出去、App 還沒更新時看起來也像不在，那不算
+    private func goneFrom(_ before: String?) -> Bool {
+        guard let before = before, !before.hasSuffix(said) else { return false }
+        return seen || before != beforeSending
     }
 
     func pick(_ index: Int, learn: Bool) -> String {

@@ -469,4 +469,32 @@ extension StressTests {
             XCTAssertEqual(e.wasPicked(readings: ["ㄒㄧㄚˋ", "ㄒㄧㄚˋ"], text: "夏夏"), joined, before)
         }
     }
+
+    /// 先選「國」再選「家」，中間發生各種事：該接成「國家」的要接，不該接的不接
+    func testJoiningAcrossWhatHappensInTheApp() throws {
+        typealias Step = (ZhuyinSession) -> Void
+        let cases: [(String, String?, Bool, Step)] = [
+            ("App 還沒更新", "", true, { _ in }),
+            ("更新了", "國", true, { $0.noticed("國") }),
+            ("看到之後整欄清空", "", false, { $0.noticed("國"); $0.noticed("") }),
+            ("看到之後游標移到別處", "別的字", false, { $0.noticed("國") }),
+            ("沒看到更新就移走", "別的字", false, { _ in }),
+            ("從來看不到前文", nil, true, { $0.noticed(nil) }),
+            ("看不到前文，但在鍵盤上刪了字或移了游標", nil, false, { $0.breakWord() }),
+        ]
+        for (name, before, joined, happens) in cases {
+            let s = try session(), e = try XCTUnwrap(s.engine)
+            for c in "ㄍㄨㄛˊㄐㄧㄚ" { _ = s.type(c) }
+            s.refresh(context: "")
+            let first: String? = before == nil ? nil : ""
+            s.contextMoved(to: "", elsewhere: false, before: first)
+            _ = s.pick(try XCTUnwrap(s.candidates.firstIndex { $0.text == "國" }), learn: true)
+            happens(s)
+            s.contextMoved(to: before ?? "", elsewhere: false, before: before)
+            s.refresh(context: before ?? "")
+            XCTAssertEqual(s.pick(try XCTUnwrap(s.candidates.firstIndex { $0.text == "家" }), learn: true), "家")
+            XCTAssertEqual(e.wasPicked(readings: ["ㄍㄨㄛˊ", "ㄐㄧㄚ"], text: "國家"), joined, name)
+            XCTAssertTrue(e.wasPicked(readings: ["ㄐㄧㄚ"], text: "家"), name + "：單一個字照常學")
+        }
+    }
 }

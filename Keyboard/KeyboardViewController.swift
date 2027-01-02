@@ -1077,7 +1077,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             finishHangul()
         }
         if let pair = pendingPair, documentID != pair.document { cancelPendingPaste() }
-        if composer.isComposing { noteReadable() }
+        if composer.isComposing { zhuyin.noticed(textBefore(documentID, textDocumentProxy.documentContextBeforeInput ?? "")) }
         // 注音打到一半，App 自己改了字、或換了輸入框：選字要照新的前文重查，還在背景算的舊結果不要了
         if !composer.readings.isEmpty, pinyinBuffer.isEmpty, kanaBuffer.isEmpty,
            documentID != askedDocument || !zhuyin.isFresh(after: candidateContext) {
@@ -1094,22 +1094,25 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     /// 上一次送字是在哪個輸入框
     private var typedDocument: UUID?
     /// 送字之前：學習照現在的前文；換了輸入框的話，前一個框選過的字不能和這裡的接成一個詞
-    private func noteWhereTyping() {
+    /// 輸入框和前文只讀一次，大家共用（每讀一次都要等 App 回答）；回傳選字用的前文
+    @discardableResult
+    private func noteWhereTyping() -> String {
         let now = documentID
+        let raw = editorText == nil ? WaitTrace.part("讀前文") { textDocumentProxy.documentContextBeforeInput } ?? "" : ""
+        let context = settings.associations ? editorText ?? raw : ""
         // 不知道是哪個輸入框：不當成同一個
-        zhuyin.contextMoved(to: candidateContext, elsewhere: now == nil || now != typedDocument, before: textBefore)
+        zhuyin.contextMoved(to: context, elsewhere: now == nil || now != typedDocument, before: textBefore(now, raw))
         typedDocument = now
+        return context
     }
     /// 在這個輸入框看過前文。有些 App 從來不給鍵盤看前文，空的不代表被清掉了
     private var readableDocument: UUID?
-    private func noteReadable() {
-        if let now = documentID, now != readableDocument, !(textDocumentProxy.documentContextBeforeInput ?? "").isEmpty { readableDocument = now }
-    }
     /// 游標前面真正的字；看不到就是 nil
-    private var textBefore: String? {
+    private func textBefore(_ now: UUID?, _ raw: String) -> String? {
         if let t = editorText { return editorCursor.map { String(t.prefix($0)) } ?? t }
-        noteReadable()
-        return documentID != nil && documentID == readableDocument ? textDocumentProxy.documentContextBeforeInput ?? "" : nil
+        guard let now = now else { return nil }
+        if !raw.isEmpty { readableDocument = now }
+        return now == readableDocument ? raw : nil
     }
     /// 測試用：這個詞是不是學起來了
     func hasLearned(_ readings: [String], _ text: String) -> Bool { engine?.wasPicked(readings: readings, text: text) == true }
@@ -1156,6 +1159,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             }
             guard !self.isComposing else { return }
             // 在編輯框裡（例如改剪貼簿）：移動編輯框自己的游標
+            self.zhuyin.breakWord()
             if let c = self.editorCursor, let t = self.editorText {
                 self.editorCursor = max(0, min(t.count, c + steps))
                 self.refreshTopBar()
@@ -1663,6 +1667,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     /// 刪文章的字都走這裡：刪過字，剛打的那組空符號就不算數了
     private func deleteDirectly() {
         cancelPendingPaste()
+        zhuyin.breakWord()
         textDocumentProxy.deleteBackward()
         Self.lastPair = nil
     }
@@ -1686,6 +1691,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     private func deleteOutput() {
         if var t = editorText, editorResult == nil {
+            zhuyin.breakWord()
             if let c = editorCursor {
                 if c > 0, c <= t.count {
                     t.remove(at: t.index(t.startIndex, offsetBy: c - 1))
@@ -2132,8 +2138,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         } else {
             _ = nextCandidateGeneration()
             onCandidateQueue {}
-            noteWhereTyping()
-            text = zhuyin.commitAll(context: candidateContext)
+            text = zhuyin.commitAll(context: noteWhereTyping())
             candidates = []
         }
         candidates = []
@@ -3341,6 +3346,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     /// 游標換行：有換行字元就跳到上／下一行的同一欄；同一段太長（畫面上自動折行）就照一行大約幾個字跳
     private func moveCursorLine(_ dir: Int) {
+        zhuyin.breakWord()
         let perLine = max(8, Int(view.bounds.width / 19))
         let before = Array(textDocumentProxy.documentContextBeforeInput ?? "")
         let after = Array(textDocumentProxy.documentContextAfterInput ?? "")
