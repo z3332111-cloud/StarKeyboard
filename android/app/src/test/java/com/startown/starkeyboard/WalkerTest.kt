@@ -153,7 +153,7 @@ class WalkerTest : KeyboardHarness() {
     @Test fun realArtForEveryColour() {
         val folder = File("../../Keyboard/Resources/Walker").let { if (it.exists()) it else File("/home/user/StarKeyboard/Keyboard/Resources/Walker") }
         org.junit.Assume.assumeTrue("圖還沒放進來", folder.exists())
-        fun size(name: String, w: Int, h: Int) { val i = javax.imageio.ImageIO.read(File(folder, "$name.png")); assertEquals(name, w to h, i.width to i.height) }
+        fun size(name: String, w: Int, h: Int) { java.io.DataInputStream(File(folder, "$name.png").inputStream()).use { it.skipBytes(16); assertEquals(name, w to h, it.readInt() to it.readInt()) } }   // PNG 開頭就寫著寬和高
         for (kind in WalkerKind.entries) {
             for (color in kind.colors.map { it.first }.ifEmpty { listOf("") }) {
                 val name = Walker(kind, color).name
