@@ -262,12 +262,14 @@ final class PanelReleaseTests: XCTestCase {
         try run({ _, host, _ in host.hidesIdentifier = true }, "他說「」", "中途不知道是哪個輸入框")
     }
 
-    /// 在一個輸入框選「國」、切到另一個選「家」：字照送，但不能學成「國家」
+    /// 在一個輸入框選「國」、剩下的還沒選就切走：剩下的不能跑進新的那一欄，也不能學成「國家」。
+    /// 同一欄但前面的字被清掉：照送，一樣不能學成「國家」
     func testWordsAreNotJoinedAcrossTextFields() throws {
         KeyboardViewController.testResources = try XCTUnwrap(resources())
-        defer { KeyboardViewController.testResources = nil }
+        defer { KeyboardViewController.testResources = nil; KeyboardViewController.forgetParked() }
         // 換輸入框；不知道是哪個輸入框；同一個輸入框但前面的字被清掉
         for (how, press) in [("點候選", nil), ("標點", KeyAction.text("，")), ("編號不明", nil), ("清掉文字", nil)] as [(String, KeyAction?)] {
+            KeyboardViewController.forgetParked()
             let keyboard = HostedKeyboard()
             try withKeyboard(keyboard) { vc in
                 for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
@@ -278,6 +280,11 @@ final class PanelReleaseTests: XCTestCase {
                 XCTAssertEqual(vc.typedReadings.count, 2)
                 XCTAssertFalse(vc.hasLearned(word, "國家"))
                 let bar = try XCTUnwrap(allViews(vc.view).compactMap { $0 as? TopBarView }.first)
+                // 按鈕上的字和現在的候選對不上（剛換掉）：不能送成別的字
+                bar.tappedText = "不是這個"
+                bar.onCandidate?(0)
+                bar.tappedText = nil
+                XCTAssertEqual(keyboard.host.text, ""); XCTAssertEqual(vc.typedReadings.count, 2)
                 bar.onCandidate?(try XCTUnwrap(vc.shownCandidates.firstIndex(of: "國")))
                 XCTAssertEqual(keyboard.host.text, "國")
                 vc.textDidChange(nil)
@@ -287,6 +294,14 @@ final class PanelReleaseTests: XCTestCase {
                 default: keyboard.host.documentIdentifier = UUID(); keyboard.host.place("", cursor: 0)
                 }
                 vc.textDidChange(nil)
+                if how != "清掉文字" {
+                    XCTAssertEqual(vc.typedReadings, [], how)
+                    XCTAssertEqual(KeyboardViewController.parkedCount, 1, how)
+                    if let press { allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: press)) }
+                    XCTAssertFalse(keyboard.host.text.contains("家"), how + keyboard.host.text)
+                    XCTAssertFalse(vc.hasLearned(word, "國家"), how)
+                    return
+                }
                 wait()
                 if let press = press {
                     allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: press))

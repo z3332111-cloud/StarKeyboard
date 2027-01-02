@@ -1476,7 +1476,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         // 點選字也有按鍵聲和震動
         topBar.onCandidate = { [weak self] i in
             self?.feedback()
-            self?.selectCandidate(at: i, learn: true)
+            self?.selectCandidate(at: i, learn: true, seen: self?.topBar.tappedText)
         }
         topBar.onCandidateLongPress = { [weak self] i, text in self?.removeCandidate(at: i, text: text) }
         topBar.candidateFontSize = CGFloat(CandidateBarMetrics.fontSize(barHeight: settings.candidateBarHeight))
@@ -2240,7 +2240,19 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     /// 剩下的音節比這個多，選完字就改在背景重算
     private static let longSentence = 12
 
-    private func selectCandidate(at i: Int, learn: Bool) { WaitTrace.part("選字") { choose(i, learn: learn) } }
+    /// seen：手指點的那格上寫的字（nil：不是用點的，例如空白鍵）
+    private func selectCandidate(at i: Int, learn: Bool, seen: String? = nil) {
+        if let seen, !searchingClip || isComposing, !searchingEmoji || isComposing, editorResult == nil {
+            let now = isComposing ? candidates.map { $0.text } : suggestions
+            guard now.indices.contains(i), now[i] == seen else {
+                CrashTrail.mark("點到的字和現在的候選不一樣，沒送出")
+                toast("選字更新中，再點一次")
+                refreshTopBar()
+                return
+            }
+        }
+        WaitTrace.part("選字") { choose(i, learn: learn) }
+    }
 
     private func choose(_ i: Int, learn: Bool) {
         // 搜尋剪貼簿：點找到的那一筆就貼上
@@ -2604,9 +2616,9 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             return
         }
         let p = CandidatePanelView(style: style)
-        p.onSelect = { [weak self] i in
+        p.onSelect = { [weak self, weak p] i in
             self?.feedback()
-            self?.selectCandidate(at: i, learn: true)
+            self?.selectCandidate(at: i, learn: true, seen: p?.tappedText)
         }
         p.onBack = { [weak self] in self?.closeCandidatePanel() }
         p.onBackspace = { [weak self] in self?.backspace() }

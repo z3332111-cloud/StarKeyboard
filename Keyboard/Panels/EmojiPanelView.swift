@@ -486,6 +486,8 @@ final class EmojiPanelView: UIView {
 /// 展開的候選字（全部列出來）
 final class CandidatePanelView: UIView {
     var onSelect: ((Int) -> Void)?
+    /// 點的那格寫的是什麼字（onSelect 之前放好）
+    private(set) var tappedText: String?
     /// 查一個字的部首；有的話上面會出現一排部首可以篩選
     var radicalOf: ((Character) -> String?)?
     var onBack: (() -> Void)?
@@ -515,7 +517,10 @@ final class CandidatePanelView: UIView {
         grid.cellStyle = .chip
         grid.onSelect = { [weak self] i in
             guard let self = self, i < self.shownIndex.count else { return }
-            self.onSelect?(self.shownIndex[i])
+            let at = self.shownIndex[i]
+            self.tappedText = self.displayedCandidates.indices.contains(at) ? self.displayedCandidates[at] : nil
+            self.onSelect?(at)
+            self.tappedText = nil
         }
         bar.onBack = { [weak self] in self?.onBack?() }
         bar.onBackspace = { [weak self] in self?.onBackspace?() }

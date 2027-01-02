@@ -53,6 +53,8 @@ final class TopBarView: UIView {
     private let pasteButton = UIButton(type: .system)
     var onToolbar: ((ToolbarItem) -> Void)?
     var onCandidate: ((Int) -> Void)?
+    /// 手指點的那顆按鈕上寫的是什麼字（onCandidate 之前放好）。和現在的候選對不上就不能送
+    var tappedText: String?
     /// 長按候選字：移除不要的詞
     var onCandidateLongPress: ((Int, String) -> Void)?
     /// 選字列變高時字也變大。
@@ -273,7 +275,9 @@ final class TopBarView: UIView {
                 self.pressedCandidate = nil
                 // 按下去之後、放開之前候選換了：送出去的會不是看到的那個字，這次不算
                 guard pressed == nil || pressed == b?.title(for: .normal) else { return }
+                self.tappedText = b?.title(for: .normal)
                 self.onCandidate?(i)
+                self.tappedText = nil
             }, for: .touchUpInside)
             b.addAction(UIAction { [weak self] _ in self?.pressedCandidate = nil }, for: [.touchCancel, .touchUpOutside])
             let hold = UILongPressGestureRecognizer(target: self, action: #selector(candidateHeld(_:)))
