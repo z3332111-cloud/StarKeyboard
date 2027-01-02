@@ -217,7 +217,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     private var catUpdateQueued = false
     /// 走道高度：橫放時螢幕矮、搜尋和改名字時上面有別的東西，就先不放
     private var catLaneHeight: CGFloat {
-        settings.walker?.isReady == true && !isLandscape && folderBoxHeight == 0 ? WalkerArt.size.height : 0
+        settings.walker?.kind.isReady == true && !isLandscape && folderBoxHeight == 0 && sizeBar == nil ? WalkerArt.size.height : 0
     }
     private let contentView = UIView()
     private var grid: KeyboardGridView!
@@ -1048,6 +1048,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             (panelView as? EmojiPanelView)?.trimImages()
             KeyFonts.trim()
         }
+        if now < 40, catView.walker != nil || catLoading { dropCat() }
         if now < 40, backgroundImage != nil || photoLoading {
             dropPhoto()
             updateGlass()
@@ -1131,6 +1132,11 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     }
 
     /// 測試用：假裝引擎正在查一個很久的字
+    /// 等背景的候選查完（測試用）
+    func waitForLookups() { candidateQueue.sync {} }
+    func forgetLearnedForTest() { candidateQueue.sync { engine?.resetLearning() } }
+    /// 記住了哪些（測試用）
+    var learnedForTest: String { candidateQueue.sync { engine.map { let s = $0.userModel.summary(recent: 500); return "\(s.count) \(s.recent.sorted())" } ?? "" } }
     func keepEngineBusy(_ seconds: Double) { let e = engine; candidateQueue.async { e?.holdForTest(seconds) } }
     /// 放掉查過的暫存。引擎正在背景查字的話要等它查完，所以也在背景放，不讓主畫面等
     private func trimEngines(_ done: (() -> Void)? = nil) {
@@ -1332,7 +1338,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         glassKey = ""
         foxPaperLayer.contents = nil
         glide = nil
-        catView.setArt(nil)
+        dropCat()
         for id in soundIDs.values { AudioServicesDisposeSystemSoundID(id) }
         soundIDs = [:]
         clipboardTimer?.invalidate()
@@ -1474,7 +1480,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         }
         refreshReturnTitle()
         updateAutoShift()
-        updateCatSoon()
+        settleCatSoon()
     }
 
     // MARK: - 還沒送出就離開的字
@@ -2203,6 +2209,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         let field: (before: String, after: String, kind: String)? = fieldID != nil ? nil
             : (before: (textDocumentProxy.documentContextBeforeInput ?? "") + s, after: textAfter, kind: fieldKind)
         WaitTrace.part("送字到輸入框") { textDocumentProxy.insertText(s) }
+        if catView.walker != nil { catText += s }
         justSent = (text: s, at: CACurrentMediaTime(), field: field)
         Self.lastPair = nil
     }
@@ -2212,6 +2219,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         cancelPendingPaste()
         zhuyin.breakWord()
         textDocumentProxy.deleteBackward()
+        if !catText.isEmpty { catText.removeLast() }
         Self.lastPair = nil
     }
 
@@ -2255,14 +2263,55 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     /// 打開鍵盤、改設定時：該出現就把圖讀進來，關掉就放掉
     private func refreshCat() {
-        let wanted = Self.lowLoad ? nil : settings.walker
-        if wanted != catView.kind { catView.setArt(wanted.flatMap { WalkerArt.load($0) }) }
-        updateCat(animated: false)
+        let wanted = Self.lowLoad || CrashTrail.remainingBelow(Self.urgentRemainingMB) ? nil : settings.walker
+        guard wanted != catWanted || wanted != nil && catView.walker == nil && !catLoading else { return settleCatSoon() }
+        catWanted = wanted
+        if catView.walker != nil { catView.setArt(nil) }
+        guard let wanted else { return }
+        // 圖在背景讀；讀好時已經收起來、或又換了別隻就不要了
+        catLoading = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let art = WalkerArt.load(wanted)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard self.catWanted == wanted else { return }
+                self.catLoading = false
+                guard self.viewIsShowing, !self.isLight else { self.catWanted = nil; return }
+                self.catView.setArt(art)
+                self.settleCatSoon(animated: false)
+            }
+        }
+    }
+    private var catWanted: Walker?
+    private var catLoading = false
+
+    /// 記憶體不夠、收起來：圖放掉、計時停掉
+    private func dropCat() {
+        catWanted = nil
+        catLoading = false
+        catView.setArt(nil)
+    }
+
+    /// 我們自己送出、刪掉的字先記著來算步數，不用每按一鍵都去問 App 游標前面有什麼（App 忙的時候會等很久）
+    private var catText = "" { didSet { if catText.count > 300 { catText = String(catText.suffix(200)) } } }
+    private var catSettling = false
+    /// 手停下來了才問一次真正的內容（App 送出後清空、游標移走都靠這個對回來）
+    private func settleCatSoon(animated: Bool = true) {
+        guard catView.walker != nil, !catSettling else { return }
+        catSettling = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self else { return }
+            self.catSettling = false
+            guard self.viewIsShowing, self.catView.walker != nil else { return }
+            guard CACurrentMediaTime() - self.lastKeyTime > 0.5 else { return self.settleCatSoon(animated: animated) }
+            self.catText = self.textDocumentProxy.documentContextBeforeInput ?? ""
+            self.updateCat(animated: animated)
+        }
     }
 
     /// 同一次按鍵會改好幾次內容（收掉注音、送出字），等都改完再看一次字數
     private func updateCatSoon() {
-        guard catView.kind != nil, !catUpdateQueued else { return }
+        guard catView.walker != nil, !catUpdateQueued else { return }
         catUpdateQueued = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self = self else { return }
@@ -2272,7 +2321,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     }
 
     private func updateCat(animated: Bool) {
-        guard catView.kind != nil, viewIsShowing else { return }
+        guard catView.walker != nil, viewIsShowing else { return }
         let waiting: Int
         if !pinyinBuffer.isEmpty {
             waiting = compositionText.split(separator: " ").count
@@ -2282,7 +2331,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             waiting = composer.readings.count
         }
         // 只數字數，內容不會存起來
-        catView.update(context: editorText ?? textDocumentProxy.documentContextBeforeInput ?? "", composing: waiting, animated: animated)
+        catView.update(context: editorText ?? catText, composing: waiting, animated: animated)
     }
 
     // MARK: - 選字（注音、日文）
@@ -3815,6 +3864,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         view.addSubview(bar)
         sizeBar = bar
         topBar.isHidden = true
+        updateHeight()
         view.setNeedsLayout()
         toast("拖滑桿調整，下面的鍵盤可以直接試打")
     }
@@ -3824,6 +3874,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         bar.removeFromSuperview()
         sizeBar = nil
         topBar.isHidden = false
+        updateHeight()
+        view.setNeedsLayout()
         toast("大小存好了")
     }
 

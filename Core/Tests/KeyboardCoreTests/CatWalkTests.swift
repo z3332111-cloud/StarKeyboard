@@ -8,6 +8,35 @@ final class CatWalkTests: XCTestCase {
         return t
     }
 
+    /// 滾輪：組字慢慢滾、送出加速、刪字反轉，停了之後輪子自己慢下來，不會一直重畫
+    func testWheelFollowsTheFeetAndCoastsToAStop() {
+        var c = CatWalk()
+        c.onWheel = true
+        c.jump()
+        func run(_ seconds: Double) { for _ in 0..<Int(seconds * 30) { c.advance(1.0 / 30) } }
+        c.update(context: "", composing: 1)
+        run(1)
+        let slow = c.rolled
+        XCTAssertGreaterThan(slow, 20)
+        c.update(context: "你好早安大家", composing: 0)
+        run(1)
+        XCTAssertGreaterThan(c.rolled - slow, slow * 1.5, "送出時跑得快")
+        run(4)
+        XCTAssertFalse(c.isLively, "停了就不用再重畫")
+        XCTAssertEqual(c.sit, 1)
+        let stopped = c.rolled
+        run(1)
+        XCTAssertEqual(c.rolled, stopped)
+        c.update(context: "你好早安大", composing: 0)
+        run(0.5)
+        XCTAssertLessThan(c.rolled, stopped, "刪字反著滾")
+        XCTAssertTrue(c.facesLeft)
+        c.update(context: "", composing: 0)
+        run(6)
+        XCTAssertFalse(c.facesLeft)
+        XCTAssertFalse(c.isLively)
+    }
+
     func testStepsForwardAndBack() {
         var c = CatWalk()
         XCTAssertEqual(c.position(catWidth: 40), 0)

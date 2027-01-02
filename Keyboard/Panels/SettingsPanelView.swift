@@ -402,13 +402,28 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
             self?.onChange?()
         })
         if !WalkerKind.ready.isEmpty {
-            add(header("陪打字的小動物"))
-            add(note("選字列上面會多一條小走道。打一個字，小動物就往前走一步；刪掉字就回頭走。鍵盤會高一點點。"))
-            let kinds: [WalkerKind?] = [nil] + WalkerKind.ready
-            add(choiceRow(kinds.map { $0?.title ?? "不要" }, selected: kinds.firstIndex(of: settings.walker) ?? 0) { [weak self] i in
-                self?.settings.walker = kinds[i]
+            add(header("輸入中的小動物"))
+            add(note("選字列上面會多一條小走道，不會擋到候選字。打一個字，小動物就往前跑一步；刪掉字就回頭。鍵盤會高一點點。"))
+            add(switchRow("顯示小動物", on: settings.walkerOn) { [weak self] on in
+                self?.settings.walkerOn = on
                 self?.onChange?()
+                self?.rebuild()
             })
+            if settings.walkerOn {
+                let kinds = WalkerKind.ready, kind = settings.walkerKind
+                add(choiceRow(kinds.map { $0.title }, selected: kinds.firstIndex(of: kind) ?? 0) { [weak self] i in
+                    self?.settings.walkerKind = kinds[i]
+                    self?.onChange?()
+                    self?.rebuild()
+                })
+                if kind.colors.count > 1 {
+                    let now = settings.walkerColor(kind)
+                    add(choiceRow(kind.colors.map { $0.title }, selected: kind.colors.firstIndex { $0.id == now } ?? 0) { [weak self] i in
+                        self?.settings.setWalkerColor(kind.colors[i].id, for: kind)
+                        self?.onChange?()
+                    })
+                }
+            }
         }
         add(header("選字顏色"))
         add(note("選字列第一個字（按空白鍵會送出的）的底色和字色。先選要改「底色」還是「字色」，再點色票，或用下面的滑桿自己調深淺。"))

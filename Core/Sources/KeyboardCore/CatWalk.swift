@@ -52,6 +52,15 @@ struct CatWalk {
     private(set) var drop = 1.0
     var isSwinging: Bool { hangs && swung < Self.swingTime }
 
+    /// 在滾輪裡跑（倉鼠）：人不移動，輪子跟著腳轉；腳停了輪子再慢慢停
+    var onWheel = false
+    /// 輪子一共滾了多遠（往左跑會變少）、現在多快
+    private(set) var rolled = 0.0
+    private var rollSpeed = 0.0
+    static let coastTime = 0.3
+    /// 輪子轉了多少（弧度）。腳往右踩，輪子上面往右、下面往左
+    func wheelAngle(radius: Double) -> Double { radius > 0 ? -(rolled / radius).truncatingRemainder(dividingBy: 2 * .pi) : 0 }
+
     private var composing = false
     private var sinceKey = 0.0
     private var still = 0.0
@@ -66,7 +75,7 @@ struct CatWalk {
     private var usesFeet: Bool { isMoving || isMarching || !feetAreDown }
     private var feetAreDown: Bool { let n = walked / Self.stride; return abs(n - n.rounded()) < 1e-6 }
     /// 要一格一格播（走路、踏步、正在坐下或站起來）；不用的時候畫面就不必一直重畫
-    var isLively: Bool { usesFeet || isSwinging || (hangs && drop < 1) || (canSit && sit < 1 && still >= Self.sitDelay) }
+    var isLively: Bool { usesFeet || (onWheel && rollSpeed != 0) || isSwinging || (hangs && drop < 1) || (canSit && sit < 1 && still >= Self.sitDelay) }
 
     /// 更新字數。context：游標前面的字；composing：還沒送出的字數（只決定要不要原地踏步，不會往前走）
     mutating func update(context: String, composing: Int) {
@@ -87,6 +96,7 @@ struct CatWalk {
     /// 直接到定點坐好（剛打開鍵盤、使用者關掉動態效果）
     mutating func jump() {
         x = target
+        rollSpeed = 0
         walked = (walked / Self.stride).rounded() * Self.stride
         composing = false
         still = 0
@@ -102,6 +112,8 @@ struct CatWalk {
     @discardableResult
     mutating func advance(_ dt: Double) -> Bool {
         let dt = max(0, dt)
+        let before = walked
+        defer { roll(walked - before, dt) }
         sinceKey += dt
         if sit == 0 || !usesFeet {   // 先站起來，線才開始盪
             swung = min(Self.swingTime, swung + dt)
@@ -126,6 +138,17 @@ struct CatWalk {
             if canSit, sit < 1, still >= Self.sitDelay { sit = sitsGradually ? min(1, sit + dt / Self.sitTime) : 1 }
         }
         return usesFeet || isLively
+    }
+
+    private mutating func roll(_ stepped: Double, _ dt: Double) {
+        guard onWheel, dt > 0 else { return }
+        if stepped > 0 {
+            rollSpeed = (facesLeft ? -stepped : stepped) / dt
+        } else {
+            rollSpeed *= exp(-dt / Self.coastTime)
+            if abs(rollSpeed) < 2 { rollSpeed = 0 }
+        }
+        rolled += rollSpeed * dt
     }
 
     // MARK: 釣魚線

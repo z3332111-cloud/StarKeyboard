@@ -1833,11 +1833,19 @@ final class KeyboardSettings {
         get { bool("candidateUnderline", true) }
         set { d.set(newValue, forKey: "candidateUnderline") }
     }
-    /// 散步的小動物：打一個字往前走一步，刪掉就回頭（預設沒有；選了鍵盤會高一點）
-    var walker: WalkerKind? {
-        get { d.string(forKey: "walker").flatMap { WalkerKind(rawValue: $0) } }
-        set { d.set(newValue?.rawValue ?? "", forKey: "walker") }
+    /// 輸入中的小動物（預設關；打開鍵盤會高一點）。關掉再打開記得上次是哪一隻
+    var walkerOn: Bool {
+        get { bool("walkerOn", false) }
+        set { d.set(newValue, forKey: "walkerOn") }
     }
+    var walkerKind: WalkerKind {
+        get { d.string(forKey: "walker").flatMap { WalkerKind(rawValue: $0) } ?? .cat }
+        set { d.set(newValue.rawValue, forKey: "walker") }
+    }
+    /// 每一隻各記自己的花色
+    func walkerColor(_ kind: WalkerKind) -> String { Walker(kind: kind, color: d.string(forKey: "walkerColor-" + kind.rawValue)).color }
+    func setWalkerColor(_ id: String, for kind: WalkerKind) { d.set(id, forKey: "walkerColor-" + kind.rawValue) }
+    var walker: Walker? { walkerOn ? Walker(kind: walkerKind, color: walkerColor(walkerKind)) : nil }
     /// 選字列半透明，看得到後面的背景照片
     var barTranslucent: Bool {
         get { bool("barTranslucent", false) }

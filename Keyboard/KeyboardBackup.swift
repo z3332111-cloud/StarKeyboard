@@ -39,7 +39,7 @@ enum BackupSettings {
     static let bools: Set<String> = [
         "associations", "autocorrect", "barRounded", "barTranslucent", "candidateUnderline", "clipboardHistoryEnabled", "coverTopGap",
         "customDark", "fullWidthSymbols", "fuzzyKeys", "fuzzyPhonetic", "fuzzyTones", "glideTyping", "haptics", "keySound",
-        "pinyinSimplified", "showEmojiKey", "showPasteKey", "stickerGif", "themePhoto", "zhuyinTenColumns",
+        "pinyinSimplified", "showEmojiKey", "showPasteKey", "stickerGif", "themePhoto", "walkerOn", "zhuyinTenColumns",
     ]
     /// 數字和合理的範圍（檔案壞掉或被改過時，不會讓鍵盤變成看不到）
     static let numbers: [String: ClosedRange<Double>] = [
@@ -50,7 +50,7 @@ enum BackupSettings {
     ]
     static let strings: Set<String> = [
         "artFinish", "fontFallbackID", "fontID", "keyEffect", "keyFinish", "keyMotion", "keyShape", "keySoundStyle", "lastMode",
-        "photoRotation", "spaceEmoji", "spaceStyle", "themeBeforeFox", "themeID", "translateSource", "translateTarget", "walker", "zhuyinLayout",
+        "photoRotation", "spaceEmoji", "spaceStyle", "themeBeforeFox", "themeID", "translateSource", "translateTarget", "walker", "walkerColor-hamster", "walkerColor-rabbit", "zhuyinLayout",
     ]
     static let lists: Set<String> = ["hiddenTools", "modes"]
 

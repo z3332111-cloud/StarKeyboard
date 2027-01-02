@@ -6,14 +6,24 @@ enum WalkerKind: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .cat: return "小貓撿小魚"
-        case .hamster: return "倉鼠撿葵花子"
-        case .rabbit: return "兔子撿胡蘿蔔"
+        case .cat: return "小貓追小魚"
+        case .hamster: return "倉鼠跑滾輪"
+        case .rabbit: return "兔子追胡蘿蔔"
         }
     }
 
-    /// 食物吊在線上、碰到嘴就不見；不是的話平躺在地上，走到就撿起來
-    var hangs: Bool { true }
+    /// 花色：檔名裡的代號和名字。空的就是只有一種
+    var colors: [(id: String, title: String)] {
+        switch self {
+        case .cat: return []
+        case .hamster: return [("A", "銀灰"), ("B", "蜜金"), ("C", "奶茶")]
+        case .rabbit: return [("A", "燕麥"), ("B", "銀灰"), ("C", "花咖")]
+        }
+    }
+
+    /// 食物吊在線上、碰到嘴就不見；倉鼠在滾輪裡跑，沒有食物
+    var hangs: Bool { self != .hamster }
+    var onWheel: Bool { self == .hamster }
 
     /// 圖上的位置（像素，從左上角算），換圖時要一起對。角色面向右、食物在牠右邊時的樣子；反過來時程式會鏡射
     struct Anchors {
@@ -26,8 +36,7 @@ enum WalkerKind: String, CaseIterable {
         switch self {
         case .cat: return Anchors(mouth: CGPoint(x: 101, y: 59), bite: CGPoint(x: 3, y: 40), hook: CGPoint(x: 32, y: 27))
         case .rabbit: return Anchors(mouth: CGPoint(x: 98, y: 53), bite: CGPoint(x: 4, y: 40), hook: CGPoint(x: 36, y: 25))
-        // 倉鼠之後改成跑滾輪，不吊東西；先放大概的位置
-        case .hamster: return Anchors(mouth: CGPoint(x: 101, y: 59), bite: CGPoint(x: 3, y: 27), hook: CGPoint(x: 27, y: 3))
+        case .hamster: return Anchors(mouth: .zero, bite: .zero, hook: .zero)   // 沒有食物
         }
     }
     /// 角色站著時，食物的左邊離角色圖的左邊多遠就是碰到嘴（點）
@@ -37,17 +46,32 @@ enum WalkerKind: String, CaseIterable {
     var hook: CGPoint { CGPoint(x: anchors.hook.x / 3, y: anchors.hook.y / 3) }
 
     /// 同時看得到幾個
-    var visibleItems: Int { hangs ? 1 : 3 }
+    var visibleItems: Int { 1 }
     /// 食物一格多大（點；圖是 3 倍）
     var itemSize: CGSize { self == .cat ? CGSize(width: 24, height: 18) : CGSize(width: 18, height: 18) }
 
     /// 圖還沒放進來的角色，設定裡不會出現
-    var isReady: Bool { WalkerArt.path(rawValue + "-walk") != nil }
+    var isReady: Bool { WalkerArt.path(Walker(kind: self, color: nil).name + "-walk") != nil }
     static let ready: [WalkerKind] = allCases.filter { $0.isReady }
 }
 
+/// 選中的那一隻和花色
+struct Walker: Equatable {
+    let kind: WalkerKind
+    /// 花色代號；不認得或沒選就是第一種
+    let color: String
+
+    init(kind: WalkerKind, color: String?) {
+        self.kind = kind
+        self.color = kind.colors.contains { $0.id == color } ? color! : kind.colors.first?.id ?? ""
+    }
+    /// 圖檔開頭，例如 cat、hamster-B
+    var name: String { color.isEmpty ? kind.rawValue : kind.rawValue + "-" + color }
+}
+
 /// 一組角色的圖：每個檔案是一張橫排的連續動作，全部面向右邊，張數自動算
-/// 檔名：cat-walk（走路、原地踏步）、cat-sit（從站到坐，倒著播是站起來）、cat-idle（坐著休息）、cat-item（hamster、rabbit 也一樣）。
+/// 檔名：cat-walk（走路、原地踏步）、cat-sit（從站到坐，倒著播是站起來）、cat-idle（坐著休息）、cat-item；
+/// 有花色的是 hamster-A-walk、rabbit-B-sit…，食物和滾輪各花色共用（rabbit-item、hamster-wheel、hamster-wheel-stand）。
 /// 除了 walk，少了哪個檔都不會出錯
 final class WalkerArt {
     /// 角色一格（120×96，3 倍圖）
@@ -71,29 +95,44 @@ final class WalkerArt {
         }
     }
 
-    let kind: WalkerKind
+    let walker: Walker
+    var kind: WalkerKind { walker.kind }
     let walk: Strip
     let sit: Strip?
     let idle: Strip?
     /// 地上的小魚、葵花子、胡蘿蔔；沒有圖就只有角色自己走
     let item: Strip?
+    /// 滾輪和腳架：只有輪子會轉
+    let wheel: CGImage?, stand: CGImage?
 
-    init(kind: WalkerKind, walk: Strip, sit: Strip? = nil, idle: Strip?, item: Strip? = nil) {
-        self.kind = kind
+    init(walker: Walker, walk: Strip, sit: Strip? = nil, idle: Strip?, item: Strip? = nil, wheel: CGImage? = nil, stand: CGImage? = nil) {
+        self.walker = walker
+        self.wheel = wheel
+        self.stand = stand
         self.walk = walk
         self.sit = sit
         self.idle = idle
         self.item = item
     }
 
-    static func path(_ name: String) -> String? { Bundle.main.path(forResource: name, ofType: "png") }
+    /// 測試用：測試程式裡沒有包圖，指到專案裡的資料夾
+    static var folderForTest: URL?
+    static func path(_ name: String) -> String? {
+        if let f = folderForTest?.appendingPathComponent(name + ".png").path { return FileManager.default.fileExists(atPath: f) ? f : nil }
+        return Bundle.main.path(forResource: name, ofType: "png")
+    }
 
-    static func load(_ kind: WalkerKind) -> WalkerArt? {
-        // 不用 UIImage(named:)：那個會一直留在系統快取裡
-        func strip(_ part: String, _ size: CGSize) -> Strip? {
-            path(kind.rawValue + "-" + part).flatMap { Strip(UIImage(contentsOfFile: $0)?.cgImage, size: size) }
+    /// 只讀選中的那一隻、那一色。在背景讀好、解開，第一次畫的時候主畫面才不用等。
+    /// 不用 UIImage(named:)：那個會一直留在系統快取裡
+    static func load(_ walker: Walker) -> WalkerArt? {
+        autoreleasepool {
+            func image(_ name: String) -> CGImage? { path(name).flatMap { UIImage.downsampled(url: URL(fileURLWithPath: $0), maxSide: 1440)?.cgImage } }
+            let kind = walker.kind
+            guard let walk = Strip(image(walker.name + "-walk")) else { return nil }
+            return WalkerArt(walker: walker, walk: walk, sit: Strip(image(walker.name + "-sit")), idle: Strip(image(walker.name + "-idle")),
+                             item: kind.hangs ? Strip(image(kind.rawValue + "-item"), size: kind.itemSize) : nil,
+                             wheel: kind.onWheel ? image(kind.rawValue + "-wheel") : nil, stand: kind.onWheel ? image(kind.rawValue + "-wheel-stand") : nil)
         }
-        return strip("walk", size).map { WalkerArt(kind: kind, walk: $0, sit: strip("sit", size), idle: strip("idle", size), item: strip("item", kind.itemSize)) }
     }
 }
 
@@ -103,7 +142,10 @@ final class WalkerView: UIView {
     private let body = CALayer()
     private var items: [CALayer] = []
     private var line: CALayer?
+    private var wheel: CALayer?, stand: CALayer?
     private var art: WalkerArt?
+    /// 滾輪一邊多大、離右邊多遠、在倉鼠那一格的哪裡（點）；輪子滾的那一圈的半徑
+    private static let wheelSide: CGFloat = 32, wheelMargin: CGFloat = 8, wheelInset: CGFloat = 4, wheelRadius = 42.71 / 3
     private var link: CADisplayLink?
     private var idleTimer: Timer?
     private var idleTick = 0
@@ -138,7 +180,7 @@ final class WalkerView: UIView {
         idleTimer?.invalidate()
     }
 
-    var kind: WalkerKind? { art?.kind }
+    var walker: Walker? { art?.walker }
     var isAnimating: Bool { link != nil || idleTimer != nil }
 
     func setArt(_ a: WalkerArt?) {
@@ -152,8 +194,24 @@ final class WalkerView: UIView {
         body.contents = nil
         for l in items { l.removeFromSuperlayer() }
         items = []
-        line?.removeFromSuperlayer()
-        line = nil
+        for l in [line, wheel, stand] { l?.removeFromSuperlayer() }
+        line = nil; wheel = nil; stand = nil
+        walk.onWheel = a?.wheel != nil
+        if let w = a?.wheel {
+            func part(_ image: CGImage?) -> CALayer {
+                let l = CALayer()
+                l.contentsGravity = .resizeAspect
+                l.bounds = CGRect(x: 0, y: 0, width: Self.wheelSide, height: Self.wheelSide)
+                l.contents = image
+                return l
+            }
+            // 腳架在最後面、倉鼠在中間、輪子在前面
+            let s = part(a?.stand), front = part(w)
+            front.bounds.size = CGSize(width: 95.0 / 3, height: 95.0 / 3)   // 輪圈外面有一點光暈：縮一點點，轉的時候才不會被切到
+            layer.insertSublayer(s, below: body)
+            layer.insertSublayer(front, above: body)
+            (wheel, stand) = (front, s)
+        }
         if walk.hangs {
             let l = Self.makeLine()
             layer.insertSublayer(l, at: 0)
@@ -208,17 +266,16 @@ final class WalkerView: UIView {
         let p = Proxy()
         p.view = self
         let l = CADisplayLink(target: p, selector: #selector(Proxy.tick(_:)))
-        l.preferredFramesPerSecond = 60
+        l.preferredFramesPerSecond = 30   // 慢一點沒關係，時間留給打字
         lastTime = 0
         l.add(to: .main, forMode: .common)
         link = l
     }
 
     fileprivate func tick(_ l: CADisplayLink) {
-        let dt = lastTime == 0 ? 1.0 / 60 : min(0.1, l.timestamp - lastTime)
+        let dt = lastTime == 0 ? 1.0 / 30 : min(0.1, l.timestamp - lastTime)
         lastTime = l.timestamp
         let lively = walk.advance(dt)
-        l.preferredFramesPerSecond = walk.isMoving || walk.isSwinging ? 60 : 30   // 原地的動作不用那麼密，把時間留給打字
         if !lively {
             link?.invalidate()
             link = nil
@@ -265,9 +322,18 @@ final class WalkerView: UIView {
         if (body.contents as AnyObject?) !== strip.image { body.contents = strip.image }
         body.contentsRect = strip.rect(i)
         let w = WalkerArt.size.width
-        body.position = CGPoint(x: CGFloat(walk.position(catWidth: Double(w))) + w / 2, y: bounds.height - WalkerArt.size.height / 2)
+        let left = wheel == nil ? CGFloat(walk.position(catWidth: Double(w))) : bounds.width - Self.wheelMargin - Self.wheelSide - Self.wheelInset
+        body.position = CGPoint(x: left + w / 2, y: bounds.height - WalkerArt.size.height / 2)
+        if let wheel, let stand {
+            stand.position = CGPoint(x: left + Self.wheelInset + Self.wheelSide / 2, y: bounds.height - Self.wheelSide / 2)
+            wheel.position = stand.position
+            wheel.transform = CATransform3DMakeRotation(CGFloat(walk.wheelAngle(radius: Self.wheelRadius)), 0, 0, 1)
+        }
         body.transform = walk.facesLeft ? CATransform3DMakeScale(-1, 1, 1) : CATransform3DIdentity
     }
+
+    /// 輪子現在的角度（測試用）
+    var wheelAngle: Double { walk.wheelAngle(radius: Self.wheelRadius) }
 
     /// 深色的細線鑲白邊：淺色、深色、照片背景上都看得到
     private static func makeLine() -> CALayer {
