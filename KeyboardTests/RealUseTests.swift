@@ -77,9 +77,13 @@ final class RealUseTests: XCTestCase {
         }
         window = UIWindow(frame: CGRect(x: 0, y: 0, width: 430, height: 932))
         window.isHidden = false
+        // 從頭盯到尾，不只在鍵盤顯示的時候
+        stall = StallSampler(name.split(separator: " ").last.map { String($0.dropLast()) } ?? "")
     }
 
+    private var stall: StallSampler?
     override func tearDown() {
+        stall?.stop(); stall = nil
         guard window != nil else { return }
         let settings = KeyboardSettings.shared
         settings.themeID = oldTheme; settings.fontID = oldFont; settings.themePhoto = oldPhoto; settings.spaceStyle = oldSpace
@@ -156,16 +160,6 @@ final class RealUseTests: XCTestCase {
     func testReopenQuicklyWhileLoading() throws {
         var stuck: [String] = []
         CrashTrail.stuckForTest = { s in DispatchQueue.main.async { stuck.append(s) } }
-        // 卡超過 1 秒就請 Mac 看主執行緒停在哪裡（從頭盯到尾，不只在鍵盤顯示的時候）
-        let stall = MainWatch(limit: 1), count = Counter()
-        stall.onStuck = { s in
-            let n = count.next()
-            print("REAL reopen 取樣 \(n)：\(s)")
-            if n <= 6 { HostTools.askNow("sample", "stall-reopen-\(n)") }
-        }
-        stall.onBack = { print(String(format: "REAL reopen 又動了，停了 %.1f 秒", $0)) }
-        stall.start()
-        defer { stall.stop() }
         let baseAlive = KeyboardViewController.alive, baseBoards = KeyboardViewController.aliveBoards
         var worst: [Double] = []
         for (label, delay) in [("剪貼簿正常", 0.0), ("剪貼簿要 3 秒才回", 3.0), ("剪貼簿正常（再一次）", 0.0)] {
@@ -233,10 +227,6 @@ final class RealUseTests: XCTestCase {
         if PlainBoard.alive == 0 { XCTAssertEqual(ours, 0, "系統的底板都放掉了，我們的還留著") }
     }
 
-    private final class Counter {
-        private let lock = NSLock(); private var n = 0
-        func next() -> Int { lock.lock(); defer { lock.unlock() }; n += 1; return n }
-    }
     private final class PlainBoard: UIInputView {
         static var alive = 0
         override init(frame: CGRect, inputViewStyle: UIInputView.Style) { Self.alive += 1; super.init(frame: frame, inputViewStyle: inputViewStyle) }

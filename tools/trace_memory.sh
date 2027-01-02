@@ -11,10 +11,10 @@ while true; do
     case "$tool" in
       heap)  sudo heap -s "$pid" > "$D/$name.txt" 2>&1 ;;
       vmmap) sudo vmmap -summary "$pid" > "$D/$name.txt" 2>&1 ;;
-      sample) sudo sample "$pid" 3 20 -mayDie -file "$D/$name.txt" > /dev/null 2>&1 ;;
       leaks) sudo leaks --trace="0x$address" "$pid" > "$D/$name.txt" 2>&1 ;;
     esac
-    touch "$D/$name.done"
+    [ $? = 0 ] && [ -s "$D/$name.txt" ] || echo "$name 沒成功 $(date +%T)" >> "$D/failed.log"
+    touch "$D/$name.done"   # 沒成功也要讓測試往下走，不過 failed.log 會記著
   done
   sleep 0.2
 done

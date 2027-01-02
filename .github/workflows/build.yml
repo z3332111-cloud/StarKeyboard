@@ -215,12 +215,8 @@ jobs:
               xcrun simctl bootstatus "$SIM" -b > /dev/null
               TEST_RUNNER_QUICK_DIAG=1 xcodebuild test-without-building "${ARGS[@]}" -only-testing:StarKeyboardThemeTests/$t > "$RUNNER_TEMP/${item//[:\/]/-}.log"; code=$?
             fi
-            grep -E "^FIRST|^REAL|error:|Executed 1|Executed [0-9]+ tests" "$RUNNER_TEMP/${item//[:\/]/-}.log" || true
+            grep -E "^FIRST|^REAL|error:|Executed 1|Executed [0-9]+ tests" "$RUNNER_TEMP/${item//[:\/]/-}.log" | xcrun swift-demangle --simplified || true
             echo "RESULT $item exit=$code"; [ $code = 0 ] || bad=1
-            for f in /tmp/nuonuo-trace/stall-*.txt; do
-              [ -f "$f" ] || continue
-              echo "--- 卡住時停在哪裡 $(basename "$f")"; python3 tools/stall_stack.py "$f"; mv "$f" "$f.${t//\//-}"
-            done
           done
           exit $bad
       - uses: actions/upload-artifact@v4

@@ -19,29 +19,6 @@ final class FirstKeysTests: XCTestCase {
     func testWithoutEmoji() throws { try firstKeys("不放表情", { !Self.hasEmoji($0) }) }
     func testOnlyWords() throws { try firstKeys("只放文字", { !Self.hasEmoji($0) && !Self.isMark($0) }) }
 
-    /// 主執行緒超過 1 秒沒回來，就請 Mac 看它停在哪裡
-    private final class Watch {
-        private let lock = NSLock()
-        private var since: Double?, stopped = false, asked = 0
-        init(_ label: String) {
-            Thread.detachNewThread { [self] in
-                while true {
-                    usleep(50_000)
-                    lock.lock()
-                    let late = since.map { WaitTrace.now() - $0 > 1000 + Double(asked) * 5000 } ?? false, done = stopped
-                    if late { asked += 1 }
-                    let n = asked
-                    lock.unlock()
-                    if done { return }
-                    if late, n <= 3 { HostTools.askNow("sample", "stall-\(label)-\(n)") }
-                }
-            }
-        }
-        func begin() { lock.lock(); since = WaitTrace.now(); lock.unlock() }
-        func end() { lock.lock(); since = nil; lock.unlock() }
-        func stop() { lock.lock(); stopped = true; lock.unlock() }
-    }
-
     private func firstKeys(_ label: String, _ filter: ((String) -> Bool)?) throws {
         let roots = [Bundle.main.bundleURL, Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("StarKeyboard.app"),
                      Bundle(for: Self.self).bundleURL.deletingLastPathComponent()]
@@ -52,7 +29,7 @@ final class FirstKeysTests: XCTestCase {
         WaitTrace.on = true
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.isHidden = false
-        let watch = Watch(["原本": "normal", "不放表情": "noemoji", "只放文字": "words"][label] ?? "x")
+        let watch = StallSampler(label)
         defer {
             watch.stop(); WaitTrace.on = false; window.isHidden = true; TopBarView.testFilter = nil
             KeyboardViewController.allowsRestart = true; KeyboardViewController.testResources = nil
@@ -63,9 +40,7 @@ final class FirstKeysTests: XCTestCase {
         func timed(_ what: String, _ body: () -> Void) {
             _ = WaitTrace.takeParts()
             let from = WaitTrace.now()
-            watch.begin()
             autoreleasepool(invoking: body)
-            watch.end()
             let ms = WaitTrace.now() - from
             slowest = max(slowest, ms)
             peak = max(peak, CrashTrail.footprintMB())
