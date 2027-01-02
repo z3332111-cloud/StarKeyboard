@@ -207,6 +207,56 @@ final class PanelReleaseTests: XCTestCase {
         }
     }
 
+    /// 「貼上」還在確認位置的時候：連按兩下只貼一次、只移一次游標；換輸入框或按別的鍵就不貼，晚到的也不能亂動
+    func testPasteWhileStillConfirming() throws {
+        let board = UIPasteboard.general, saved = board.string
+        defer { board.string = saved }
+        board.string = "內容"
+        @MainActor func run(_ act: @MainActor (KeyboardViewController, FakeTextHost, @MainActor () -> Void) -> Void, _ want: String, _ what: String) throws {
+            let keyboard = HostedKeyboard()
+            try withKeyboard(keyboard) { vc in
+                let host = keyboard.host
+                host.place("他說", cursor: 2)
+                allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: .text("「」")))
+                host.place("他說「」", cursor: 4)
+                host.lag = 0.1
+                @MainActor func paste() { allViews(vc.view).compactMap { $0 as? TopBarView }.first?.onPaste?() }
+                paste()
+                pump(0.04)
+                act(vc, host, paste)
+                pump(0.6)
+                XCTAssertEqual(host.text, want, what)
+            }
+        }
+        try run({ _, _, paste in paste(); paste() }, "他說「內容」", "連按")
+        try run({ _, host, _ in host.documentIdentifier = UUID(); host.place("別的輸入框", cursor: 5) }, "別的輸入框", "換輸入框")
+        try run({ vc, _, _ in
+            allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: .text("，")))
+        }, "他說「，」", "按了別的鍵")
+    }
+
+    /// 注音打到一半，App 自己插了字：選字要照新的前文重查
+    func testHostTextChangeRefreshesCandidates() throws {
+        KeyboardViewController.testResources = try XCTUnwrap(resources())
+        defer { KeyboardViewController.testResources = nil }
+        let keyboard = HostedKeyboard()
+        try withKeyboard(keyboard) { vc in
+            for _ in 0..<60 where !vc.dictionaryReady { pump(0.5) }
+            for c in "ㄅㄚ" { allViews(vc.view).compactMap { $0 as? KeyboardGridView }.first?.onKey?(KeySpec(face: .text(""), action: .zhuyin(c))) }
+            for _ in 0..<100 where !vc.candidatesAreCurrent { pump(0.05) }
+            XCTAssertTrue(vc.candidatesMatchText)
+            keyboard.host.place("快走", cursor: 2)
+            XCTAssertFalse(vc.candidatesMatchText)
+            vc.textDidChange(nil)
+            for _ in 0..<100 where !vc.candidatesMatchText { pump(0.05) }
+            XCTAssertTrue(vc.candidatesMatchText)
+            keyboard.host.documentIdentifier = UUID()
+            vc.textDidChange(nil)      // 換輸入框也不能出錯
+            pump(0.3)
+            XCTAssertFalse(vc.shownCandidates.isEmpty)
+        }
+    }
+
     /// 手指按下去之後候選換了：放開時不能送出另一個字
     func testCandidateThatChangedUnderTheFingerIsNotSent() throws {
         let bar = TopBarView(style: KeyboardSettings.shared.style())

@@ -340,4 +340,24 @@ extension StressTests {
         XCTAssertEqual(live.commitAll(), plain.commitAll())
         XCTAssertEqual(try learned(live), try learned(plain))
     }
+
+    /// 注音沒變、前文變了（App 插了字、換了輸入框）：送出前照新的前文重查；前文只是長度不同就不用
+    func testContextChangeMakesCandidatesStale() throws {
+        var differs = 0
+        for keys in ["ㄅㄚ", "ㄌㄜ", "ㄅㄚㄇㄣ", "ㄗㄞ", "ㄕ", "ㄉㄜ"] {
+            for (old, new) in [("", "他把"), ("我們去吃", "快一點"), ("今天很", "")] {
+                let moved = try session(), plain = try session()
+                for c in keys { _ = moved.type(c); _ = plain.type(c) }
+                moved.refresh(context: old)
+                let shown = moved.candidates
+                XCTAssertTrue(moved.isFresh(after: "前面很長的一段字" + old) || old.count < 3)
+                XCTAssertFalse(moved.isFresh(after: new))
+                plain.refresh(context: new)
+                if shown != plain.candidates { differs += 1 }
+                XCTAssertEqual(moved.commitAll(context: new), plain.commitAll(context: new), keys)
+                XCTAssertEqual(try learned(moved), try learned(plain), keys)
+            }
+        }
+        XCTAssertGreaterThan(differs, 0, "前文沒有影響的話這個測試就沒有意義")
+    }
 }

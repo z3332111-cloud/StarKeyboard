@@ -25,12 +25,17 @@ final class ZhuyinSession {
     private(set) var cursor: Int?
     /// 候選字。換的時候記下是照哪些注音查的：又打了新的鍵之後，舊的候選不能套到新的注音上
     var candidates: [Candidate] = [] {
-        didSet { candidateReadings = composer.readings; candidateKeys = composer.keys }
+        didSet { candidateReadings = composer.readings; candidateKeys = composer.keys; candidateContext = Self.tail(lastContext) }
     }
     private var candidateReadings: [String] = []
     private var candidateKeys: [Character] = []
+    private var candidateContext = ""
+    /// 前文只看最後幾個字（引擎也只用到這麼多）。系統給的前文長度會變，不能整段比
+    static func tail(_ context: String) -> String { String(context.suffix(3)) }
     /// 候選是照現在打的注音查的（查完之後沒有再打字或刪字）
     var isFresh: Bool { candidateKeys == composer.keys }
+    /// 前文也沒有變（App 自己插了字、換了輸入框，同樣的注音選的字會不一樣）
+    func isFresh(after context: String) -> Bool { isFresh && candidateContext == Self.tail(context) }
     var engine: ZhuyinEngine?
 
     /// 第 index 個候選現在還能不能選：它用掉的那幾個音，從查的時候到現在都沒有變
@@ -210,10 +215,10 @@ final class ZhuyinSession {
     func enter() -> String { commitAll() }
 
     /// 換鍵盤、或必須先把組字區清掉時。整句送出也記進學習。
-    /// context：游標前面的字。最後一個鍵打完還沒查過候選時，會照它重查一次再送：
+    /// context：游標前面的字。最後一個鍵打完還沒查過候選、或前文變了，會照它重查一次再送：
     /// 不能送上一拍的字（打 ㄋㄧ 看到「你」，馬上補 ㄠ 再按標點，要送「鳥」不是「你」）
     func commitAll(context: String? = nil) -> String {
-        if composer.isComposing, !isFresh, engine != nil { refresh(context: context ?? lastContext) }
+        if composer.isComposing, !isFresh(after: context ?? lastContext), engine != nil { refresh(context: context ?? lastContext) }
         let readings = composer.readings
         let text = committedSentence()
         if !readings.isEmpty, !text.isEmpty, !PhoneticText.containsPhonetic(text) {

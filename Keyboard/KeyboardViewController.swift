@@ -242,6 +242,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     var typedReadings: [String] { composer.readings }
     /// 畫面上的候選是照最後打的注音查的（不是上一拍的）
     var candidatesAreCurrent: Bool { !candidates.isEmpty && zhuyin.isFresh }
+    /// 前文也是最新的
+    var candidatesMatchText: Bool { !candidates.isEmpty && zhuyin.isFresh(after: candidateContext) }
     func forgetQueries() { engine?.trimCaches() }
     func showClipboardTransfer() { clipboardTransfer.show() }
     var shownCandidates: [String] { candidates.map { $0.text } }
@@ -929,6 +931,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     private func releaseHidden() -> Bool {
         guard !isLight else { return false }
         isLight = true
+        pastePending = nil
         if panelView != nil { closePanel() }
         closeCandidatePanel()
         clipboardTransferIfUsed?.close()   // 還沒按「匯入」的內容（可能很大）不要留著；沒按就不會匯入
@@ -1072,9 +1075,25 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         if !hangulShown.isEmpty && !(textDocumentProxy.documentContextBeforeInput ?? "").hasSuffix(hangulShown) {
             finishHangul()
         }
+        // 注音打到一半，App 自己改了字、或換了輸入框：選字要照新的前文重查，還在背景算的舊結果不要了
+        if !composer.readings.isEmpty, pinyinBuffer.isEmpty, kanaBuffer.isEmpty,
+           documentID != askedDocument || !zhuyin.isFresh(after: candidateContext) {
+            scheduleCandidateRefresh()
+        }
         refreshReturnTitle()
         updateAutoShift()
         updateCatSoon()
+    }
+
+    /// 選字看的前文
+    private var candidateContext: String { settings.associations ? (editorText ?? textDocumentProxy.documentContextBeforeInput ?? "") : "" }
+    private var askedDocument: UUID?
+
+    /// 現在是哪一個輸入框。沒有輸入框接著時系統會給空值，直接讀 documentIdentifier 會閃退，所以繞一下
+    private var documentID: UUID? {
+        let p = textDocumentProxy, s = #selector(getter: UITextDocumentProxy.documentIdentifier)
+        guard p.responds(to: s) else { return nil }
+        return p.perform(s)?.takeUnretainedValue() as? UUID
     }
 
     // MARK: - 接線
@@ -1221,6 +1240,10 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     private func handle(_ spec: KeySpec) {
         lastKeyTime = CACurrentMediaTime()
+        if pastePending != nil {   // 貼上還在確認位置就按了別的鍵：以新按的為準
+            pastePending = nil
+            toast("剛才還沒貼上，要貼請再按一次")
+        }
         keysSinceMark += 1
         if keysSinceMark >= 30 {
             keysSinceMark = 0
@@ -1268,9 +1291,11 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         if isComposing { commitAll() }
         clearSuggestions()
         let proxy = textDocumentProxy
-        let fresh = editorText == nil && (proxy.selectedText ?? "").isEmpty
-            ? PairPaste(open: pair.open, close: pair.close, document: proxy.documentIdentifier,
-                        before: proxy.documentContextBeforeInput ?? "", after: proxy.documentContextAfterInput ?? "") : nil
+        var fresh: PairPaste?
+        if editorText == nil, (proxy.selectedText ?? "").isEmpty, let document = documentID {
+            fresh = PairPaste(open: pair.open, close: pair.close, document: document,
+                              before: proxy.documentContextBeforeInput ?? "", after: proxy.documentContextAfterInput ?? "")
+        }
         output(pair.open + pair.close)
         if editorText == nil {
             proxy.adjustTextPosition(byCharacterOffset: -pair.close.utf16.count)
@@ -1734,9 +1759,10 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     /// 按鍵當下只更新組字區。選字在背景算，下一個鍵會取消還沒用上的結果。
     private func scheduleCandidateRefresh() {
+        askedDocument = documentID
         let generation = nextCandidateGeneration()
         let composer = self.composer, cursor = zhuyin.cursor
-        let context = settings.associations ? (editorText ?? textDocumentProxy.documentContextBeforeInput ?? "") : ""
+        let context = candidateContext
         let engine = self.engine
         let ticket = candidateTicket
         candidateQueue.async { [weak self] in
@@ -1758,7 +1784,8 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
             return
         }
         if !composer.readings.isEmpty {
-            guard zhuyin.apply(found) else {   // 查的期間組字區變了：照現在的重查
+            // 查的期間組字區或前文變了：照現在的重查
+            guard ZhuyinSession.tail(found.context) == ZhuyinSession.tail(candidateContext), zhuyin.apply(found) else {
                 scheduleCandidateRefresh()
                 return
             }
@@ -1775,13 +1802,14 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     /// 空白、退格、換行要馬上看見新的候選，不能用上一拍的結果。
     private func updateCandidatesNow() {
+        askedDocument = documentID
         let generation = nextCandidateGeneration()
         guard pinyinBuffer.isEmpty, kanaBuffer.isEmpty, !composer.readings.isEmpty, let engine = engine else {
             updateCandidates()
             return
         }
         let composer = self.composer, cursor = zhuyin.cursor
-        let context = settings.associations ? (editorText ?? textDocumentProxy.documentContextBeforeInput ?? "") : ""
+        let context = candidateContext
         let found = onCandidateQueue { ZhuyinSession.lookup(composer, cursor: cursor, engine: engine, context: context) }
         guard generation == candidateGeneration else { return }
         applyZhuyinCandidates(found)
@@ -1810,7 +1838,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         } else if composer.readings.isEmpty {
             candidates = []
         } else if engine != nil {
-            let context = settings.associations ? (editorText ?? textDocumentProxy.documentContextBeforeInput ?? "") : ""
+            let context = candidateContext
             zhuyin.refresh(context: context)
             candidates = zhuyin.candidates
         } else {
@@ -2073,7 +2101,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         } else {
             _ = nextCandidateGeneration()
             onCandidateQueue {}
-            text = zhuyin.commitAll(context: settings.associations ? (editorText ?? textDocumentProxy.documentContextBeforeInput ?? "") : "")
+            text = zhuyin.commitAll(context: candidateContext)
             candidates = []
         }
         candidates = []
@@ -2505,6 +2533,9 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
     /// 鍵盤剛打出來、還沒放東西進去的那組符號。換畫面（切 App 再回來）也要記得，所以放在 static。
     /// 連同輸入框的編號和前後 20 個字一起比對，只放在記憶體、10 分鐘後就不用
     private static var lastPair: PairPaste?
+    /// 正在確認位置、還沒貼出去的那一次
+    private var pastePending: Int?
+    private var pasteCount = 0
 
     private var pasteKey: TopBarView.PasteKey {
         // 已經放了「📋 貼上剛複製的」、或正在看翻譯結果：不用再多一顆
@@ -2516,6 +2547,7 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     /// 把剪貼簿的文字貼在游標的位置。還沒選的字先送出，貼上的才會接在後面
     private func pasteHere() {
+        guard pastePending == nil else { return }   // 上一次還在確認位置（最多 0.25 秒）：連按兩下只貼一次
         guard let s = UIPasteboard.general.string, !s.isEmpty else {
             pasteHasText = false
             clearSuggestions()
@@ -2528,13 +2560,15 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
         lastAutocorrect = nil
         clearSuggestions(refresh: false)
         let proxy = textDocumentProxy
-        if editorText == nil, let pair = Self.lastPair {
+        if editorText == nil, let pair = Self.lastPair, let document = documentID {
             // 剛打的空符號，游標滑到外面了：退回裡面再貼。只移游標、不刪字，最壞也只是貼在外面
-            let back = pair.stepsBack(document: proxy.documentIdentifier, before: proxy.documentContextBeforeInput ?? "",
+            let back = pair.stepsBack(document: document, before: proxy.documentContextBeforeInput ?? "",
                                       after: proxy.documentContextAfterInput ?? "", selected: proxy.selectedText)
             if back > 0 {
                 proxy.adjustTextPosition(byCharacterOffset: -back)
-                pasteInside(pair, s, tries: 8)
+                pasteCount += 1
+                pastePending = pasteCount
+                pasteInside(pair, s, token: pasteCount, tries: 8)
                 return
             }
         }
@@ -2549,18 +2583,22 @@ class KeyboardViewController: UIInputViewController {   // 不是 final：測試
 
     /// 游標已經往符號裡面移了一次：系統晚一點才會回報新的位置，確認真的在裡面才貼（最多等約 0.25 秒）。
     /// 一直確認不了就不貼也不再移，請人再按一次；那時就照游標的位置貼
-    private func pasteInside(_ pair: PairPaste, _ s: String, tries: Int) {
+    private func pasteInside(_ pair: PairPaste, _ s: String, token: Int, tries: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
-            guard let self = self, self.viewIsShowing else { return }
+            // 取消了、或已經是下一次的貼上：這筆不能再動任何東西
+            guard let self = self, self.pastePending == token else { return }
+            guard self.viewIsShowing, let document = self.documentID else { self.pastePending = nil; return }
             let proxy = self.textDocumentProxy
             let untouched = self.editorText == nil && Self.lastPair == pair   // 等的時候沒有再打字
-            if untouched, pair.isInside(document: proxy.documentIdentifier, before: proxy.documentContextBeforeInput,
+            if untouched, pair.isInside(document: document, before: proxy.documentContextBeforeInput,
                              after: proxy.documentContextAfterInput, selected: proxy.selectedText) {
+                self.pastePending = nil
                 self.finishPaste(s)
-            } else if untouched, tries > 1, proxy.documentIdentifier == pair.document {
-                self.pasteInside(pair, s, tries: tries - 1)
+            } else if untouched, tries > 1, document == pair.document {
+                self.pasteInside(pair, s, token: token, tries: tries - 1)
             } else {
-                Self.lastPair = nil
+                self.pastePending = nil
+                if Self.lastPair == pair { Self.lastPair = nil }
                 CrashTrail.mark("貼上：確認不了游標位置")
                 self.toast("不確定游標的位置，還沒貼\n再按一次就貼在游標這裡")
             }
