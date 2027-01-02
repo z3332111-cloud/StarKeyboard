@@ -120,21 +120,25 @@ final class FirstKeysTests: XCTestCase {
         }
         pump(1)
         func toggle() { autoreleasepool { all(TopBarView.self, in: vc.view).first?.onToolbar?(.settings); vc.view.layoutIfNeeded() } }
-        var curve = [Int(CrashTrail.footprintMB())], held: [Weak] = []
+        var curve = [Int(CrashTrail.footprintMB())], held: [Weak] = [], sliders: [Weak] = [], left: [Int] = []
         for i in 1...300 {
             let before = autoreleasepool { Set(all(UIView.self, in: vc.view).map(ObjectIdentifier.init)) }
             toggle()
             XCTAssertTrue(vc.panelIsOpen)
+            autoreleasepool { sliders += all(UISlider.self, in: vc.view).map { Weak(view: $0) } }
             if i % 20 == 0 { autoreleasepool { held += all(UIView.self, in: vc.view).filter { !before.contains(ObjectIdentifier($0)) }.map { Weak(view: $0) } } }
             pump(0.02)
             toggle()
             pump(0.01)
             if i % 10 == 0 { curve.append(Int(CrashTrail.footprintMB())) }
+            if i == 10 || i == 100 { left.append(sliders.filter { $0.view != nil }.count) }
             if i == 10 || i == 100 { HostTools.ask("vmmap", "settings-\(i)"); HostTools.ask("heap", "settings-heap-\(i)") }
         }
         pump(1)
         HostTools.ask("vmmap", "settings-300"); HostTools.ask("heap", "settings-heap-300")
+        left.append(sliders.filter { $0.view != nil }.count)
+        XCTAssertEqual(left.last, 0, "關掉的設定面板還留著滑桿")
         let alive = held.filter { $0.view != nil }.count
-        print("FIRST 設定面板 每10次=\(curve) 看過的畫面=\(held.count) 還留著=\(alive) " + CrashTrail.breakdown())
+        print("FIRST 設定面板 每10次=\(curve) 看過的畫面=\(held.count) 還留著=\(alive) 滑桿看過=\(sliders.count) 第10、100、300次還留著=\(left) " + CrashTrail.breakdown())
     }
 }

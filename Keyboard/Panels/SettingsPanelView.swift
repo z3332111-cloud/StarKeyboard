@@ -1070,8 +1070,7 @@ final class SettingsPanelView: UIView, UIScrollViewDelegate {
             ])
             b.accessibilityLabel = target == .keyText ? (value < 0 ? "按鍵字色跟主題" : "按鍵字色")
                 : editingText ? (value < 0 ? "選字字色自動" : "選字字色") : (value < 0 ? "選字底色跟主題" : "選字底色")
-            b.addAction(UIAction { [weak self, weak slider] _ in
-            guard let slider else { return }
+            b.addAction(UIAction { [weak self] _ in
                 guard let self = self else { return }
                 Self.setColor(value, target, in: self.settings)
                 self.onChange?()
