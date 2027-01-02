@@ -105,6 +105,9 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     /** 字典、選字學習只在這裡面用 */
     private val queue = EngineQueue { e -> CrashLog.record(this, e) }
     @Volatile private var candidateGeneration = 0
+    /** 載完了，但是真的沒有字典。「還在載」不能當成「沒有字」 */
+    @Volatile private var dictionaryMissing = false
+    private class NotLoaded : RuntimeException()
 
     // 狀態
     private var mode = InputMode.ZHUYIN
@@ -254,6 +257,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             val learnedPinyin = UserPhraseModel(File(filesDir, "learned-pinyin.txt"))
             mainHandler.post {
                 if (destroyed) return@post   // 還在載字典，鍵盤就被系統收掉了
+                dictionaryMissing = source == null
                 if (source != null) {
                     engine = ZhuyinEngine(source, learned).also { it.fuzzy = fuzzyOptions() }
                     composer.validPrefixes = prefixes
@@ -263,6 +267,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
                     pinyinEngine = PinyinEngine(ZhuyinEngine(plain, learnedPinyin, toneless = true), plain.pinyinTable())
                     converter = ChineseConverter { plain.simplified(it) }
                 }
+                if (isComposing) updateCandidates()   // 字典載好之前就開始打了
             }
         }.start()
         (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).addPrimaryClipChangedListener(clipListener)
@@ -379,6 +384,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     private fun resetComposition() {
         candidateGeneration++   // 還在背景算的是上一個輸入框的，不要了
         session++
+        composition++
         composer.clear()
         queue.job { memory.breakWord() }   // 前後兩段不接成一個詞
         zyCursor = null
@@ -571,8 +577,12 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         }
         val ic = currentInputConnection ?: return
         ic.beginBatchEdit()
-        ic.commitText(open, 1)
-        ic.commitText(close, 0)   // 0＝游標放在剛打的字前面，也就是一組的中間
+        // 一次送完，不會只送出一半；再把游標移到中間
+        if (ic.commitText(open + close, 1)) {
+            val at = ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)?.let { it.startOffset + it.selectionStart }
+            if (at == null || at < close.length || !ic.setSelection(at - close.length, at - close.length))
+                repeat(close.length) { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT) }
+        } else refused()
         ic.endBatchEdit()
     }
 
@@ -764,7 +774,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         }
         if (mode == InputMode.ZHUYIN && layer == KeyboardLayer.LETTERS && composer.isComposing) {
             // 打很快時背景可能還沒算完最後一個鍵：先照現在的注音算好再決定送什麼
-            if (!candidatesReady()) return
+            if (!candidatesReady()) { notYet(); return }
             val unfinished = composer.syllables.any { it.open }
             val top = candidates.firstOrNull()
             val coversAll = top != null && top.span == composer.readings.size && top.kind != Candidate.Kind.LITERAL
@@ -777,7 +787,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         }
         composer.consumeStrayTone()
         if (isComposing) {
-            if (!candidatesReady()) return
+            if (!candidatesReady()) { notYet(); return }
             if (candidates.isEmpty()) commitAll() else selectCandidate(0, false)
             return
         }
@@ -977,7 +987,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
     /** 在 queue 裡查。拼音查到的是繁體，要的話轉成簡體；轉完一樣的只留一個 */
     private fun lookUp(from: Source, stop: () -> Boolean): Pair<List<Candidate>, List<String>> {
         if (from is Source.Zhuyin) {
-            val e = engine ?: return emptyList<Candidate>() to emptyList()
+            val e = engine ?: if (dictionaryMissing) return emptyList<Candidate>() to emptyList() else throw NotLoaded()
             e.stop = stop
             try {
                 return e.candidates(from.readings).mapNotNull {
@@ -987,6 +997,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             } finally { e.stop = { false } }
         }
         val p = pinyinEngine
+        if (p == null && !dictionaryMissing) throw NotLoaded()
         if (from !is Source.Pinyin || p == null) return emptyList<Candidate>() to emptyList()
         p.engine.stop = stop
         try {
@@ -1039,7 +1050,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
                     } catch (e: Exception) {
                         if (e is Obsolete) throw e
                         // 選字出錯不要讓整個鍵盤當掉：記下原因，這次就當成查不到
-                        CrashLog.record(this, e)
+                        if (e !is NotLoaded) CrashLog.record(this, e)
                         failed = true
                         found = emptyList<Candidate>() to emptyList()
                     } finally { done.countDown() }
@@ -1067,7 +1078,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         if (now != null && now.generation == candidateGeneration && now.session == session && now.source == source) {
             if (queue.wait(now.done, ms)) now.use()
         } else updateCandidates(ms)
-        return !candidatesAreOld
+        return !candidatesAreOld && !shown.failed
     }
 
     // ===== 英文滑行輸入 =====
@@ -1150,7 +1161,8 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
             val from = (shown.source as? Source.Zhuyin)?.readings
             if (shown.session != session || from == null || from != composer.readings && (from.size > composer.readings.size || from.dropLast(1) != composer.readings.take(from.size - 1)))
                 return ZhuyinComposer.display(composer.keys)
-            return ZhuyinEngine.commit(candidates.firstOrNull()?.text ?: "")
+            val top = candidates.firstOrNull()?.takeIf { it.kind != Candidate.Kind.RAW }
+            return (top?.typed ?: ZhuyinEngine.commit(top?.text ?: "")).ifEmpty { ZhuyinComposer.display(composer.keys) }
         }
 
     /** 長按候選字：這個詞不要了，之後不再出現（⚙ 可以找回來） */
@@ -1256,6 +1268,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         }
         if (composer.isComposing) {
             val c = picked(i, from) ?: return
+            if (c.gaps) { commitAll(); return }   // 整句裡有音沒有字：只送有字的，其他留著
             mainHandler.post { zyNote("選「${c.text}」") }
             // 只有「直接送出注音」那一個候選會留下注音符號，其他一律拿掉
             val text = if (c.kind == Candidate.Kind.RAW) c.text else ZhuyinEngine.commit(c.text)
@@ -1267,6 +1280,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
                 memory.pick(i, c, readings, text, learn, rest = readings.size > c.span, before = before)
             }
             watchSent = true
+            composition++
             composer.removeFirst(c.span)
             zyCursor = null
             if (composer.isComposing) {
@@ -1328,30 +1342,33 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         val text: String
         var learnSent: (() -> Unit)? = null
         if (pinyinBuffer.isNotEmpty()) {
-            // 拼音：送出整句（第一個候選）；完全查不到就照打的字母送出
-            if (!rawPinyin && !candidatesReady()) return notYet()
-            text = (if (rawPinyin) null else candidates.firstOrNull()?.text) ?: pinyinBuffer.replace("'", "")
+            // 拼音：送出整句。查不到的、還沒打完的尾巴照打的字母接在後面，不會不見
+            text = if (rawPinyin) pinyinBuffer.replace("'", "") else {
+                if (!candidatesReady()) return notYet()
+                pinyinSentence(pinyinBuffer) ?: return notYet()
+            }
         } else if (kanaBuffer.isNotEmpty()) {
             text = Romaji.finalize(kanaBuffer)
         } else {
             if (!candidatesReady()) return notYet()
             val readings = composer.readings.toList()
             val top = candidates.firstOrNull()
-            text = if (top != null && top.span == readings.size && ZhuyinEngine.commit(top.text) == top.text) {
+            text = if (top != null && !top.gaps && top.span == readings.size && ZhuyinEngine.commit(top.text) == top.text) {
                 top.text
             } else {
-                // 候選裡沒有整句：另外湊。字典沒載好、真的湊不出來才照打的注音送出
-                val whole = queue.ask(SEND_WAIT) { safely { engine?.bestSegments(readings) }.orEmpty() } ?: return notYet()
-                ZhuyinEngine.commit(whole.joinToString("") { it.text })
-                    .ifEmpty { composer.keys.filter { it != 'ˉ' && it != '*' && it != '~' && it != ' ' }.joinToString("") }
+                // 候選裡沒有完整的整句：另外湊。出錯和等不到都先留著
+                val front = (if (engine == null) ZhuyinEngine.Front("", 0, readings.size) else queue.ask(SEND_WAIT) { safely { engine?.front(readings) } }) ?: return notYet()
+                if (front.count < readings.size && front.unknown < readings.size) return sendKnownPart(readings, front)
+                front.text.ifEmpty { ZhuyinComposer.display(composer.keys) }   // 整串都沒有字：照打的注音送出
             }
             val before = textBeforeComposition()
             learnSent = { memory.beforePick(before); if (ZhuyinEngine.commit(text) == text) memory.commit(readings, text) }
         }
-        if (!output(text)) { toast("這個輸入框現在不收字，你打的還留著"); return false }
+        if (!output(text)) return refused()
         pinyinBuffer = ""
         kanaBuffer = ""
         composer.clear()
+        composition++
         zyCursor = null
         clearShown()
         learnSent?.let { queue.job(it) }
@@ -1361,26 +1378,82 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         return true
     }
 
+    /** 每送出一段、每重新開始打一串就換一個號碼：晚到的結果不會用在後來又打的同一串上 */
+    private var composition = 0
+    /** 已經提醒過「這個音沒有字」的那一串。再按一次才照打的送出 */
+    private var warned: List<String>? = null
+
+    /** 中間有的音查不到字：只送前面有字的，從那個音開始都留著，讓使用者改 */
+    private fun sendKnownPart(readings: List<String>, front: ZhuyinEngine.Front): Boolean {
+        val raw = front.count == 0
+        if (raw && warned != readings) {
+            warned = readings
+            toast("「${ZhuyinEngine.display(readings[0])}」沒有這個字，改一下；再按一次就照打的送出")
+            return false
+        }
+        val count = if (raw) front.unknown else front.count
+        val text = if (raw) readings.take(count).joinToString("") { ZhuyinEngine.display(it) } else front.text
+        val before = textBeforeComposition()
+        if (!output(text)) return refused()
+        queue.job {
+            memory.beforePick(before)
+            if (raw) memory.breakWord() else memory.commit(readings.take(count), text)
+            engine?.setContext(if (raw) "" else text)
+        }
+        watchSent = true
+        composition++
+        composer.removeFirst(count)
+        zyCursor = null
+        updateCandidates()
+        if (raw) return commitAll()   // 沒有字的已經照打的送了，後面的接著送
+        val rest = composer.readings.toList()
+        warned = rest
+        toast("「${ZhuyinEngine.display(rest[0])}」沒有這個字，改一下；再按一次就照打的送出")
+        return false
+    }
+
+    /** 拼音整句：有字的換成字，其他照打的字母。null：出錯或等不到 */
+    private fun pinyinSentence(buffer: String): String? {
+        val p = pinyinEngine ?: return buffer.replace("'", "")   // 真的沒有字典
+        val top = candidates.firstOrNull()
+        val simplified = settings.pinyinSimplified
+        return queue.ask(SEND_WAIT) { safely {
+            val readings = p.readings(p.segment(buffer))
+            val whole = top != null && !top.gaps && top.span == readings.size
+            val front = if (whole) null else p.engine.front(readings)
+            val count = if (whole) readings.size else front!!.count
+            val words = if (whole) top!!.text else front!!.text.let { if (simplified) converter?.convert(it) ?: it else it }
+            words + if (count == 0) buffer.replace("'", "") else buffer.drop(p.consumedLength(buffer, count)).replace("'", "")
+        } }
+    }
+
+    private fun refused(): Boolean {
+        toast("這個輸入框現在不收字，你打的還留著")
+        return false
+    }
+
     private fun notYet(): Boolean {
-        toast("還在找字，再按一次")
+        toast(if (engine == null && !dictionaryMissing) "字典還在載入，等一下再按一次" else if (shown.failed) "查字典出錯了，你打的還留著，再按一次試試" else "還在找字，再按一次")
         return false
     }
 
     /** 一直沒送出、越打越長：在背景把前面的算好再送，只留最後幾個音。送不出去就留著，下一個鍵再試 */
-    private var sendingFront = false
+    private var sendingFront = -1
     private fun sendFront() {
-        if (sendingFront || composer.syllables.size <= LONG_INPUT || zyCursor != null) return
-        sendingFront = true
-        val front = composer.readings.take(composer.syllables.size - 8)
-        val here = session
+        if (sendingFront == composition || composer.syllables.size <= LONG_INPUT || zyCursor != null) return
+        val which = composition
+        sendingFront = which
+        val long = composer.readings.take(composer.syllables.size - 8)
         queue.job {
-            val text = safely { engine?.bestSegments(front) }?.let { ZhuyinEngine.commit(it.joinToString("") { part -> part.text }) }.orEmpty()
+            val front = safely { engine?.front(long) }
             mainHandler.post {
-                sendingFront = false
-                // 這段時間又改了前面、換了輸入框，就不算
-                if (text.isEmpty() || destroyed || here != session || zyCursor != null || composer.readings.take(front.size) != front) return@post
-                if (!output(text)) return@post
-                composer.removeFirst(front.size)
+                if (sendingFront == which) sendingFront = -1
+                // 這段時間送出過、改了前面、換了輸入框，就不算
+                if (front == null || front.count == 0 || destroyed || which != composition || zyCursor != null) return@post
+                if (composer.readings.take(front.count) != long.take(front.count) || !output(front.text)) return@post
+                composition++
+                composer.removeFirst(front.count)
+                queue.job { engine?.setContext(front.text) }
                 updateCandidates()
             }
         }
@@ -1685,7 +1758,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
                 }
             }
             ToolbarItem.DISMISS -> {
-                commitAll()
+                if (!commitAll()) return   // 沒送出去就先不收，不然打的字會不見
                 requestHideSelf(0)
             }
         }
@@ -2186,6 +2259,7 @@ class StarKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheck
         candidateGeneration++
         composer.clear()
         session++
+        composition++
         queue.job { memory.breakWord() }
         zyCursor = null
         kanaBuffer = ""

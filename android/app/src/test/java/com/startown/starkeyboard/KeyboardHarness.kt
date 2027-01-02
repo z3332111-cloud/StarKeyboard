@@ -37,7 +37,12 @@ abstract class KeyboardHarness {
     protected inner class Field : BaseInputConnection(View(RuntimeEnvironment.getApplication()), true) {
         /** App 不收字了（輸入框關掉、換頁） */
         var gone = false
-        override fun commitText(text: CharSequence?, pos: Int) = if (gone) false else super.commitText(text, pos)
+        /** 再收幾次就不收了 */
+        var accepts = Int.MAX_VALUE
+        override fun commitText(text: CharSequence?, pos: Int) = if (gone || accepts-- <= 0) false else super.commitText(text, pos)
+        override fun getExtractedText(request: android.view.inputmethod.ExtractedTextRequest?, flags: Int) = android.view.inputmethod.ExtractedText().also {
+            it.text = text; it.selectionStart = android.text.Selection.getSelectionStart(editable); it.selectionEnd = cursor
+        }
         /** 輸入框裡全部的字，包括還在組的 */
         val text: String get() = editable?.toString() ?: ""
         /** 已經送出的字 */
@@ -133,76 +138,98 @@ abstract class KeyboardHarness {
     protected fun codePoints(s: String) = s.codePointCount(0, s.length)
 
     /**
+     * 對帳：打的音 [typed] 送出 [added] 之後還剩 [left]，對不上就說哪裡不對。
+     * 送出去的音一個一個要對得到字典裡的字詞；查不到字的音只能原樣送出注音，不能悄悄不見
+     */
+    protected fun mismatch(typed: List<String>, left: List<String>, added: String): String? {
+        if (left != typed.takeLast(left.size)) return "剩下的不是最後那幾個音：$left"
+        val used = typed.dropLast(left.size)
+        val e = get<ZhuyinEngine>("engine")
+        val fits = queue.ask(20000) {
+            val memo = HashMap<Pair<Int, Int>, Boolean>()
+            // 第 i 個音之後、added 的第 at 個字之後，對不對得起來
+            fun ok(i: Int, at: Int): Boolean = memo.getOrPut(i to at) {
+                if (i == used.size) return@getOrPut at == added.length
+                for (k in 1..minOf(ZhuyinEngine.MAX_PHRASE, used.size - i)) {
+                    for (p in e.fuzzyPhrases(used.subList(i, i + k))) if (p.text.isNotEmpty() && added.startsWith(p.text, at) && ok(i + k, at + p.text.length)) return@getOrPut true
+                }
+                val raw = ZhuyinEngine.display(used[i])
+                added.startsWith(raw, at) && ok(i + 1, at + raw.length)
+            }
+            ok(0, 0)
+        }
+        return if (fits == true) null else "送出的「$added」和打的 $used 對不起來"
+    }
+
+    /**
      * 亂打很多鍵，每一步都檢查：
-     * 1. 沒有漏字：點選、送出時，「送出的字數＋還在組的音」不能變；打字時已送出的字不能變。
-     *    只有查不到任何字的音（刪到一半剩下的「ㄇˇ」）會照規矩拿掉，不送注音
-     * 2. 沒有把注音送出去
-     * 3. 換輸入框後，舊的那個不再變，新的從空白開始
+     * 1. 對帳：送出的字對得到打的音，剩下的音一個不少；打字時已送出的字不能變
+     * 2. 有字的音不會送出注音
+     * 3. 換輸入框前，舊的那欄內容要完整；之後每一個舊的都不能再變，新的從空白開始
      */
     protected fun stress(seed: Long, keys: Int, syllables: () -> String, longest: Int = 20): List<Double> {
         val r = java.util.Random(seed)
         val ms = ArrayList<Double>()
-        var old: Pair<Field, String>? = null
+        val closed = ArrayList<Pair<Field, String>>()
         var left = ""
         var limit = longest
         val log = ArrayDeque<String>()
         for (n in 0 until keys) {
             val sent = field.sent
             val typed = composer.readings.toList()
-            val sounds = typed.size
             val roll = r.nextInt(60)
             val f = field
             f.gone = roll != 59 && r.nextInt(25) == 0   // 有時候 App 剛好不收字
-            val items = if (roll in 3..5 && sounds > 0) { layout(); texts(topBar).filter { it.hasOnClickListeners() && it.text.any { c -> c.code > 0x3200 } && it.text.none { c -> Bopomofo.kind(c) != null } } } else emptyList()
+            val items = if (roll in 3..5 && typed.isNotEmpty()) { layout(); texts(topBar).filter { it.hasOnClickListeners() && it.text.any { c -> c.code > 0x3200 } && it.text.none { c -> Bopomofo.kind(c) != null } } } else emptyList()
             val tapped = if (items.isEmpty()) null else items[r.nextInt(minOf(items.size, 10))]
             val what = when {
-                roll < 3 && sounds > 0 -> "刪除"
+                roll < 3 && typed.isNotEmpty() -> "刪除"
                 tapped != null -> "點「${tapped.text}」"
-                roll == 6 && sounds > 0 || sounds >= limit -> "送出"
+                roll == 6 && typed.isNotEmpty() || typed.size >= limit -> "送出"
                 roll == 59 -> "換輸入框"
                 else -> { if (left.isEmpty()) left = syllables(); "打${left[0]}" }
             }
             log.addLast(what); if (log.size > 12) log.removeFirst()
+            if (what == "換輸入框") settle()   // 候選還沒更新就換的情況另外測
             val t = System.nanoTime()
             when {
                 what == "刪除" -> call("backspace")
                 tapped != null -> tapped.performClick()
                 what == "送出" -> { call("commitAll", false); limit = 4 + r.nextInt(longest) }
-                what == "換輸入框" -> { ime.onFinishInputView(false); old = field to field.text; attach(Field()); ime.onStartInputView(EditorInfo(), false); left = "" }
+                what == "換輸入框" -> { ime.onFinishInputView(false); closed.add(field to field.text); attach(Field()); ime.onStartInputView(EditorInfo(), false); left = "" }
                 else -> { key(left[0]); left = left.drop(1) }
             }
             ms.add((System.nanoTime() - t) / 1e6)
-            f.gone = false
             clock(60)
             if (r.nextInt(3) == 0) idle()
-            val why = "第 $n 步 $log，原本「$sent」＋$sounds 音，現在「${f.sent}」＋${composer.readings.size} 音"
+            f.gone = false
+            val now = composer.readings.toList()
+            val why = "種子 $seed 第 $n 步 $log，原本「$sent」＋$typed，現在「${f.sent}」＋$now"
             if (what == "換輸入框") {
                 assertEquals("新的輸入框要是空的：$why", "", field.text)
+                mismatch(typed, emptyList(), f.text.removePrefix(sent))?.let { fail("換輸入框時舊的那欄不完整：$it，$why「${f.text}」") }
             } else {
                 assertTrue("已經送出的字被改了：$why", f.sent.startsWith(sent))
-                val added = codePoints(f.sent) - codePoints(sent)
-                if (tapped != null || what == "送出") {
-                    val missing = sounds - composer.readings.size - added
-                    val sentRaw = f.sent.drop(sent.length).any { Bopomofo.kind(it) != null }
-                    if (missing != 0 || sentRaw) {
-                        val none = queue.ask(10000) { typed.count { get<ZhuyinEngine>("engine").fuzzyPhrases(listOf(it)).none { p -> p.text.isNotEmpty() && ZhuyinEngine.commit(p.text) == p.text } } }!!
-                        // 整串都沒有字（只打了一個 ㄠ）：照打的送出，不會變成什麼都沒有
-                        if (sentRaw) { assertEquals("有字的音卻送出了注音：$why", sounds, none); attach(Field()); left = ""; continue }
-                        assertTrue("漏字或多字：$why，查不到字的音 $none 個：$typed", missing in 0..none)
-                        dropped += missing
-                    }
+                val added = f.sent.drop(sent.length)
+                if (tapped != null || what == "送出") mismatch(typed, now, added)?.let { fail("$it：$why") }
+                else assertEquals("還沒要送就送出去了：$why", "", added)
+                if (what.startsWith("打")) {
+                    // 多一個鍵：前面打完的音都要還在，最多把最後兩個重新接起來
+                    val keep = maxOf(0, typed.size - 2)
+                    assertEquals("打字時前面的音變了：$why", typed.take(keep), now.take(keep))
+                    assertTrue("打字時少了音：$why", now.size >= typed.size - 1)
                 }
-                else assertEquals("還沒要送就送出去了：$why", 0, added)
+                if (added.any { Bopomofo.kind(it) != null }) rawSent++
             }
-            assertTrue("送出了注音：$why", f.sent.none { Bopomofo.kind(it) != null })
-            old?.let { (o, text) -> assertEquals("上一個輸入框又被改了：$why", text, o.text) }
-            if (f.sent.length > 1500) { idle(); call("resetComposition"); attach(Field()); left = "" }
+            for ((o, text) in closed) assertEquals("以前的輸入框又被改了：$why", text, o.text)
+            if (f.sent.length > 1500) { settle(); call("resetComposition"); closed.add(f to f.text); attach(Field()); left = "" }
         }
         settle()
+        for ((o, text) in closed) assertEquals("以前的輸入框又被改了", text, o.text)
         return ms.sorted()
     }
 
-    private var dropped = 0
-    protected fun report(name: String, ms: List<Double>) = println("ANDROID $name keys=${ms.size} p50=%.2f p95=%.2f p99=%.2f max=%.1f 查不到字而拿掉的音=$dropped waits=%s".format(ms[ms.size / 2], ms[ms.size * 95 / 100], ms[ms.size * 99 / 100], ms.last(),
+    private var rawSent = 0
+    protected fun report(name: String, ms: List<Double>) = println("ANDROID $name keys=${ms.size} p50=%.2f p95=%.2f p99=%.2f max=%.1f 照打的送出注音=$rawSent 次 waits=%s".format(ms[ms.size / 2], ms[ms.size * 95 / 100], ms[ms.size * 99 / 100], ms.last(),
         queue.waited().sorted().let { w -> if (w.isEmpty()) "0" else "%d 次 p95=%.1f max=%.1f".format(w.size, w[w.size * 95 / 100], w.last()) }))
 }

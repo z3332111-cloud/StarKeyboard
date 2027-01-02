@@ -41,12 +41,18 @@ class RealDictionaryTest : KeyboardHarness() {
         ㄒㄧㄚˋ ㄘˋ ㄏㄨㄢˋ ㄨㄛˇ ㄑㄧㄥˇ ㄋㄧˇ
     """.trim().lines().map { it.trim() }
 
-    @Test fun tenThousandKeys() {
-        val r = java.util.Random(5)
-        report("REAL", stress(5, (System.getProperty("keys") ?: "10000").toInt(), {
+    /** 四個種子，每個一萬鍵。要跑更久：-Dkeys=50000 */
+    private fun run(seed: Long) {
+        val r = java.util.Random(seed)
+        report("REAL 種子 $seed", stress(seed, (System.getProperty("keys") ?: "10000").toInt(), {
             val line = lines[r.nextInt(lines.size)].split(" ")
             // 一半照聲調打，一半不打聲調
             if (r.nextBoolean()) line.joinToString("") else line.joinToString("") { s -> s.filter { Bopomofo.TONES.indexOf(it) < 0 } }
         }, longest = 30))
     }
+
+    @Test fun tenThousandKeysSeed5() = run(5)
+    @Test fun tenThousandKeysSeed6() = run(6)
+    @Test fun tenThousandKeysSeed7() = run(7)
+    @Test fun tenThousandKeysSeed8() = run(8)
 }

@@ -3,12 +3,16 @@ package com.startown.starkeyboard.core
 import java.io.File
 
 /** guessed：照打的音查不到，是猜按錯鍵才有的 */
-data class Candidate(val text: String, val span: Int, val kind: Kind, val guessed: Boolean = false) {
+data class Candidate(val text: String, val span: Int, val kind: Kind, val guessed: Boolean = false, val typed: String? = null) {
+    /** 整句裡有的音查不到字，text 少了那幾個；typed 是補上注音的樣子，顯示在輸入框裡，看得到是哪一個 */
+    val gaps get() = typed != null
+
     /** RAW：使用者要直接送出注音本身（ㄓㄜㄧㄤㄇ） */
     enum class Kind { SENTENCE, PHRASE, LITERAL, RAW }
 }
 
-data class Scored(val text: String, val score: Double, val corrections: Int = 0)
+/** span：整句斷詞時，這一段用掉幾個音 */
+data class Scored(val text: String, val score: Double, val corrections: Int = 0, val span: Int = 0)
 
 /** 字典：讀音 → 字詞（SQLite 或測試用的記憶體版本） */
 interface PhraseSource {
@@ -444,7 +448,7 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
         var i = n
         while (i > 0) {
             val st = states[i][key] ?: break
-            segments.add(Scored(st.text, st.partScore))
+            segments.add(Scored(st.text, st.partScore, span = i - st.start))
             if (st.start >= i) break
             i = st.start
             key = st.fromTail
@@ -517,7 +521,11 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
             // 整串都是同一個音（ㄏㄏㄏㄏ）：哈哈哈哈，不是剛好同聲母的成語（恍恍惚惚）
             val sentence = repeated?.toString()?.repeat(n) ?: cover?.text ?: composedSentence(readings)
             if (sentence.isNotEmpty() && commit(sentence) == sentence) {
-                out.add(Candidate(sentence, n, Candidate.Kind.SENTENCE))
+                val parts = if (repeated == null && cover == null) bestSegments(readings) else emptyList()
+                var at = 0
+                val typedText = if (parts.none { it.text.isEmpty() }) null
+                    else parts.joinToString("") { p -> val from = at; at += p.span; p.text.ifEmpty { readings.subList(from, at).joinToString("") { display(it) } } }
+                out.add(Candidate(sentence, n, Candidate.Kind.SENTENCE, typed = typedText))
                 listed.add(sentence)
             }
         }
@@ -560,6 +568,20 @@ class ZhuyinEngine(private val source: PhraseSource, val userModel: UserPhraseMo
         if (readings.any { it.removeSuffix("~") != key }) return null
         val twin = fuzzyPhrases(readings.subList(0, 2)).firstOrNull { it.corrections == 0 && it.text.length == 2 && it.text[0] == it.text[1] }
         return twin?.text?.get(0)
+    }
+
+    /** 整句裡從頭開始查得到字的那一段：文字、用掉幾個音。count 是 0 的話，unknown 是最前面連續幾個音沒有字 */
+    class Front(val text: String, val count: Int, val unknown: Int)
+
+    fun front(readings: List<String>): Front {
+        val parts = bestSegments(readings)
+        val known = parts.takeWhile { it.text.isNotEmpty() }
+        val count = known.sumOf { it.span }
+        if (count == 0) return Front("", 0, parts.takeWhile { it.text.isEmpty() }.sumOf { maxOf(1, it.span) })
+        // 前半段自己再湊一次（連打的字、學過的詞）；萬一湊出來又少了，就用整句裡的那幾段
+        val some = if (count == readings.size) readings else readings.take(count)
+        val text = if (bestSegments(some).any { it.text.isEmpty() }) known.joinToString("") { it.text } else composedSentence(some)
+        return Front(text, count, 0)
     }
 
     private fun composedSentence(readings: List<String>): String {

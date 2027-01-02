@@ -209,6 +209,98 @@ class KeyboardServiceTest : KeyboardHarness() {
         }
     }
 
+    // 查字典失敗、還沒載好、真的沒有字：三種不能混在一起
+
+    private fun setEngine(e: ZhuyinEngine?) = StarKeyboardService::class.java.getDeclaredField("engine").let { it.isAccessible = true; it.set(ime, e) }
+
+    @Test fun wordsStayWhileTheDictionaryIsLoading() {
+        val ready = get<ZhuyinEngine>("engine")
+        setEngine(null)
+        type("ㄋㄧˇㄏㄠˇ")
+        assertEquals("還沒載好時，看得到打了什麼", "ㄋㄧˇㄏㄠˇ", field.text)
+        call("commitAll", false); call("space"); settle()
+        assertEquals("字典還沒載好，不能送注音", "", field.sent)
+        assertEquals(2, composer.readings.size)
+        setEngine(ready)
+        call("commitAll", false); settle()
+        assertEquals("你好", field.sent)
+    }
+
+    @Test fun wordsStayWhenTheLookupFails() {
+        val ready = get<ZhuyinEngine>("engine")
+        val source = ZhuyinEngine::class.java.getDeclaredField("source").let { it.isAccessible = true; it.get(ready) as PhraseSource }
+        var broken = true
+        val shaky = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(PhraseSource::class.java)) { _, m, a ->
+            if (broken) throw IllegalStateException("字典讀取錯誤") else m.invoke(source, *(a ?: emptyArray()))
+        } as PhraseSource
+        setEngine(ZhuyinEngine(shaky, UserPhraseModel(null)))
+        type("ㄋㄧˇㄏㄠˇ")
+        call("commitAll", false); call("space"); settle()
+        assertEquals("查字典出錯，不能送注音", "", field.sent)
+        assertEquals(2, composer.readings.size)
+        broken = false
+        call("commitAll", false); settle()
+        assertEquals("你好", field.sent)
+    }
+
+    @Test fun soundWithoutAnyWordIsNotSilentlyDropped() {
+        type("ㄏㄠˇㄇˇㄋㄧˇ")   // ㄇˇ 沒有字
+        assertEquals("看得到是哪個音沒有字", "好ㄇˇ你", field.text)
+        call("commitAll", false); settle()
+        assertEquals("前面有字的先送", "好", field.sent)
+        assertEquals("沒有字的那個和後面的都留著", listOf("ㄇˇ", "ㄋㄧˇ"), composer.readings.toList())
+        call("commitAll", false); settle()
+        assertEquals("再按一次就照打的送出", "好ㄇˇ你", field.sent)
+        assertEquals(0, composer.readings.size)
+    }
+
+    @Test fun tappingASentenceWithAMissingSoundKeepsTheRest() {
+        type("ㄋㄧˇㄇˇ")
+        call("selectCandidate", 0, true, get<Any>("shown")); settle()
+        assertEquals("你", field.sent)
+        assertEquals(listOf("ㄇˇ"), composer.readings.toList())
+    }
+
+    private fun pinyin(s: String) {
+        get<KeyboardSettings>("settings").pinyinSimplified = false
+        StarKeyboardService::class.java.getDeclaredField("mode").let { it.isAccessible = true; it.set(ime, InputMode.PINYIN) }
+        for (c in s) call("typePinyin", c)
+        settle()
+    }
+
+    @Test fun pinyinTailIsNotEaten() {
+        pinyin("nih")
+        tap("你")
+        assertEquals("h 還沒選，要留著", "h", get<String>("pinyinBuffer"))
+        call("resetComposition"); attach(Field())
+        pinyin("nix")
+        call("commitAll", false); settle()
+        assertEquals("x 查不到，照打的字母送出", "你x", field.sent)
+    }
+
+    @Test fun bracketsAreNeverHalfSent() {
+        field.accepts = 1
+        call("typePair", "「", "」")
+        assertEquals("「」", field.text)
+        assertEquals("游標在中間", 1, field.cursor)
+        call("typePair", "（", "）")
+        assertEquals("不收就整組都不要", "「」", field.text)
+    }
+
+    // 檢查的方法自己也要會抓錯
+
+    @Test fun theCheckCatchesMistakes() {
+        val typed = listOf("ㄋㄧˇ", "ㄇˇ", "ㄏㄠˇ")
+        assertNull(mismatch(typed, emptyList(), "你ㄇˇ好"))
+        assertNull(mismatch(typed, listOf("ㄏㄠˇ"), "你ㄇˇ"))
+        for ((left, added, what) in listOf(Triple(emptyList<String>(), "你ㄇˇ", "漏了有字的音"), Triple(emptyList(), "你好", "悄悄拿掉沒字的音"), Triple(emptyList(), "你ㄇˇ好好", "多送"),
+            Triple(emptyList(), "你ㄇˇ貓", "送成別的字"), Triple(emptyList(), "你ㄇㄏㄠˇ", "有聲調被吃掉"), Triple(listOf("ㄋㄧˇ"), "你ㄇˇ", "剩下的不對")))
+            assertNotNull("要抓得到：$what", mismatch(typed, left, added))
+        val old = field
+        attach(Field()); old.commitText("跑錯欄", 1)
+        assertThrows(AssertionError::class.java) { assertEquals("", old.text) }
+    }
+
     // 打到一半，在 App 裡點了別的地方
 
     private fun moved(from: Int, to: Int, a: Int, b: Int) { ime.onUpdateSelection(from, from, to, to, a, b); settle() }

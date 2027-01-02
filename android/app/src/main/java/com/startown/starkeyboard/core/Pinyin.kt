@@ -121,7 +121,8 @@ class PinyinEngine(val engine: ZhuyinEngine, private val table: Map<String, Stri
     /** 選了用掉前 span 個音節的候選字後，輸入裡要拿掉幾個字元 */
     fun consumedLength(input: String, span: Int): Int {
         val seg = segment(input)
-        if (span >= seg.pieces.size) return input.length
+        // 最後沒打完的字母（nih 的 h）：真的有拿去查、也選到了才算用掉
+        if (span > seg.pieces.size || span == seg.pieces.size && seg.partial.isEmpty()) return input.length
         return seg.pieces.take(span).sumOf { it.length }
     }
 
