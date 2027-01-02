@@ -875,17 +875,18 @@ final class ZhuyinEngine {
         }
         // 單獨一個 ㄨㄢ 也可能是簡拼的兩個字（晚安）：放第二個。
         // 就算常選也不放第一個：選過「動物」「食物」之後，打 ㄉㄨ、ㄕㄨ 是要「都、書」，不能先跳兩個字的
-        if readings.count == 1, let parts = Self.splitAbbreviation(readings[0] + "~"),
-           let best = phrases(parts[...]).first {
+        // 自己選過的其他詞（不打聲調的 食物、事物）跟在後面，最多三個，不打聲調也還選得到
+        if readings.count == 1, let parts = Self.splitAbbreviation(readings[0] + "~") {
+            let found = phrases(parts[...]), key = Self.learnKey(parts)
             let top = fuzzyPhrases(readings[...]).first?.score ?? -.infinity
-            if best.score > top - Self.loneSplitRange {
-                let at = min(1, out.count)
-                if let existing = out.firstIndex(where: { $0.text == best.text }) {
-                    let item = out.remove(at: existing)
-                    out.insert(item, at: min(1, out.count))
-                } else {
-                    out.insert(Candidate(text: best.text, span: 1, kind: .phrase), at: at)
-                }
+            let listed = found.enumerated().filter { i, p in
+                i == 0 && p.score > top - Self.loneSplitRange || userModel.preference(reading: key, phrase: p.text).count > 0
+            }.prefix(3)
+            for (i, (_, p)) in listed.enumerated() {
+                let item: Candidate
+                if let existing = out.firstIndex(where: { $0.text == p.text }) { item = out.remove(at: existing) }
+                else { item = Candidate(text: p.text, span: 1, kind: .phrase) }
+                out.insert(item, at: min(1 + i, out.count))
             }
         }
         if !out.contains(where: { $0.span == 1 && $0.kind == .phrase }) {

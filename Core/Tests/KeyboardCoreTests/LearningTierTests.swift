@@ -64,6 +64,11 @@ final class LearningTierTests: XCTestCase {
             XCTAssertEqual(du.composer.readings, ["ㄉㄨ*"])
             XCTAssertEqual(du.candidates.first?.text.count, 1)
             XCTAssertEqual(du.candidates.dropFirst().first?.text, "動物", "選過的詞還在旁邊")
+            // 真的要打那些詞也還打得出來：不打聲調在前幾個，打聲調就是第一個
+            let shu = session(e, "ㄕㄨ").candidates.prefix(4).map { $0.text }
+            XCTAssertTrue(shu.contains("食物"), "\(shu)")
+            XCTAssertEqual(session(e, "ㄕˊㄨˋ").candidates.first?.text, "食物")
+            XCTAssertEqual(session(e, "ㄨㄢㄢ").candidates.first?.text, "晚安")
             // 真的是兩個字的照樣拆得開
             XCTAssertEqual(session(e, "ㄓㄜㄕㄨㄛㄉㄜ").candidates.first?.text, "這是我的")
         }

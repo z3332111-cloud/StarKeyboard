@@ -46,6 +46,19 @@ class RealDictionaryTest : KeyboardHarness() {
         ㄒㄧㄚˋ ㄘˋ ㄏㄨㄢˋ ㄨㄛˇ ㄑㄧㄥˇ ㄋㄧˇ
     """.trim().lines().map { it.trim() }
 
+    /** 選過「動物、食物、是我」之後，打 ㄉㄨ、ㄕㄨ、ㄕㄨㄛ 還是一個字（iPhone 回報過；安卓不拆，留著防以後改壞） */
+    @Test fun learnedWordsDoNotBreakASyllableApart() {
+        attach(Field())
+        val e = get<ZhuyinEngine>("engine")
+        for (w in listOf(listOf("ㄉㄨㄥˋ", "ㄨˋ") to "動物", listOf("ㄕˊ", "ㄨˋ") to "食物", listOf("ㄕˋ", "ㄨㄛˇ") to "是我")) repeat(3) { e.learn(w.first, w.second) }
+        for ((keys, want) in listOf("ㄕㄨ" to "書", "ㄕㄨㄛ" to "說", "ㄨㄛㄑㄩㄎㄢㄕㄨ" to "我去看書")) {
+            for (c in keys) press(KeyAction.Zhuyin(c)); settle()
+            val list = e.candidates(get<ZhuyinComposer>("composer").readings).map { it.text }
+            assertEquals(keys, want, list.first())
+            repeat(8) { press(KeyAction.Backspace) }; settle()
+        }
+    }
+
     /** 四個種子，每個一萬鍵。要跑更久：-Dkeys=50000 */
     private fun run(seed: Long, keys: Int = (System.getProperty("keys") ?: "10000").toInt(), slowAt: Set<Int> = emptySet()) {
         val r = java.util.Random(seed)
