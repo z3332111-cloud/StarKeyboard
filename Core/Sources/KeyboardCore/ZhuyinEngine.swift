@@ -426,6 +426,18 @@ final class ZhuyinEngine {
     /// 每個位置留幾種「最後兩個字」的走法：後面的字可以回頭改前面的選擇（例如「再看一次」的「再」）
     static let beamWidth = 6
 
+    /// 句尾的語氣詞（太厲害了「吧」、對不起「啦」）：字典和語料多半是新聞和百科，很少有語氣詞，
+    /// 不補一點的話句尾會變成「了八」「起拉」。只在整串的最後一個字加分
+    static let endingParticles: Set<String> = ["吧", "啦", "耶", "喔", "囉", "嗎", "呢", "啊", "嘛"]
+    static let endingParticleBonus = 0.8
+    private static let numerals = Set("零一二三四五六七八九十百千萬兩第")
+
+    static func isEndingParticle(_ text: String, after tail: String, reading: String) -> Bool {
+        guard endingParticles.contains(text), let last = tail.last, !numerals.contains(last) else { return false }
+        // 只打了聲母（ㄅ）：還看不出是不是語氣詞
+        return reading.contains { Bopomofo.kind(of: $0).map { $0 != .initial && $0 != .tone } ?? false }
+    }
+
     /// 斷詞，附上每一段用掉的起始音節。呼叫端要已持有 queryLock。
     /// contextual：每個位置照「最後兩個字」留幾條走法，候選詞看接在前文後面像不像真的句子（PhraseIndex.contextBonus）；
     /// 關掉就是只看詞頻、每個位置只留最好的一條（測試用的對照）。錯字修正少的永遠優先。
@@ -501,6 +513,7 @@ final class ZhuyinEngine {
                             let extra = !contextual ? 0
                                 : learned ? Self.contextWeight * Self.contextClip + Self.learnedPhraseBonus * Double(opt.text.count - 1)
                                 : Self.contextWeight * min(Self.contextClip, max(-Self.contextClip, index.contextBonus(tail: tail, phrase: opt.text)))
+                                + (i == n && k == 1 && start > 0 && Self.isEndingParticle(opt.text, after: tail, reading: readings[start]) ? Self.endingParticleBonus : 0)
                             let s = prev.score + opt.score + extra
                             let e = prev.errors + opt.corrections
                             let key = contextual ? String((tail + opt.text).suffix(2)) : ""
@@ -1447,7 +1460,8 @@ final class UserPhraseModel {
             case .unreadable: return .unavailable
             case .missing: return .fresh
             case .data(let d):
-                guard let snap = Self.decode(d) else { return .fresh }
+                // 備份也壞了：一樣先留著，移不走就不准寫
+                guard let snap = Self.decode(d) else { return SafeFile.setAside(backup) ? .fresh : .unavailable }
                 apply(snap)
                 return .restored
             }
@@ -1462,11 +1476,16 @@ final class UserPhraseModel {
         }
         // 解不開：壞檔改名留著（不刪），再試備份。移不走就先不准寫
         guard SafeFile.setAside(url) else { return .unavailable }
-        if case .unreadable = SafeFile.read(backup) { return .unavailable }
-        if let data = try? Data(contentsOf: backup), let snap = Self.decode(data) {
-            apply(snap)
-            note("學習紀錄檔壞掉了，已經用備份救回來（壞的那份另外留著）")
-            return .restored
+        switch SafeFile.read(backup) {
+        case .unreadable: return .unavailable
+        case .missing: break
+        case .data(let d):
+            if let snap = Self.decode(d) {
+                apply(snap)
+                note("學習紀錄檔壞掉了，已經用備份救回來（壞的那份另外留著）")
+                return .restored
+            }
+            guard SafeFile.setAside(backup) else { return .unavailable }
         }
         note("學習紀錄檔壞掉了，也沒有備份可以用，壞的那份另外留著")
         return .startedOverAfterDamage

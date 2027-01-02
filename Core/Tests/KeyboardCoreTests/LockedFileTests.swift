@@ -201,4 +201,20 @@ final class LockedFileTests: XCTestCase {
         try FileManager.default.moveItem(at: hidden, to: picture)
         XCTAssertEqual(Set(EmoticonStore(directory: dir).stickers.map { $0.id }), [a.id, b.id])
     }
+
+    /// 主檔和備份都壞了：兩份都要留著，不能被之後的存檔蓋掉
+    func testDamagedLearnedBackupIsKeptToo() throws {
+        for mainToo in [true, false] {
+            let home = dir.appendingPathComponent(mainToo ? "both" : "backup-only")
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            let url = home.appendingPathComponent("learned.json"), bad = Data("壞掉的備份".utf8)
+            if mainToo { try Data("壞掉的主檔".utf8).write(to: url) }
+            try bad.write(to: UserPhraseModel.backupURL(for: url))
+            UserPhraseModel(fileURL: url).record(reading: "ㄗㄠˇ", phrase: "早")
+            _ = UserPhraseModel(fileURL: url)   // 第二次打開會寫新的備份
+            let kept = try FileManager.default.contentsOfDirectory(at: home, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.contains("damaged") }
+            XCTAssertEqual(kept.count, mainToo ? 2 : 1)
+            XCTAssertTrue(try kept.contains { try Data(contentsOf: $0) == bad })
+        }
+    }
 }

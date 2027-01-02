@@ -219,6 +219,8 @@ final class KeyboardViewController: UIInputViewController {
     private(set) static var alive = 0
     /// 測試時不要真的結束程式
     static var allowsRestart = true
+    /// 模擬器測試用：測試程式裡沒有字典，指到打包好的那份
+    static var testDictionary: String?
     /// 所有還活著的鍵盤畫面（不會讓它們多活）。當掉紀錄看過 iOS 留著 6 個、158MB：
     /// 新的畫面出現時，叫其他沒在顯示的畫面把大東西都放掉
     private static let screens = NSHashTable<KeyboardViewController>.weakObjects()
@@ -1240,6 +1242,7 @@ final class KeyboardViewController: UIInputViewController {
         output(pair.open + pair.close)
         if editorText == nil {
             textDocumentProxy.adjustTextPosition(byCharacterOffset: -pair.close.utf16.count)
+            Self.lastPair = PairPaste(open: pair.open, close: pair.close, at: Date())
         }
         refreshTopBar()
     }
@@ -1580,6 +1583,7 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         textDocumentProxy.insertText(s)
+        Self.lastPair = nil
         updateCatSoon()
     }
 
@@ -2419,6 +2423,9 @@ final class KeyboardViewController: UIInputViewController {
         refreshTopBar()
     }
 
+    /// 鍵盤剛打出來、還沒放東西進去的那組符號。換畫面（切 App 再回來）也要記得，所以放在 static；只記符號，不記文章內容
+    private static var lastPair: PairPaste?
+
     private var pasteKey: TopBarView.PasteKey {
         // 已經放了「📋 貼上剛複製的」、或正在看翻譯結果：不用再多一顆
         guard hasFullAccess, settings.showPasteKey, pasteHasText, editorResult == nil,
@@ -2435,23 +2442,19 @@ final class KeyboardViewController: UIInputViewController {
             toast("剪貼簿裡沒有文字")
             return
         }
-        let wasComposing = isComposing
+        // 正在組的字先送出（送出後就不是空的符號了）
         commitAll()
         finishHangul()
         lastAutocorrect = nil
         clearSuggestions(refresh: false)
         let proxy = textDocumentProxy
-        if editorText == nil, !wasComposing,
-           let close = PairPaste.closing(before: proxy.documentContextBeforeInput ?? "", after: proxy.documentContextAfterInput ?? "",
-                                         pairs: Array(KeySpec.pairs.values)) {
-            // 游標滑到空的「」外面了：把後半個拿掉、連內容一起打回去，再退回符號裡面
-            //（先移游標再打字，有些 App 會來不及移，字就跑到外面）
-            for _ in close { proxy.deleteBackward() }
-            output(s + close)
-            proxy.adjustTextPosition(byCharacterOffset: -close.utf16.count)
-        } else {
-            output(s)
+        if editorText == nil, let pair = Self.lastPair {
+            // 剛打的空符號，游標滑到外面了：退回裡面再貼。只移游標、不刪字，最壞也只是貼在外面
+            let back = pair.stepsBack(before: proxy.documentContextBeforeInput ?? "", after: proxy.documentContextAfterInput ?? "",
+                                      selected: proxy.selectedText)
+            if back > 0 { proxy.adjustTextPosition(byCharacterOffset: -back) }
         }
+        output(s)
         UserDefaults.standard.set(Date(), forKey: "pasteSeenAt")
         refreshTopBar()
     }
@@ -3798,7 +3801,7 @@ private final class SharedEngines {
         guard !loading else { return }
         loading = true
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let path = Bundle.main.path(forResource: "zhuyin", ofType: "sqlite"),
+            guard let path = KeyboardViewController.testDictionary ?? Bundle.main.path(forResource: "zhuyin", ofType: "sqlite"),
                   let db = SQLiteDB(path: path) else {
                 DispatchQueue.main.async { loading = false; waiting = [] }
                 return

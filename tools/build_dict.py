@@ -29,6 +29,9 @@ CHAT_SCORE = -3.5
 CHAT_PHRASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_phrases.txt")
 # 網路用語（善解輸入法整理，CC BY-SA 4.0）：分數比聊天常用句低，查得到但不會蓋過常用詞
 SLANG_SCORE = float(os.environ.get("SLANG_SCORE", "-5.0"))
+# 日常聊天的短搭配（抱一下、在門口）
+DAILY_SCORE = -4.8
+DAILY_PHRASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "daily_phrases.txt")
 SLANG_PHRASES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slang_phrases.txt")
 PEOPLE_NAMES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "people_names.txt")
 PEOPLE_SCORE = -6.5
@@ -136,8 +139,10 @@ def main(src, dst, opencc):
                 best[key] = CHAT_SCORE
                 chat += 1
 
-    if os.path.exists(SLANG_PHRASES):
-        with open(SLANG_PHRASES, encoding="utf-8") as f:
+    for path, floor in ((SLANG_PHRASES, SLANG_SCORE), (DAILY_PHRASES, DAILY_SCORE)):
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8") as f:
             for line in f:
                 if line.startswith("#") or not line.strip():
                     continue
@@ -145,8 +150,8 @@ def main(src, dst, opencc):
                 if len(parts) != 2 or not READING.match(parts[0]):
                     continue
                 key = (parts[0], parts[1])
-                if best.get(key, -99) < SLANG_SCORE:
-                    best[key] = SLANG_SCORE
+                if best.get(key, -99) < floor:
+                    best[key] = floor
 
     # 人名（公眾人物、歷史人物）：使用者回報打簡拼或打一半時「常常跑出人名」。
     # 分數壓到簡拼、預測不會主動推薦的那一級；完整打出注音還是找得到，打過一次就會記住

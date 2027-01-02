@@ -2,32 +2,43 @@ import XCTest
 @testable import KeyboardCore
 
 final class PairPasteTests: XCTestCase {
-    private let pairs = [("「", "」"), ("(", ")"), ("`", "`"), ("```", "```"), ("~~", "~~"), ("||", "||"), ("||```", "```||")]
-    private func closing(_ before: String, _ after: String = "") -> String? {
-        PairPaste.closing(before: before, after: after, pairs: pairs.map { (open: $0.0, close: $0.1) })
+    private func back(_ open: String, _ close: String, _ before: String, _ after: String = "", selected: String? = nil, later: TimeInterval = 0) -> Int {
+        let now = Date()
+        return PairPaste(open: open, close: close, at: now.addingTimeInterval(-later)).stepsBack(before: before, after: after, selected: selected, now: now)
     }
 
-    func testCursorSlippedOutOfAnEmptyPair() {
-        XCTAssertEqual(closing("他說「」"), "」")
-        XCTAssertEqual(closing("()", "後面還有字"), ")")
-        XCTAssertEqual(closing("看這個 ``"), "`")
-        XCTAssertEqual(closing("``````"), "```")
-        XCTAssertEqual(closing("||||"), "||")
-        XCTAssertEqual(closing("||``````||"), "```||")
+    func testCursorSlippedOutOfThePairJustTyped() {
+        XCTAssertEqual(back("「", "」", "他說「」"), 1)
+        XCTAssertEqual(back("(", ")", "()", "後面還有字"), 1)
+        XCTAssertEqual(back("`", "`", "看這個 ``"), 1)
+        XCTAssertEqual(back("```", "```", "``````"), 3)
+        XCTAssertEqual(back("||```", "```||", "||``````||"), 5)
+        XCTAssertEqual(back("「", "」", "「」", later: 300), 1, "切去別的 App 複製再回來")
     }
 
-    func testAlreadyInsidePastesNormally() {
-        XCTAssertNil(closing("他說「", "」"))
-        XCTAssertNil(closing("```", "```"))
-        XCTAssertNil(closing("||```", "```||"))
-        XCTAssertNil(closing("``", "`"), "游標不在一組的正後面")
+    func testAlreadyInsidePastesWhereTheCursorIs() {
+        XCTAssertEqual(back("「", "」", "他說「", "」"), 0)
+        XCTAssertEqual(back("```", "```", "```", "```"), 0)
+        XCTAssertEqual(back("`", "`", "``", "`"), 0)
     }
 
-    func testOtherTextPastesNormally() {
-        XCTAssertNil(closing(""))
-        XCTAssertNil(closing("你好"))
-        XCTAssertNil(closing("「你好」"), "符號裡已經有字，就是要貼在後面")
-        XCTAssertNil(closing("```"), "只打了開頭的程式碼框")
-        XCTAssertNil(closing("||"), "只打了開頭的防雷")
+    func testSelectionIsSimplyReplaced() {
+        XCTAssertEqual(back("「", "」", "「」", selected: "要換掉的字"), 0)
+        XCTAssertEqual(back("「", "」", "「」", selected: ""), 1)
+    }
+
+    /// 晏澈複查：左右一樣的符號，可能是別段文字的結尾
+    func testClosingMarksOfOtherTextAreLeftAlone() {
+        XCTAssertEqual(back("`", "`", "a ``b``"), 0)
+        XCTAssertEqual(back("`", "`", "```"), 0)
+        XCTAssertEqual(back("||", "||", "||秘密||"), 0)
+        XCTAssertEqual(back("||", "||", "||||秘密||||"), 0)
+        XCTAssertEqual(back("「", "」", "「你好」"), 0)
+        XCTAssertEqual(back("「", "」", "()"), 0, "不是剛打的那一組")
+        XCTAssertEqual(back("「", "」", "「」。"), 0)
+    }
+
+    func testOldPairIsForgotten() {
+        XCTAssertEqual(back("「", "」", "「」", later: 601), 0)
     }
 }

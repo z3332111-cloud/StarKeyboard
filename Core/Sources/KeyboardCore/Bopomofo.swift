@@ -135,6 +135,8 @@ struct ZhuyinComposer {
     private var pendingBreak = false
     /// 空白之後多快接著打注音，算是不小心碰到空白（秒）
     static let accidentalSpaceWindow = 0.35
+    /// ㄔ、ㄕ、ㄗ 這種單獨就是一個字的音：「吃＋空白＋完」打快一點也會在 0.35 秒內，要幾乎同時碰到才算不小心
+    static let accidentalSpaceWindowAlone = 0.12
 
     /// 查字典用的讀音：打完的音節＋正在打的音節（沒打聲調也算，先拿來預覽）
     /// 沒打完的音節後面加 *，例如「ㄋ*」「ㄋㄧ*」；可能是兩個字的再加 ~，例如「ㄎㄞ*~」
@@ -211,8 +213,9 @@ struct ZhuyinComposer {
             let last = syllables[sc.index]
             var merged = last
             merged.put(c)
-            let quick = time != nil && sc.time != nil && time! - sc.time! < Self.accidentalSpaceWindow
             let impossible = validSyllables.map { !$0.contains(last.reading) } ?? false
+            let window = last.isBareLead && !impossible ? Self.accidentalSpaceWindowAlone : Self.accidentalSpaceWindow
+            let quick = time != nil && sc.time != nil && time! - sc.time! < window
             let joins = validPrefixes?.contains(merged.reading) ?? true
             if (quick || impossible) && last.tone == nil && !last.startsNew(with: kind) && joins {
                 current = syllables.removeLast()

@@ -71,6 +71,8 @@ final class ZhuyinSession {
     /// 拆開兩個字要多好才拆（log10 分數；大約要通順 10 倍以上）。
     /// 太小的話「看書」會變成「看是無」，太大的話「真的是無可奈何」還是「真的書可奈何」
     static let gluedSplitCost = 1.0
+    /// 連續幾個字都有聲調，才算是「每個字都打聲調」的人
+    static let tonedSyllables = 3
     /// 一次最多試幾個黏在一起的字
     static let gluedLimit = 4
 
@@ -83,9 +85,11 @@ final class ZhuyinSession {
         guard hasBreaks || !composer.gluedIndices.isEmpty else { return }
         var base = composer
         base.replay(composer.keys.filter { $0 != ZhuyinComposer.openBreak })
+        // 每個字都打了聲調（或按了空白）的人，「吃完」會打成 ㄔ＋空白＋ㄨㄢˊ；沒按空白的 ㄔㄨㄢˊ 就是「傳」，不用猜
+        let tonesEverywhere = base.syllables.count >= Self.tonedSyllables && base.syllables.allSatisfy { !$0.open }
         var chosen = Set<Int>()
         var best = engine.sentenceFit(base.readings, before: context)
-        for g in base.gluedIndices.prefix(Self.gluedLimit) {
+        for g in tonesEverywhere ? [] : Array(base.gluedIndices.prefix(Self.gluedLimit)) {
             var trial = chosen
             trial.insert(g)
             var c = base
